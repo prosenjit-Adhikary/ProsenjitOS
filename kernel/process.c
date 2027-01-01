@@ -1825,8 +1825,10 @@ rollback_spawn:
     if (slot->process_registered) {
         if (process_exit(&slot->process, -1) == 0) {
             int32_t ignored_status = 0;
-            if (process_wait(parent, slot->pid, &ignored_status) == 0)
+            if (process_wait(parent, slot->pid, &ignored_status) == 0) {
+                (void)object_release(&parent->object);
                 return rc;
+            }
         }
         /* Preserve any still-owned child state for an explicit cleanup retry. */
         if (process_spawn_cleanup_defer(slot, cleanup_token_out, 2u) == 0) {
