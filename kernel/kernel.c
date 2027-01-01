@@ -2389,6 +2389,12 @@ static int kernel_smp_runtime_process_teardown_verify(
             __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) != 0)
             return -11;
     }
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled, 0u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 0u,
+                     __ATOMIC_RELAXED);
     if (preparation_rc != 0)
         return preparation_rc;
 
