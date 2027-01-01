@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the offline native application manifest signing utility."""
+"""Host tests for the offline NATIVE_APP execution-manifest v2 signing utility."""
 from pathlib import Path
 import hashlib
 import shutil
@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "create_application_manifest.py"
+ARTIFACT_ID = "50524f53454e4a49544f534e41505001"
+DOMAIN = b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0"
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
@@ -39,40 +41,46 @@ class ApplicationManifestToolTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--image", str(self.image),
              "--private-key", str(self.key), "--key-id", self.key_id,
-             "--release-sequence", "9", "--output", str(self.output), *extra],
+             "--artifact-id", ARTIFACT_ID, "--release-sequence", "9",
+             "--held-capabilities", "0x3", "--syscalls", "0x9",
+             "--output", str(self.output), *extra],
             text=True, capture_output=True, check=check,
         )
 
-    def test_sign_and_verify_domain_separation(self):
+    def test_sign_and_verify_purpose_separated_v2(self):
         result = self.run_tool(check=True)
         manifest = self.output.read_bytes()
-        self.assertEqual(len(manifest), 160)
-        self.assertEqual(manifest[:8], b"PROSAPP\0")
+        self.assertEqual(len(manifest), 192)
+        self.assertEqual(manifest[:8], b"PROSINIT")
         self.assertEqual(struct.unpack_from("<HHIHH", manifest, 8),
-                         (1, 160, 160, 1, 0))
+                         (2, 192, 192, 1, 2))
         self.assertEqual(struct.unpack_from("<QIIQ", manifest, 20),
                          (len(self.payload), 1, 0, 9))
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
-        self.assertEqual(manifest[92:96], b"\0" * 4)
-        self.assertEqual(len(manifest[96:]), 64)
+        self.assertEqual(manifest[92:108], bytes.fromhex(ARTIFACT_ID))
+        self.assertEqual(struct.unpack_from("<QQ", manifest, 108), (3, 9))
+        self.assertEqual(manifest[124:128], b"\0" * 4)
+        self.assertEqual(len(manifest[128:]), 64)
         self.assertIn("locally verified", result.stdout)
-        self.assertIn("never reuse the /init key", result.stdout)
+        self.assertIn("192-byte", result.stdout)
 
         public = self.root / "public.pem"
         subprocess.run(
             ["openssl", "pkey", "-in", str(self.key), "-pubout", "-out", str(public)],
             check=True, capture_output=True,
         )
-        app_message = self.root / "app-message"
+        native_app_message = self.root / "native-app-message"
         init_message = self.root / "init-message"
         signature = self.root / "signature"
-        app_message.write_bytes(b"ProsenjitOS:application-manifest:v1\0" + manifest[:96])
-        init_message.write_bytes(b"ProsenjitOS:init-manifest:v1\0" + manifest[:96])
-        signature.write_bytes(manifest[96:])
+        native_app_message.write_bytes(DOMAIN + manifest[:128])
+        init_message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:128]
+        )
+        signature.write_bytes(manifest[128:])
         subprocess.run(
             ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
-             str(public), "-in", str(app_message), "-sigfile", str(signature)],
+             str(public), "-in", str(native_app_message), "-sigfile", str(signature)],
             check=True, capture_output=True,
         )
         wrong_domain = subprocess.run(
@@ -81,6 +89,13 @@ class ApplicationManifestToolTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertNotEqual(wrong_domain.returncode, 0)
+
+    def test_rejects_missing_or_malformed_artifact_identity(self):
+        for artifact in ("00" * 16, "abcd", "zz" * 16):
+            with self.subTest(artifact=artifact):
+                result = self.run_tool("--artifact-id", artifact)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
 
     def test_rejects_zero_key_id(self):
         result = self.run_tool("--key-id", "00" * 16)
@@ -104,6 +119,25 @@ class ApplicationManifestToolTests(unittest.TestCase):
         self.assertIn("key ID must equal", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_rejects_unknown_abi_capability_and_syscall_bits(self):
+        for option, value in (("--held-capabilities", "0x40"),
+                              ("--syscalls", "0x8000000000000000")):
+            with self.subTest(option=option, value=value):
+                result = self.run_tool(option, value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unknown ABI bits", result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_rejects_out_of_range_capability_masks(self):
+        for option, value in (("--held-capabilities", "-1"),
+                              ("--held-capabilities", "0x10000000000000000"),
+                              ("--syscalls", "-1"),
+                              ("--syscalls", "0x10000000000000000")):
+            with self.subTest(option=option, value=value):
+                result = self.run_tool(option, value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
+
     def test_no_force_never_overwrites_existing_output(self):
         original = b"existing output must remain intact"
         self.output.write_bytes(original)
@@ -115,7 +149,7 @@ class ApplicationManifestToolTests(unittest.TestCase):
         self.output.write_bytes(b"old")
         result = self.run_tool("--force")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.output.read_bytes()), 160)
+        self.assertEqual(len(self.output.read_bytes()), 192)
 
 
 if __name__ == "__main__":

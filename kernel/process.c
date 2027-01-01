@@ -398,21 +398,24 @@ struct pros_process *process_lookup_retain(uint64_t pid)
 
 int process_authorization_retain(struct pros_process *process)
 {
-    struct pros_process *retained;
-    if (!process)
+    if (!process || !process_registry_cpu_allowed())
         return -1;
-    retained = process_lookup_retain(process->pid);
-    if (retained != process) {
-        if (retained)
-            (void)object_release(&retained->object);
+
+    /*
+     * Authorization targets may be an unpublished staged spawn. Do not use
+     * PID lookup here: it intentionally hides staged processes. Prove exact
+     * registry membership and either active or staged lifecycle under the
+     * registry lock, then retain the exact object before releasing the lock.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int eligible = process_is_registered_locked(process) &&
+        (process_is_active(process) || process_spawn_staged(process)) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+    if (!eligible || object_retain(&process->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    if (retained->state == PROS_PROCESS_DEAD ||
-        retained->state == PROS_PROCESS_ZOMBIE ||
-        retained->reaping != 0u) {
-        (void)object_release(&retained->object);
-        return -1;
-    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
 }
 
@@ -1650,7 +1653,11 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     child->parent = parent;
     child->parent_pid = parent->pid;
     atomic_store_explicit(&child->spawn_staged, 1u, memory_order_release);
-    child->application_exec_authorized = 1u;
+    /*
+     * The staged child is not yet authorized to execute. The manifest-bound
+     * one-shot token gates ELF loading; do not pre-mark this state as granted.
+     */
+    child->application_exec_authorized = 0u;
 
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
@@ -1721,6 +1728,7 @@ int process_spawn_path(struct pros_process *parent,
     struct pros_vfs_mount *mount = 0;
     struct pros_vfs_vnode *root = 0, *cwd = 0;
     struct pros_app_manifest manifest;
+    struct pros_app_authorization app_authorization = {0};
     struct pros_elf_load_result load_result;
     uint32_t image_path_length, manifest_path_length;
     uint64_t aggregate;
@@ -1876,10 +1884,18 @@ spawn_finish:
         (void)object_release(&parent->object);
         return -6;
     }
-    if (pros_elf_load_with_args(&slot->process, slot->image_snapshot.data,
-            slot->image_snapshot.size, argv, argc, envp, envc,
-            &load_result) != PROS_ELF_OK) {
+    rc = pros_app_manifest_authorize(&manifest, &slot->process,
+        slot->image_snapshot.data, slot->image_snapshot.size,
+        &app_authorization);
+    if (rc != PROS_APP_MANIFEST_OK) {
         rc = -7;
+        goto rollback_spawn;
+    }
+    if (pros_elf_load_app_authorized_with_args(&slot->process,
+            slot->image_snapshot.data, slot->image_snapshot.size,
+            &app_authorization, argv, argc, envp, envc,
+            &load_result) != PROS_ELF_OK) {
+        rc = -8;
         goto rollback_spawn;
     }
     if (thread_init_user(&slot->thread, &slot->process,
@@ -1935,11 +1951,13 @@ spawn_finish:
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     *pid_out = slot->pid;
+    pros_app_authorization_clear(&app_authorization);
     vfs_exec_snapshot_release(&slot->image_snapshot);
     (void)object_release(&parent->object);
     return 0;
 
 rollback_spawn:
+    pros_app_authorization_clear(&app_authorization);
     if (slot->process_registered) {
         if (process_exit(&slot->process, -1) == 0) {
             int32_t ignored_status = 0;
@@ -2537,12 +2555,33 @@ static int process_selftest_run(void)
         return -20;
     }
     staged_registered = 1;
+    /* Mirror the hidden NEW state used by process_spawn_register_staged(). */
+    atomic_store_explicit(&staged.spawn_staged, 1u, memory_order_release);
     if (process_state(&staged) != PROS_PROCESS_NEW ||
         process_lookup(staged.pid) != 0 ||
         process_lookup_retain(staged.pid) != 0) {
         staged_error = -21;
         goto staged_cleanup;
     }
+    /*
+     * Internal authorization may retain the exact unpublished staged child,
+     * while ordinary PID lookup must continue to hide it.
+     */
+    if (process_authorization_retain(&staged) != 0) {
+        staged_error = -251;
+        goto staged_cleanup;
+    }
+    if (__atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        (void)object_release(&staged.object);
+        staged_error = -252;
+        goto staged_cleanup;
+    }
+    if (object_release(&staged.object) != 0 ||
+        __atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        staged_error = -26;
+        goto staged_cleanup;
+    }
+    atomic_store_explicit(&staged.spawn_staged, 0u, memory_order_release);
 
     /* process_create() must reject the reserved PID before process_init()
      * can clear caller-owned storage. A return-code-only assertion would miss
@@ -2579,6 +2618,7 @@ static int process_selftest_run(void)
     goto staged_complete;
 
 staged_cleanup:
+    atomic_store_explicit(&staged.spawn_staged, 0u, memory_order_release);
     if (duplicate_created) {
         duplicate_candidate.state = PROS_PROCESS_DEAD;
         if (process_release_resources(&duplicate_candidate) == 0)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Create and locally verify a ProsenjitOS v1 native application manifest.
+"""Create and locally verify a ProsenjitOS execution-manifest v2 NATIVE_APP artifact.
 
 Use a dedicated native-application publisher key. Never reuse the /init key.
-The generated public key is not automatically trusted by the kernel; provision
-it only through a reviewed application trust-store change.
+The generated public key is not automatically trusted by the kernel; production
+NATIVE_APP publisher trust remains empty and fail-closed until reviewed.
 """
 from __future__ import annotations
 
@@ -15,22 +15,24 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-MAGIC = b"PROSAPP\0"
-PREFIX_BYTES = 96
-MANIFEST_BYTES = 160
+MAGIC = b"PROSINIT"
+VERSION = 2
+PURPOSE_NATIVE_APP = 2
+PREFIX_BYTES = 128
+MANIFEST_BYTES = 192
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-DOMAIN = b"ProsenjitOS:application-manifest:v1\0"
+KNOWN_HELD_CAPABILITIES = 0x3F
+KNOWN_SYSCALLS = sum(1 << (number - 1) for number in
+                     (*range(1, 9), *range(20, 25)))
+DOMAIN = b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
 def openssl(*args: str) -> None:
     try:
         subprocess.run(
-            ["openssl", *args],
-            check=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            ["openssl", *args], check=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
     except FileNotFoundError as exc:
         raise ValueError("OpenSSL was not found") from exc
@@ -39,29 +41,52 @@ def openssl(*args: str) -> None:
         raise ValueError("OpenSSL failed" + (": " + detail if detail else "")) from exc
 
 
-def make_prefix(image: bytes, key_id: bytes, major: int,
-                minor: int, sequence: int) -> bytes:
+def parse_u64(value: str, label: str) -> int:
+    try:
+        number = int(value, 0)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{label} must be an integer") from exc
+    if not 0 <= number <= 0xFFFFFFFFFFFFFFFF:
+        raise argparse.ArgumentTypeError(f"{label} must fit uint64")
+    return number
+
+
+def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes, major: int,
+                minor: int, sequence: int, held_capabilities: int,
+                syscalls: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
         raise ValueError("application image must be 1 byte to 8 MiB")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
+    if len(artifact_id) != 16 or not any(artifact_id):
+        raise ValueError("artifact ID must be 16 nonzero bytes")
     if major != 1 or minor != 0:
         raise ValueError("unsupported native application ABI; kernel supports ABI 1.0 only")
     if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError("release sequence must be nonzero uint64")
+    if not 0 <= held_capabilities <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("held capabilities must fit uint64")
+    if held_capabilities & ~KNOWN_HELD_CAPABILITIES:
+        raise ValueError("held capability mask contains unknown ABI bits")
+    if not 0 <= syscalls <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("syscall mask must fit uint64")
+    if syscalls & ~KNOWN_SYSCALLS:
+        raise ValueError("syscall mask contains unknown ABI bits")
 
     prefix = bytearray(PREFIX_BYTES)
     prefix[:8] = MAGIC
-    struct.pack_into("<HHIHH", prefix, 8, 1, MANIFEST_BYTES,
-                     MANIFEST_BYTES, 1, 0)
+    struct.pack_into("<HHIHH", prefix, 8, VERSION, MANIFEST_BYTES,
+                     MANIFEST_BYTES, 1, PURPOSE_NATIVE_APP)
     struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
     prefix[44:60] = key_id
     prefix[60:92] = hashlib.sha256(image).digest()
+    prefix[92:108] = artifact_id
+    struct.pack_into("<QQ", prefix, 108, held_capabilities, syscalls)
+    # Bytes 124..127 are reserved and remain zero.
     return bytes(prefix)
 
 
 def publish_manifest(output: Path, manifest: bytes, force: bool) -> None:
-    """Publish atomically without clobbering another writer's output."""
     fd, temporary_name = tempfile.mkstemp(
         prefix=output.name + ".", suffix=".tmp", dir=str(output.parent)
     )
@@ -77,8 +102,7 @@ def publish_manifest(output: Path, manifest: bytes, force: bool) -> None:
             os.link(temporary, output)
             temporary.unlink()
         directory_fd = os.open(
-            str(output.parent),
-            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+            str(output.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
         )
         try:
             os.fsync(directory_fd)
@@ -97,8 +121,11 @@ def create(args: argparse.Namespace) -> None:
     if not key.is_file():
         raise ValueError("private key file does not exist")
     key_id = bytes.fromhex(args.key_id)
-    prefix = make_prefix(image, key_id, args.abi_major,
-                         args.abi_minor, args.release_sequence)
+    artifact_id = bytes.fromhex(args.artifact_id)
+    prefix = make_prefix(
+        image, key_id, artifact_id, args.abi_major, args.abi_minor,
+        args.release_sequence, args.held_capabilities, args.syscalls,
+    )
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -143,11 +170,12 @@ def create(args: argparse.Namespace) -> None:
             raise ValueError("internal manifest length invariant failed")
         publish_manifest(output, manifest, args.force)
 
-    print("Created and locally verified 160-byte application.manifest: " + str(output))
+    print("Created and locally verified 192-byte execution-manifest v2 NATIVE_APP: " + str(output))
     print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
+    print("Artifact ID: " + artifact_id.hex())
     print("Key ID: " + key_id.hex())
     print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
-    print("Provision this key only in the separate native application trust store.")
+    print("The production NATIVE_APP publisher trust store remains empty until reviewed provisioning.")
     print("Keep the dedicated application private key offline; never reuse the /init key.")
 
 
@@ -156,9 +184,13 @@ def main() -> int:
     parser.add_argument("--image", required=True)
     parser.add_argument("--private-key", required=True,
                         help="offline dedicated native-application Ed25519 PEM key")
-    parser.add_argument("--key-id", required=True,
-                        help="32 hex characters (16 bytes)")
+    parser.add_argument("--key-id", required=True, help="32 hex characters (16 bytes)")
+    parser.add_argument("--artifact-id", required=True,
+                        help="32 hex characters identifying the NATIVE_APP artifact")
     parser.add_argument("--release-sequence", required=True, type=int)
+    parser.add_argument("--held-capabilities", type=lambda x: parse_u64(x, "held capabilities"),
+                        default=0)
+    parser.add_argument("--syscalls", type=lambda x: parse_u64(x, "syscall mask"), default=0)
     parser.add_argument("--abi-major", type=int, default=1)
     parser.add_argument("--abi-minor", type=int, default=0)
     parser.add_argument("--output", default="application.manifest")

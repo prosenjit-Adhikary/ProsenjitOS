@@ -2676,3 +2676,19 @@ The same retry also releases the still-owned executable snapshot and wipes the
 bounded manifest buffer after all file/process resources are closed, before the
 slot is cleared and reused. This prevents a pre-registration failure from
 leaking the snapshot or retaining stale manifest bytes across slot reuse.
+
+
+## 2027-01-01 — Isolated NATIVE_APP execution-manifest v2 migration
+
+- Added an isolated integration branch from the exact #1039 head; the original #1039 and #1038 branches remain untouched.
+- Replaced the native application manifest's 160-byte `PROSAPP` v1 encoding with the shared 192-byte `PROSINIT` execution-manifest v2 wire layout and mandatory `NATIVE_APP` purpose.
+- The v2 header binds artifact identity, requested held-capability/syscall masks, ABI, release sequence, publisher key ID, and exact image SHA-256. Ed25519 verification uses the distinct `ProsenjitOS:execution-manifest:v2:NATIVE_APP` domain.
+- Legacy 160-byte v1 manifests are rejected as truncated; purpose confusion and zero artifact IDs have dedicated kernel self-test assertions.
+- The offline manifest generator and host tests now produce and verify the v2 NATIVE_APP domain, require a nonzero artifact ID, and cover capability-mask bounds and INIT_IMAGE-domain rejection.
+- Removed the test-only publisher key fixture from the host build. This keeps the application publisher keyring empty even in the host manifest test binary; the signing utility's generated ephemeral test key is not installed into the kernel.
+- This is source integration only. Exact-head host tests, kernel build, boot, BIOS/UEFI, and SMP checks must pass before the migration is accepted. Production NATIVE_APP remains fail-closed.
+
+- Added a process-bound, one-shot NATIVE_APP authorization registry. Issuance verifies the manifest and retains an immutable kernel-owned image snapshot; consume validates the exact staged process and source-image digest, transfers the snapshot/reference once, and wipes/releases on failure or clear.
+- Routed staged application spawn through the one-shot authorization and an authorized ELF entry point. The loader maps only the consumed snapshot; rollback clears any token not consumed.
+- Production publisher trust and artifact policy remain empty/fail-closed. These new launch-path APIs cannot authorize an application until independent policy provisioning is reviewed.
+- Fixed an integration edge discovered during review: ordinary PID lookup intentionally hides staged NEW children, so the authorization retain path now pins an exact registered active-or-staged process under the process registry lock without exposing staged PIDs. Added a staged-child refcount regression test.

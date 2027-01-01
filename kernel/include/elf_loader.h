@@ -15,6 +15,7 @@
 #define PROS_ELF_ENOTSUP -8
 
 struct pros_init_authorization;
+struct pros_app_authorization;
 
 struct pros_elf_load_result {
     uint64_t entry;
@@ -42,6 +43,12 @@ int pros_elf_load(struct pros_process *process,
 int pros_elf_unload(struct pros_process *process,
                     struct pros_elf_load_result *result);
 /* Consume a one-shot manifest authorization before loading the init image. */
+int pros_elf_load_app_authorized_with_args(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_app_authorization *authorization,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    struct pros_elf_load_result *result);
 int pros_elf_load_init_authorized(
     struct pros_process *process, const uint8_t *image, uint64_t size,
     struct pros_init_authorization *authorization,

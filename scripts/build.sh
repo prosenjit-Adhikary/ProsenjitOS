@@ -156,7 +156,6 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 
 # Exercise canonical init/app manifests, exact image binding, and isolated publisher keyrings.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-    -DPROS_APP_TRUST_KEY_COUNT=1u -DPROSENJIT_APP_MANIFEST_TEST_KEYS \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
     "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
