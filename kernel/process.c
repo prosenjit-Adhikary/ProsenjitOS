@@ -2307,12 +2307,16 @@ static int process_selftest_run(void)
      */
     __atomic_store_n(&child.staged, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
-    if (process_exec_load_begin(&child) != 0 ||
-        process_exec_load_finish(&child, 1) != 0 ||
-        process_exec_user_claim(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
-        process_thread_attach_begin_user(&child) != 0)
-        return -71;
+    if (process_exec_load_begin(&child) != 0)
+        return -81;
+    if (process_exec_load_finish(&child, 1) != 0)
+        return -82;
+    if (process_exec_user_claim(&child) != 0)
+        return -83;
+    if (process_exec_state(&child) != PROS_EXEC_PUBLISHING)
+        return -84;
+    if (process_thread_attach_begin_user(&child) != 0)
+        return -85;
     {
         uint64_t staged_attach_flags = 0u;
         if (process_thread_attach_lock_user(&child, &staged_attach_flags) != 0) {
