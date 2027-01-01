@@ -78,6 +78,7 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 #if defined(PROSENJIT_TEST_BOOT)
 static volatile uint32_t process_test_fail_root_vnode_put;
+static volatile uint32_t process_test_fail_address_space_destroy;
 void process_test_fail_next_root_vnode_put(void)
 {
     __atomic_store_n(&process_test_fail_root_vnode_put, 1u, __ATOMIC_RELEASE);
@@ -838,6 +839,11 @@ static int process_release_resources(struct pros_process *process) {
         process->root_vnode = 0;
     }
     process->root_mount = 0;
+#if defined(PROSENJIT_TEST_BOOT)
+    if (__atomic_exchange_n(&process_test_fail_address_space_destroy, 0u,
+                            __ATOMIC_ACQ_REL) != 0u)
+        return -1;
+#endif
     return address_space_destroy(&process->address_space);
 }
 
@@ -2084,15 +2090,24 @@ static int process_selftest_run(void)
         partial_release_cwd.initialized != 0u ||
         partial_release_child.address_space.root == 0)
         return -77;
+    __atomic_store_n(&process_test_fail_address_space_destroy, 1u,
+                     __ATOMIC_RELEASE);
+    if (process_wait(&parent, partial_release_child.pid, &exit_code) == 0 ||
+        process_state(&partial_release_child) != PROS_PROCESS_ZOMBIE ||
+        partial_release_child.root_mount != 0 ||
+        partial_release_child.root_vnode != 0 ||
+        partial_release_child.cwd_vnode != 0 ||
+        partial_release_child.address_space.root == 0 ||
+        partial_release_root.initialized != 0u ||
+        partial_release_root.refcount != 0u)
+        return -78;
     if (process_wait(&parent, partial_release_child.pid, &exit_code) != 0 ||
         exit_code != 45 ||
         partial_release_child.root_mount != 0 ||
         partial_release_child.root_vnode != 0 ||
         partial_release_child.cwd_vnode != 0 ||
-        partial_release_child.address_space.root != 0 ||
-        partial_release_root.initialized != 0u ||
-        partial_release_root.refcount != 0u)
-        return -78;
+        partial_release_child.address_space.root != 0)
+        return -79;
 #endif
 
     /* Staged child is hidden until its first thread has been prepared. */
