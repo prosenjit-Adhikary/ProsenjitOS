@@ -1790,6 +1790,7 @@ static int process_selftest_run(void)
     struct pros_process parent;
     struct pros_process child;
     struct pros_process staged_child;
+    struct pros_process staged_exec_child;
     struct pros_process aborted_child;
     struct pros_thread staged_thread;
     int32_t exit_code = 0;
@@ -1972,31 +1973,39 @@ static int process_selftest_run(void)
         return -70;
 
     /*
-     * Staged children must build their first CPL3 thread while still NEW.
-     * The thread remains scheduler-ineligible until process_commit_staged()
-     * publishes READY, so the one-shot claim must accept NEW as well as READY.
+     * A fresh staged child builds its first CPL3 thread while still NEW.
+     * The thread remains scheduler-ineligible and hidden from PID lookup until
+     * commit. Exercise the user-publication admission reservation without
+     * publishing a synthetic thread record.
      */
-    __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
-    if (process_exec_load_begin(&child) != 0 ||
-        process_exec_load_finish(&child, 1) != 0 ||
-        process_exec_user_claim(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
-        process_thread_attach_begin_user(&child) != 0)
+    if (process_create_staged(&parent, &staged_exec_child, 1005u,
+            PROS_SECURITY_LIMITED) != 0 ||
+        process_state(&staged_exec_child) != PROS_PROCESS_NEW ||
+        process_lookup(1005u) != 0)
         return -71;
+    if (process_exec_load_begin(&staged_exec_child) != 0 ||
+        process_exec_load_finish(&staged_exec_child, 1) != 0 ||
+        process_exec_user_claim(&staged_exec_child) != 0 ||
+        process_exec_state(&staged_exec_child) != PROS_EXEC_PUBLISHING ||
+        process_thread_attach_begin_user(&staged_exec_child) != 0)
+        return -72;
     {
         uint64_t staged_attach_flags = 0u;
-        if (process_thread_attach_lock_user(&child, &staged_attach_flags) != 0) {
-            (void)object_release(&child.object);
-            return -72;
+        if (process_thread_attach_lock_user(
+                &staged_exec_child, &staged_attach_flags) != 0) {
+            (void)object_release(&staged_exec_child.object);
+            return -73;
         }
         process_thread_attach_unlock(staged_attach_flags);
-        if (object_release(&child.object) != 0)
-            return -73;
+        if (object_release(&staged_exec_child.object) != 0)
+            return -74;
     }
-    if (process_exec_user_finish(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_SPENT)
-        return -74;
-    __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    if (process_exec_user_finish(&staged_exec_child) != 0 ||
+        process_exec_state(&staged_exec_child) != PROS_EXEC_SPENT ||
+        process_lookup(1005u) != 0 ||
+        process_abort_staged(&staged_exec_child) != 0 ||
+        process_lookup(1005u) != 0)
+        return -75;
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
         process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
