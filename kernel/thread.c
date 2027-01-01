@@ -1680,13 +1680,15 @@ int thread_reap_process(struct pros_process *process)
     struct pros_thread *reap_list = 0;
     uint64_t registry_flags;
     uint64_t runq_flags;
+    uint32_t previous_reap_state = PROS_PROCESS_REAP_IDLE;
     int valid = 1;
     if (!thread_scheduler_cpu_execution_allowed() || !process ||
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
-            PROS_PROCESS_REAP_IDLE)
+        process_thread_reap_begin(process, &previous_reap_state) != 0)
         return -1;
-    if (!thread_process_reapable(process))
+    if (!thread_process_reapable(process)) {
+        process_thread_reap_end(process, previous_reap_state);
         return -1;
+    }
 
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -1734,6 +1736,7 @@ int thread_reap_process(struct pros_process *process)
     thread_runq_lock_release(runq_flags);
     if (!valid) {
         thread_registry_lock_release(registry_flags);
+        process_thread_reap_end(process, previous_reap_state);
         return -1;
     }
 
@@ -1761,6 +1764,7 @@ int thread_reap_process(struct pros_process *process)
         if (thread->kernel_stack_base &&
             thread_kernel_stack_release(thread) != 0) {
             thread_reinsert_reap_list(reap_list);
+            process_thread_reap_end(process, previous_reap_state);
             return -1;
         }
     }
@@ -1776,6 +1780,7 @@ int thread_reap_process(struct pros_process *process)
         thread->blocked_object = 0;
         thread->blocked_syscall = 0;
     }
+    process_thread_reap_end(process, previous_reap_state);
     return 0;
 }
 
