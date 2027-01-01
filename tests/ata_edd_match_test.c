@@ -73,6 +73,53 @@ static void make_device(struct pros_pci_device *device, uint8_t prog_if)
     fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #expr); return 1; \
 } } while (0)
 
+static struct pros_boot_v1_uefi_path_locator *make_uefi_locator(
+    uint8_t *storage, uint32_t capacity, uint8_t channel, uint8_t unit,
+    uint8_t include_hd)
+{
+    struct pros_boot_v1_uefi_path_locator *locator =
+        (struct pros_boot_v1_uefi_path_locator *)storage;
+    uint8_t *p = locator->path_bytes;
+    uint32_t offset = 0u;
+
+    memset(storage, 0, capacity);
+    /* PciRoot(0), PNP0A03. */
+    p[offset++] = 0x02u; p[offset++] = 0x01u;
+    p[offset++] = 12u; p[offset++] = 0u;
+    p[offset++] = 0xD0u; p[offset++] = 0x41u;
+    p[offset++] = 0x03u; p[offset++] = 0x0Au;
+    offset += 4u; /* UID 0. */
+
+    /* Direct bus-0 PCI IDE controller: device 3, function 1. */
+    p[offset++] = 0x01u; p[offset++] = 0x01u;
+    p[offset++] = 6u; p[offset++] = 0u;
+    p[offset++] = 1u; p[offset++] = 3u;
+
+    /* ATAPI primary/secondary, master/slave, LUN 0. */
+    p[offset++] = 0x03u; p[offset++] = 0x01u;
+    p[offset++] = 8u; p[offset++] = 0u;
+    p[offset++] = channel; p[offset++] = unit;
+    p[offset++] = 0u; p[offset++] = 0u;
+
+    if (include_hd) {
+        p[offset++] = 0x04u; p[offset++] = 0x01u;
+        p[offset++] = 42u; p[offset++] = 0u;
+        offset += 38u;
+    }
+
+    p[offset++] = 0x7fu; p[offset++] = 0xffu;
+    p[offset++] = 4u; p[offset++] = 0u;
+
+    locator->magic = PROSENJIT_BOOT_UEFI_PATH_MAGIC;
+    locator->size = (uint16_t)(sizeof(*locator) + offset);
+    locator->version = 1u;
+    locator->source = PROSENJIT_BOOT_DEVICE_SOURCE_UEFI;
+    locator->path_size = (uint16_t)offset;
+    locator->reserved = 0u;
+    locator->flags = 0u;
+    return locator;
+}
+
 int main(void)
 {
     struct pros_boot_v1_bios_edd_path_locator locator;
@@ -183,6 +230,85 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
 
-    puts("EDD3 ISA/PCI ATA legacy resolver tests passed");
+    /*
+     * UEFI device-path resolution is restricted to a direct-root PCI IDE
+     * compatibility controller. Exercise both channels/units and malformed,
+     * ambiguous, native-mode, stale-inventory and unsupported topology cases.
+     */
+    {
+        uint8_t storage[sizeof(struct pros_boot_v1_uefi_path_locator) + 96u];
+        struct pros_boot_v1_uefi_path_locator *uefi;
+        struct pros_pci_device uefi_device;
+        struct fake_pci_config uefi_fake = {
+            .bus = 0u, .slot = 3u, .function = 1u,
+            .id_word = 0x70108086u,
+            .class_word = 0x01018A00u,
+            .fail_offset = 0xFFFFFFFFu
+        };
+        uint16_t uefi_io = 0xAAAAu;
+        uint8_t uefi_drive = 0xAAu;
+
+        make_device(&uefi_device, 0x8Au);
+        uefi_device.bus = 0u;
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 1u, 1u);
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_OK);
+        CHECK(uefi_io == 0x1F0u && uefi_drive == 1u &&
+              uefi_fake.reads == 2u);
+
+        uefi_fake.reads = 0u;
+        uefi = make_uefi_locator(storage, sizeof(storage), 1u, 0u, 0u);
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_OK);
+        CHECK(uefi_io == 0x170u && uefi_drive == 0u);
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        uefi->path_bytes[4] = 0x11u; /* Not PNP0A03/PNP0A08. */
+        uefi_io = 0xAAAAu; uefi_drive = 0xAAu;
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
+        CHECK(uefi_io == 0xAAAAu && uefi_drive == 0xAAu);
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        uefi->path_bytes[12u + 6u] = 0u;
+        uefi->path_bytes[12u + 7u] = 0u;
+        /* ATAPI LUN is the final two bytes of its node. */
+        uefi->path_bytes[12u + 6u + 6u] = 1u;
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        uefi->path_bytes[12u + 6u + 4u] = 0u;
+        uefi_fake.class_word = 0x01010E00u; /* Primary channel in native mode. */
+        uefi_device.prog_if = 0x0Eu;
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
+        uefi_fake.class_word = 0x01018A00u;
+        uefi_device.prog_if = 0x8Au;
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        uefi->path_size--;
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        uefi->path_bytes[uefi->path_size - 4u] = 0x01u; /* Missing End Entire. */
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
+
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
+        CHECK(pros_ata_pio_resolve_uefi_atapi(
+            uefi, &uefi_device, 0u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
+    }
+
+    puts("EDD3 and bounded UEFI PCI IDE/ATAPI resolver tests passed");
     return 0;
 }
