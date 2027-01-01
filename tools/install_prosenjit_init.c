@@ -215,6 +215,7 @@ static int read_exact_file(const char *path, uint64_t maximum,
         return -1;
     fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_dev != path_st.st_dev || st.st_ino != path_st.st_ino ||
         st.st_size <= 0 || (uint64_t)st.st_size > maximum)
         goto out;
     data = (uint8_t *)malloc((size_t)st.st_size);
