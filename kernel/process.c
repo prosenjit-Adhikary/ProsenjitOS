@@ -1954,8 +1954,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     *exit_code = child_exit_code;
     /* The registry reference was dropped by unregister; this is the wait pin. */
-    process_spawn_slot_reaped(child);
     (void)object_release(&child->object);
+    process_spawn_slot_reaped(child);
     (void)object_release(&parent->object);
     return 0;
 }
