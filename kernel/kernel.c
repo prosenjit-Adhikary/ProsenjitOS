@@ -194,7 +194,9 @@ extern char ist2_stack_top[];
 extern char ist3_stack_top[];
 
 #define BOOT_ELF_IMAGE_CAP 65536u
+#if defined(PROSENJIT_TEST_BOOT)
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
+#endif
 static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
 static struct pros_initramfs boot_initramfs;
@@ -3775,6 +3777,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: persistent crash record self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     int elf_selftest_rc = pros_elf_selftest();
     if (elf_selftest_rc != PROS_ELF_OK) {
         serial_write("ProsenjitOS: ERROR ELF validation negative self-test rc = ");
@@ -3783,6 +3786,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: ELF validation negative self-test passed\n");
+#endif
     if (pros_init_selftest() != PROS_INIT_OK) {
         serial_write("ProsenjitOS: ERROR /init filesystem-boundary self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4037,9 +4041,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_process *scheduler_test_owner = &init_process;
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
+#if defined(PROSENJIT_TEST_BOOT)
     struct pros_thread worker_thread_2;
     struct pros_thread worker_thread_3;
     struct pros_thread worker_thread_4;
+#endif
     int scheduler_manager_rc = thread_manager_init();
     if (scheduler_manager_rc != 0) {
         serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
@@ -5744,6 +5750,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 #endif
 
+#if defined(PROSENJIT_TEST_BOOT)
     /*
      * Build the real CPL3 test address space from the already initialized
      * init process. The user entry point lives in .user_text in the kernel
@@ -6137,13 +6144,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001\n");
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
 
-#ifdef PROSENJIT_TEST_BOOT
     serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\n");
+
+    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 #else
-    /* Production builds must have transferred to thread_scheduler_idle(). */
+    /* Production must never fall through into the embedded unsigned test loader. */
     serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\n");
     for (;;) __asm__ volatile ("cli; hlt");
 #endif
-
-    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
