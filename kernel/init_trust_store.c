@@ -127,9 +127,8 @@ int pros_init_artifact_policy_lookup(
     const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
     const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
     uint16_t purpose, uint64_t release_sequence,
-    uint32_t requested_held_capabilities,
-    uint32_t requested_delegable_capabilities,
-    uint32_t requested_syscalls,
+    uint64_t requested_held_capabilities,
+    uint64_t requested_syscalls,
     struct pros_init_artifact_policy *policy_out)
 {
     static const uint8_t init_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
@@ -161,12 +160,9 @@ int pros_init_artifact_policy_lookup(
         PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE;
     if (release_sequence < minimum_release_sequence)
         return PROS_INIT_ARTIFACT_POLICY_ROLLBACK;
-    if (((uint64_t)requested_held_capabilities &
-         ~INIT_POLICY_HELD_CAPS) != 0u ||
-        ((uint64_t)requested_delegable_capabilities &
-         ~INIT_POLICY_DELEGABLE_CAPS) != 0u)
+    if ((requested_held_capabilities & ~INIT_POLICY_HELD_CAPS) != 0u)
         return PROS_INIT_ARTIFACT_POLICY_CAPS;
-    if (((uint64_t)requested_syscalls & ~INIT_POLICY_HELD_SYSCALLS) != 0u)
+    if ((requested_syscalls & ~INIT_POLICY_HELD_SYSCALLS) != 0u)
         return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
 
     policy_out->minimum_release_sequence = minimum_release_sequence;
@@ -248,7 +244,7 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0x03u, 0x04u, 0x09u, &policy) !=
+            0x03u, 0x09u, &policy) !=
             PROS_INIT_ARTIFACT_POLICY_OK ||
         policy.held_capability_ceiling != INIT_POLICY_HELD_CAPS ||
         policy.delegable_capability_ceiling != INIT_POLICY_DELEGABLE_CAPS ||
@@ -269,12 +265,12 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0x02u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
+            0x20u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
         return -13;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
+            0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
         return -14;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, unknown_key_id,
