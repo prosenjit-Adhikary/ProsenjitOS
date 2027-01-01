@@ -2216,10 +2216,49 @@ int process_apply_syscall_policy(struct pros_process *actor,
     return 0;
 }
 
+int process_grant_handle_staged(struct pros_process *process,
+                                struct pros_object *object,
+                                uint64_t rights,
+                                uint64_t *handle_out)
+{
+    uint64_t handle;
+    uint64_t flags;
+
+    if (!handle_out)
+        return -1;
+    *handle_out = PROSENJIT_HANDLE_INVALID;
+    if (!process_registry_cpu_allowed() || !process || !object || rights == 0u ||
+        (rights & ~process->capability_policy) != 0u)
+        return -1;
+
+    /*
+     * Staged grants are limited to the hidden bootstrap state. Hold registry
+     * ownership across handle installation so publication/reaping cannot race
+     * the grant. Normal callers must continue using process_grant_handle().
+     */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_NEW ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+
+    handle = handle_alloc(&process->handles, object, rights);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (handle == PROSENJIT_HANDLE_INVALID)
+        return -1;
+    *handle_out = handle;
+    return 0;
+}
+
 int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
                          uint64_t *handle_out) {
+    if (handle_out)
+        *handle_out = PROSENJIT_HANDLE_INVALID;
     if (!process_registry_cpu_allowed() ||
         !process_is_active(process) || !object || !handle_out || rights == 0 ||
         (rights & ~process->capability_policy) != 0) return -1;
