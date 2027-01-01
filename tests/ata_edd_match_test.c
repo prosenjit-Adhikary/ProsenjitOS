@@ -90,10 +90,10 @@ static struct pros_boot_v1_uefi_path_locator *make_uefi_locator(
     p[offset++] = 0x03u; p[offset++] = 0x0Au;
     offset += 4u; /* UID 0. */
 
-    /* Direct bus-0 PCI IDE controller: device 3, function 1. */
+    /* QEMU PC/PIIX IDE path observed under OVMF: Pci(1,1). */
     p[offset++] = 0x01u; p[offset++] = 0x01u;
     p[offset++] = 6u; p[offset++] = 0u;
-    p[offset++] = 1u; p[offset++] = 3u;
+    p[offset++] = 1u; p[offset++] = 1u;
 
     /* ATAPI primary/secondary, master/slave, LUN 0. */
     p[offset++] = 0x03u; p[offset++] = 0x01u;
@@ -240,7 +240,7 @@ int main(void)
         struct pros_boot_v1_uefi_path_locator *uefi;
         struct pros_pci_device uefi_device;
         struct fake_pci_config uefi_fake = {
-            .bus = 0u, .slot = 3u, .function = 1u,
+            .bus = 0u, .slot = 1u, .function = 1u,
             .id_word = 0x70108086u,
             .class_word = 0x01018A00u,
             .fail_offset = 0xFFFFFFFFu
@@ -256,6 +256,14 @@ int main(void)
             &uefi_io, &uefi_drive) == PROS_ATA_OK);
         CHECK(uefi_io == 0x1F0u && uefi_drive == 1u &&
               uefi_fake.reads == 2u);
+
+        /* Reject a firmware path that points at a different live PCI BDF. */
+        uefi_fake.reads = 0u;
+        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 1u, 0u);
+        uefi->path_bytes[12u + 5u] = 3u;
+        CHECK(pros_ata_pio_resolve_uefi_ide(
+            uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
+            &uefi_io, &uefi_drive) == PROS_ATA_ENODEV);
 
         uefi_fake.reads = 0u;
         uefi = make_uefi_locator(storage, sizeof(storage), 1u, 0u, 0u);
