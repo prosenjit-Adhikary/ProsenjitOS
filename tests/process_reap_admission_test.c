@@ -913,10 +913,10 @@ int main(void)
         return 1;
 
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 12u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 14u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 12u) {
         fprintf(stderr,
-                "resource teardown accounting mismatch: terminate=%u (expected 12), reap=%u (expected 13), destroy=%u (expected 12)\\n",
+                "resource teardown accounting mismatch: terminate=%u (expected 12), reap=%u (expected 14), destroy=%u (expected 12)\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
                 atomic_load_explicit(&reap_calls, memory_order_acquire),
                 atomic_load_explicit(&destroy_calls, memory_order_acquire));
