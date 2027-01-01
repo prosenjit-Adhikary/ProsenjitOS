@@ -975,26 +975,24 @@ static int process_create_internal(struct pros_process *parent,
     } else {
         child->parent = parent;
         child->parent_pid = parent ? parent->pid : 0u;
-        if (parent) {
-            child->uid = parent->uid;
-            child->gid = parent->gid;
-            child->fs_uid = parent->fs_uid;
-            child->fs_gid = parent->fs_gid;
-            child->fs_identity_valid = parent->fs_identity_valid;
-            child->capability_policy = parent->capability_policy;
-            child->syscall_policy = parent->syscall_policy;
-            child->delegable_capability_policy = 0u;
-            child->delegable_syscall_policy = 0u;
-            if (parent->root_mount && parent->root_vnode &&
-                parent->cwd_vnode &&
-                vfs_vnode_retain(parent->root_vnode) == PROS_VFS_OK) {
-                if (vfs_vnode_retain(parent->cwd_vnode) == PROS_VFS_OK) {
-                    child->root_mount = parent->root_mount;
-                    child->root_vnode = parent->root_vnode;
-                    child->cwd_vnode = parent->cwd_vnode;
-                } else {
-                    release_inherited_root = parent->root_vnode;
-                }
+        rc = 0;
+        if (parent && (parent->root_mount || parent->root_vnode ||
+                       parent->cwd_vnode)) {
+            if (!parent->root_mount || !parent->root_vnode ||
+                !parent->cwd_vnode || parent->root_mount->active != 1u ||
+                parent->root_vnode->mount != parent->root_mount ||
+                parent->cwd_vnode->mount != parent->root_mount ||
+                parent->root_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+                parent->cwd_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+                vfs_vnode_get(parent->root_vnode) != PROS_VFS_OK) {
+                rc = -1;
+            } else if (vfs_vnode_get(parent->cwd_vnode) != PROS_VFS_OK) {
+                release_inherited_root = parent->root_vnode;
+                rc = -1;
+            } else {
+                child->root_mount = parent->root_mount;
+                child->root_vnode = parent->root_vnode;
+                child->cwd_vnode = parent->cwd_vnode;
             }
         }
         if (rc == 0)
@@ -1006,9 +1004,12 @@ static int process_create_internal(struct pros_process *parent,
     if (release_inherited_root)
         (void)vfs_vnode_put(release_inherited_root);
     if (rc != 0) {
+        child->parent = 0;
+        child->parent_pid = 0u;
         (void)process_release_resources(child);
         return -1;
     }
+    (void)pros_security_monitor_clear(child->pid);
     return 0;
 }
 
