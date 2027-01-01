@@ -722,14 +722,37 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
             init_auth_snapshot_free(app_snapshot, sizeof(app_source));
             return -19;
         }
+        verified_image = (const uint8_t *)(uintptr_t)1u;
+        verified_length = UINT64_MAX;
+        if (pros_init_authorization_consume(&authorization, target_process,
+                app_source, sizeof(app_source),
+                PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+                &verified_image, &verified_length) != 0 ||
+            verified_image != 0 || verified_length != 0u)
+            return -20;
+
+        /* Wrong-purpose consume retired the token; issue a fresh app token. */
+        app_snapshot = (uint8_t *)kmalloc(sizeof(app_source));
+        if (!app_snapshot)
+            return -21;
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i)
+            app_snapshot[i] = expected_image[i];
+        pros_sha256(app_snapshot, sizeof(app_source), digest);
+        if (init_auth_issue(&authorization, target_process, app_source,
+                app_snapshot, sizeof(app_source), digest, 5u,
+                PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP, init_auth_test_key_id,
+                init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+                PROS_INIT_ABI_MINOR) != 0) {
+            init_auth_snapshot_free(app_snapshot, sizeof(app_source));
+            return -22;
+        }
         verified_image = 0;
         verified_length = 0u;
         if (!pros_init_authorization_consume(&authorization, target_process,
                 app_source, sizeof(app_source),
                 PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP,
-                &verified_image, &verified_length)) {
-            return -20;
-        }
+                &verified_image, &verified_length))
+            return -23;
         int app_snapshot_matches = verified_image != 0 &&
             verified_length == sizeof(expected_image);
         if (app_snapshot_matches) {
@@ -744,7 +767,7 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
                                 verified_length);
         if (object_release(&target_process->object) != 0 ||
             !app_snapshot_matches)
-            return -21;
+            return -24;
     }
 
     /* A second consume of the same token is denied and returns no ownership. */
