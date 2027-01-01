@@ -616,6 +616,7 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
         if (rc != PROS_ELF_EROLLBACK ||
             process_exec_state(&poison_child) != PROS_EXEC_POISONED ||
             process_exec_load_begin(&poison_child) == 0 ||
+            process_thread_attach_begin(&poison_child) == 0 ||
             address_space_translate_user(&poison_child.address_space,
                 ELF_TEST_CODE_VA, &poison_physical, &poison_flags) != 0 ||
             !(poison_flags & PROSENJIT_PAGE_USER)) {
