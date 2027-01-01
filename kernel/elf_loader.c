@@ -447,8 +447,7 @@ int pros_elf_load_authorized_with_args(
         rc = build_initial_stack(process, argv, argc, envp, envc);
 
     if (rc != PROS_ELF_OK && rc != PROS_ELF_EROLLBACK &&
-        result->image_start < result->image_end) {
-        int rollback_failed =
+        result->image_start < result->image_end) {        int rollback_failed =
             rollback_user_pages(process, result->image_start,
                                 result->image_end) != 0;
         uint64_t stack_physical = 0u;
@@ -625,14 +624,14 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
         if (arg0[0] != 'n' || arg0[1] != 'a' || arg0[2] != 't' ||
             arg0[3] != 'i' || arg0[4] != 'v' || arg0[5] != 'e' ||
             arg0[6] != '-' || arg0[7] != 't' || arg0[8] != 'e' ||
-            arg0[9] != 's' || arg0[10] != 't' || arg0[11] != '\\0' ||
+            arg0[9] != 's' || arg0[10] != 't' || arg0[11] != '\0' ||
             arg1[0] != '-' || arg1[1] != '-' || arg1[2] != 's' ||
             arg1[3] != 'a' || arg1[4] != 'f' || arg1[5] != 'e' ||
-            arg1[6] != '\\0' ||
+            arg1[6] != '\0' ||
             env0[0] != 'M' || env0[1] != 'O' || env0[2] != 'D' ||
             env0[3] != 'E' || env0[4] != '=' || env0[5] != 't' ||
             env0[6] != 'e' || env0[7] != 's' || env0[8] != 't' ||
-            env0[9] != '\\0')
+            env0[9] != '\0')
             return -21;
     }
 
@@ -897,8 +896,7 @@ int pros_elf_selftest(void)
     }
 
 #if defined(PROSENJIT_TEST_BOOT)
-    /*
-     * N-14 regression: fail the stack-page allocation after the PT_LOAD page
+    /*     * N-14 regression: fail the stack-page allocation after the PT_LOAD page
      * is mapped. A successful rollback must return ENOMEM and leave no image
      * mapping behind.
      */
