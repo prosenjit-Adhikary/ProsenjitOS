@@ -17,6 +17,19 @@ static uint32_t mock_map_calls;
 static uint32_t mock_exit_calls;
 static uint32_t mock_exit_invalid_remaining;
 static EFI_UINTN mock_exit_keys[EFI_EXIT_RETRIES];
+static uint64_t mock_freed_page_addresses[EFI_KERNEL_SEGMENT_MAX];
+static EFI_UINTN mock_freed_page_counts[EFI_KERNEL_SEGMENT_MAX];
+static uint32_t mock_free_pages_calls;
+
+static EFI_STATUS EFIAPI mock_free_pages(uint64_t memory, EFI_UINTN pages)
+{
+    if (mock_free_pages_calls < EFI_KERNEL_SEGMENT_MAX) {
+        mock_freed_page_addresses[mock_free_pages_calls] = memory;
+        mock_freed_page_counts[mock_free_pages_calls] = pages;
+    }
+    ++mock_free_pages_calls;
+    return EFI_SUCCESS;
+}
 
 static EFI_STATUS EFIAPI mock_get_memory_map(
     EFI_UINTN *size, void *buffer, EFI_UINTN *key,
@@ -68,6 +81,32 @@ static void make_desc(struct efi_memory_descriptor *d, uint32_t type,
         .type = type, .pad = 0u, .physical_start = base,
         .virtual_start = 0u, .pages = pages, .attributes = attributes
     };
+}
+
+static int test_kernel_elf_segment_rollback(void)
+{
+    struct efi_context context = {0};
+    uint64_t ranges[EFI_KERNEL_SEGMENT_MAX][2] = {0};
+
+    context.free_pages = mock_free_pages;
+    context.segment_count = 3u;
+    ranges[0][0] = 0x00100000u; ranges[0][1] = 0x00102000u;
+    ranges[1][0] = 0x00103000u; ranges[1][1] = 0x00105000u;
+    ranges[2][0] = 0x00106000u; ranges[2][1] = 0x00109000u;
+    memset(mock_freed_page_addresses, 0, sizeof(mock_freed_page_addresses));
+    memset(mock_freed_page_counts, 0, sizeof(mock_freed_page_counts));
+    mock_free_pages_calls = 0u;
+
+    CHECK(kernel_elf_release_ranges(&context, ranges, 3u) == EFI_SUCCESS);
+    CHECK(mock_free_pages_calls == 3u);
+    CHECK(mock_freed_page_addresses[0] == 0x00106000u &&
+          mock_freed_page_counts[0] == 3u);
+    CHECK(mock_freed_page_addresses[1] == 0x00103000u &&
+          mock_freed_page_counts[1] == 2u);
+    CHECK(mock_freed_page_addresses[2] == 0x00100000u &&
+          mock_freed_page_counts[2] == 2u);
+    CHECK(context.segment_count == 0u);
+    return 0;
 }
 
 static int test_elf_entry_admission(void)
@@ -424,6 +463,7 @@ static int test_device_path_copy(void)
 
 int main(void)
 {
+    CHECK(test_kernel_elf_segment_rollback() == 0);
     CHECK(test_elf_entry_admission() == 0);
     CHECK(test_find_uefi_transition_symbol() == 0);
     CHECK(test_elf_loader_image_overlap() == 0);
