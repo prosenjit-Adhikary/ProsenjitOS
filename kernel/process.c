@@ -1416,18 +1416,38 @@ static int process_spawn_close_files(struct pros_process_spawn_slot *slot)
 
 static void process_spawn_slot_reaped(struct pros_process *child)
 {
+    struct pros_process_spawn_slot *slot = 0;
     uint64_t flags;
     if (!child)
         return;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
-        struct pros_process_spawn_slot *slot = &process_spawn_slots[i];
-        if (slot->used && &slot->process == child) {
-            slot->process_registered = 0u;
-            slot->process_initialized = 0u;
-            memset(slot, 0, sizeof(*slot));
+        if (process_spawn_slots[i].used &&
+            &process_spawn_slots[i].process == child) {
+            slot = &process_spawn_slots[i];
             break;
         }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (!slot)
+        return;
+
+    /*
+     * The child is unlinked and its final object reference has been released.
+     * Drop any pre-publication rollback snapshot before making the bounded
+     * slot reusable; successful spawns already released it at publication.
+     */
+    vfs_exec_snapshot_release(&slot->image_snapshot);
+    volatile uint8_t *manifest = slot->manifest_bytes;
+    for (uint32_t i = 0u; i < sizeof(slot->manifest_bytes); ++i)
+        manifest[i] = 0u;
+    __asm__ volatile ("" : : "r"(slot) : "memory");
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (slot->used && &slot->process == child) {
+        slot->process_registered = 0u;
+        slot->process_initialized = 0u;
+        memset(slot, 0, sizeof(*slot));
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
