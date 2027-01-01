@@ -822,7 +822,8 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
     "$ROOT/kernel/sha512.c" "$ROOT/kernel/ed25519_field.c" \
     "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
-    -Wl,--gc-sections -o "$BUILD/install_prosenjit_init"
+    # Retain the host-only process_current() fail-closed stub referenced by VFS. \
+    -Wl,--gc-sections -Wl,-u,process_current -o "$BUILD/install_prosenjit_init"
 bash "$ROOT/scripts/test_install_prosenjit_init.sh" \
     "$BUILD/install_prosenjit_init" "$NATIVE_DISK" "$BUILD"
 
