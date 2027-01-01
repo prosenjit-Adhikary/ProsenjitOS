@@ -2637,3 +2637,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No new lock was added. The existing process registry lock, object reference count, address-space preflight, and `REAP_ACTIVE/RETRYABLE` state are used. Exact-head Build/Boot is required to compile and run the new assertions.
 
 - Added `address_space_teardown_preflight()` in `kernel/address_space.c` and its public prototype; updated the process-reap host fixture with a matching stub. The boot lifecycle self-test now proves active-CPU rejection preserves the address-space root and REAP_IDLE state, while a non-null pending-unmap marker is accepted by the non-mutating preflight without being dereferenced.
+
+## 2027-01-01 — v2 NATIVE_APP authorization-token purpose gate
+
+- Cross-checked the v2 execution-manifest verifier, artifact-policy lookup, authorization-token issuer and consumer.
+- Found a reachable design mismatch: verification/authorization had an explicit NATIVE_APP branch, but the one-shot token issuer rejected every purpose except INIT_IMAGE, and token consumption independently hard-coded INIT_IMAGE. A future correctly provisioned NATIVE_APP policy could therefore verify and derive child authority but could never transfer the verified image snapshot to the application loader.
+- Updated both issuer and consumer to accept only the two implemented execution purposes (INIT_IMAGE and NATIVE_APP), while requiring exact purpose equality between the token and the consumer. DRIVER and PACKAGE remain rejected; a NATIVE_APP token cannot be consumed as INIT_IMAGE or vice versa.
+- Added a TEST_BOOT self-test that issues and consumes a NATIVE_APP-purpose snapshot through the same pin/snapshot transfer path. It uses the test-only token primitive and does not add or provision any production application signing key.
+- Production trust remains fail-closed: the current trust-policy table has no NATIVE_APP artifact/key policy, and the INIT_IMAGE public key remains purpose-restricted. This change does not enable application launch or reuse the /init key.
+- Changes: kernel/init_manifest.c, kernel/include/init_manifest.h. Exact-head Build/Boot and Security Architecture validation required; no pass is claimed before completion.
