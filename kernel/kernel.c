@@ -4385,6 +4385,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        atomic_load_explicit(&init_thread.wait_wake_pending,
+                             memory_order_acquire) != 1u ||
         ipc_wait_test.waiter_count != 1 ||
         ipc_channel_count(&ipc_wait_test) != 1) {
         serial_write("ProsenjitOS: ERROR early IPC wake was not deferred safely\n");
