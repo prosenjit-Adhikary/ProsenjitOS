@@ -470,10 +470,14 @@ static void capture_gop(struct efi_context *c)
         !gop || !gop->mode || !gop->mode->info) return;
     struct efi_gop_info *i=gop->mode->info;
     uint64_t minpitch=(uint64_t)i->width*4u;
-    uint64_t needed=(uint64_t)i->pixels_per_scan_line*4u*i->height;
-    if ((i->pixel_format!=0u && i->pixel_format!=1u) || !i->width || !i->height ||
-        (uint64_t)i->pixels_per_scan_line*4u<minpitch ||
-        gop->mode->framebuffer_size<needed || !gop->mode->framebuffer_base ||
+    uint64_t line_bytes=(uint64_t)i->pixels_per_scan_line*4u;
+    uint64_t needed;
+    if (i->pixels_per_scan_line>UINT32_MAX/4u ||
+        (i->pixel_format!=0u && i->pixel_format!=1u) || !i->width || !i->height ||
+        line_bytes<minpitch || line_bytes>UINT64_MAX/i->height)
+        return;
+    needed=line_bytes*i->height;
+    if (gop->mode->framebuffer_size<needed || !gop->mode->framebuffer_base ||
         gop->mode->framebuffer_base>=c->physical_limit ||
         gop->mode->framebuffer_size>c->physical_limit-gop->mode->framebuffer_base)
         return;
