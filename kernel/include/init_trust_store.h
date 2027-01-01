@@ -40,6 +40,14 @@ struct pros_init_artifact_policy {
     const uint8_t *public_key;
 };
 
+/* Effective v1 child authority; child delegation is always empty. */
+struct pros_init_child_authority {
+    uint64_t held_capabilities;
+    uint64_t delegable_capabilities;
+    uint64_t held_syscalls;
+    uint64_t delegable_syscalls;
+};
+
 /*
  * Returns a pointer to immutable kernel-owned Ed25519 verification bytes.
  * The returned key is never copied from a manifest or caller buffer.
@@ -61,5 +69,14 @@ int pros_init_artifact_policy_lookup(
     uint64_t requested_held_capabilities,
     uint64_t requested_syscalls,
     struct pros_init_artifact_policy *policy_out);
+
+/* Derive child-held rights from child request, artifact ceiling and parent delegation. */
+int pros_init_artifact_derive_child_authority(
+    const struct pros_init_artifact_policy *child_policy,
+    uint64_t parent_delegable_capabilities,
+    uint64_t parent_delegable_syscalls,
+    uint64_t requested_held_capabilities,
+    uint64_t requested_syscalls,
+    struct pros_init_child_authority *authority_out);
 
 #endif
