@@ -25,7 +25,7 @@ int main(void)
         pros_init_trust_key_lookup(test_revoked_id,
             PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key) !=
             PROS_INIT_TRUST_KEY_UNKNOWN) {
-        fputs("production trust store exposed test-only disabled/revoked keys\\n",
+        fputs("production trust store exposed test-only disabled/revoked keys\n",
               stderr);
         return 2;
     }
