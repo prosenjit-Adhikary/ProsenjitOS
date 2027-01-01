@@ -2687,3 +2687,11 @@ Before starting the staged-child case, the self-test now performs the real
 `process_exec_unload_begin()` / `process_exec_unload_finish(success=1)`
 transition and asserts `PROS_EXEC_EMPTY`. The staged-child load and
 first-thread publication then exercise the same lifecycle rules as production.
+
+## Native authorized ELF argv/envp loading
+
+- Added a production authorized-load entry point that consumes the one-shot v2 manifest authorization and builds the initial user stack from bounded kernel-supplied argv/envp vectors.
+- The legacy authorized-load entry point now delegates to the same implementation with empty argv/envp, producing a valid argc/argv/envp terminator layout.
+- Stack construction failure rolls back the mapped image and initial stack; incomplete rollback poisons the execution lifecycle instead of publishing a partially loaded child.
+- Extended the authorized snapshot regression to validate argc, argv strings, envp strings, and both terminating null pointers using the production authorization path.
+- This does not provision an application signer: NATIVE_APP remains fail-closed until a separate approved public trust key and artifact policy exist.
