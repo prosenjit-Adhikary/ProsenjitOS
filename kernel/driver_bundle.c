@@ -499,7 +499,7 @@ int pros_driver_bundle_admit_package(
     const struct pros_file_admission_record *policy_hint,
     uint32_t *package_id_out)
 {
-    struct pros_file_security_metadata metadata;
+    struct pros_file_security_metadata metadata = {0};
     struct pros_file_admission_record verified_record;
     struct pros_compat_package package;
     uint32_t package_id = 0u;
@@ -532,6 +532,11 @@ int pros_driver_bundle_admit_package(
         metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
     else
         metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
+    metadata.reputation_checked =
+        (policy_hint->security.evidence &
+         (PROS_FILE_EVIDENCE_REPUTATION_CLEAN |
+          PROS_FILE_EVIDENCE_REPUTATION_SUSPICIOUS |
+          PROS_FILE_EVIDENCE_REPUTATION_MALICIOUS)) != 0u;
 
     rc = pros_driver_compat_register_package(
         type, model, name, ids, id_count, flags, &package_id);
