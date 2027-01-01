@@ -339,8 +339,17 @@ static EFI_STATUS read_kernel_file(struct efi_context *c,
     if (s!=EFI_SUCCESS || !fs || !fs->open_volume) return EFI_UNSUPPORTED;
     s=fs->open_volume(fs,&volume);
     if (s!=EFI_SUCCESS || !volume) return s ? s : EFI_LOAD_ERROR;
+    if (!volume->open || !volume->close) {
+        if (volume->close) (void)volume->close(volume);
+        return EFI_UNSUPPORTED;
+    }
     s=volume->open(volume,&file,file_path,EFI_OPEN_MODE_READ,0);
     if (s!=EFI_SUCCESS || !file) { (void)volume->close(volume); return s ? s : EFI_LOAD_ERROR; }
+    if (!file->get_info || !file->read || !file->close) {
+        (void)file->close(file);
+        (void)volume->close(volume);
+        return EFI_UNSUPPORTED;
+    }
     s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,0);
     if (s!=EFI_BUFFER_TOO_SMALL || info_size<sizeof(*info)) {
         (void)file->close(file); (void)volume->close(volume); return EFI_LOAD_ERROR;
@@ -423,8 +432,10 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
     const struct elf64_phdr *ph=(const struct elf64_phdr *)(const void *)(bytes+h->phoff);
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
-        if (ph[i].type!=1u || !ph[i].memsz) continue;
-        if (count>=EFI_KERNEL_SEGMENT_MAX || ph[i].filesz>ph[i].memsz ||
+        if (ph[i].type!=1u)
+            continue;
+        if (!ph[i].memsz || (ph[i].flags & ~7u) != 0u ||
+            count>=EFI_KERNEL_SEGMENT_MAX || ph[i].filesz>ph[i].memsz ||
             ph[i].offset>size || ph[i].filesz>size-ph[i].offset ||
             !ph[i].paddr || ph[i].vaddr!=ph[i].paddr ||
             ph[i].paddr>=EFI_EARLY_LIMIT ||
