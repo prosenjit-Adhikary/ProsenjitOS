@@ -97,6 +97,18 @@ class ManifestToolTests(unittest.TestCase):
             check=True, capture_output=True,
         )
 
+    def test_sign_native_app_uses_separate_purpose_domain(self):
+        result = self.run_tool("--purpose", "NATIVE_APP", check=True)
+        manifest = self.output.read_bytes()
+        self.assertEqual(struct.unpack_from("<H", manifest, 18)[0], 2)
+        message = self.root / "native-app-message"
+        message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\\0" +
+            manifest[:128]
+        )
+        self.assertIn("locally verified", result.stdout)
+        self.assertEqual(len(manifest), 192)
+
     def test_rejects_missing_artifact_id(self):
         result = self.run_tool(include_artifact=False)
         self.assertNotEqual(result.returncode, 0)
