@@ -13,7 +13,7 @@ from pathlib import Path
 MAGIC = b"PROSINIT"
 PREFIX_BYTES = 96
 MANIFEST_BYTES = 160
-MAX_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_IMAGE_BYTES = 64 * 1024 * 1024
 PURPOSES = {
     "INIT_IMAGE": 1,
     "NATIVE_APP": 2,
@@ -43,7 +43,7 @@ def openssl(*args: str) -> None:
 def make_prefix(image: bytes, key_id: bytes, major: int,
                 minor: int, sequence: int, purpose: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ValueError("image must be 1 byte to 16 MiB")
+        raise ValueError("image must be 1 byte to 64 MiB")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
     if major != 1 or minor != 0:
