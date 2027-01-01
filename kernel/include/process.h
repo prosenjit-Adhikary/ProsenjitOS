@@ -2,6 +2,8 @@
 #define PROSENJIT_PROCESS_H
 
 #include <stdint.h>
+
+#define PROS_INIT_SUPERVISOR_PID 0x1A170000ULL
 #include <stdatomic.h>
 #include "object.h"
 #include "address_space.h"
