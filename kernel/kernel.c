@@ -106,6 +106,7 @@ static volatile uint8_t *kernel_user_handoff_worker_marker;
 #define KERNEL_SMP_TEARDOWN_TEST_PID 0x534D5001ULL
 #define KERNEL_SMP_TEARDOWN_TEST_TID_BASE 0x534D5100ULL
 #define KERNEL_SMP_TEARDOWN_PROGRESS_MIN 256u
+#define KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS 100000000u
 #ifdef PROSENJIT_TEST_BOOT
 static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
@@ -2214,30 +2215,115 @@ static int kernel_smp_runtime_process_teardown_verify(
     exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
     if (exit_rc == 0) {
 #if defined(PROSENJIT_TEST_BOOT)
-        /* Exercise retry after a remote per-thread TLB generation is published. */
-        thread_test_fail_next_stack_tlb_wait();
-        int first_wait_rc = process_wait(
-            parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+        /*
+         * N-17 late-ACK acceptance: the target AP performs INVLPG and LAPIC
+         * EOI, then holds the same production IPI handler before ACK publish.
+         * The BSP must time out and abandon that exact generation without
+         * freeing its frame; after the late ACK, a second wait retires the
+         * original ticket and only then reclaims the stack page.
+         */
+        const uint32_t held_cpu_id = targets[0];
+        struct pros_cpu_local *held_cpu = &registry->cpus[held_cpu_id];
+        uint64_t request_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        uint64_t ack_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        uint64_t eoi_before = __atomic_load_n(
+            &held_cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        uint64_t invalidations_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+        int first_wait_rc = -1;
+        int gate_entered = 0;
         int retained_ticket = 0;
-        for (uint32_t n = 0u; n < prepared_count; ++n) {
-            struct pros_thread *thread =
-                &kernel_smp_teardown_threads[targets[n]];
-            if (thread->kernel_stack_base &&
-                thread->kernel_stack_tlb_ticket.magic ==
-                    PROS_TLB_SHOOTDOWN_TICKET_MAGIC &&
-                thread->kernel_stack_tlb_ticket.pending_mask != 0u &&
-                thread->kernel_stack_unmapped_mask != 0u) {
-                retained_ticket = 1;
-                break;
+        int gate_state_valid = 0;
+        struct pros_thread *ticket_owner = 0;
+        uint64_t held_generation = 0u;
+
+        if (pros_cpu_local_test_hold_next_tlb_ack(held_cpu_id) == 0) {
+            first_wait_rc = process_wait(
+                parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+
+            for (uint32_t spins = 0u;
+                 spins < KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS; ++spins) {
+                if (pros_cpu_local_test_tlb_ack_hold_entered() != 0u) {
+                    gate_entered = 1;
+                    break;
+                }
+                __asm__ volatile ("pause" ::: "memory");
+            }
+
+            for (uint32_t n = 0u; n < prepared_count; ++n) {
+                struct pros_thread *thread =
+                    &kernel_smp_teardown_threads[targets[n]];
+                uint64_t bit = 1ULL << held_cpu_id;
+                if (thread->kernel_stack_base &&
+                    thread->kernel_stack_tlb_ticket.magic ==
+                        PROS_TLB_SHOOTDOWN_TICKET_MAGIC &&
+                    (thread->kernel_stack_tlb_ticket.pending_mask & bit) != 0u &&
+                    thread->kernel_stack_unmapped_mask != 0u) {
+                    ticket_owner = thread;
+                    held_generation =
+                        thread->kernel_stack_tlb_ticket.generation[held_cpu_id];
+                    retained_ticket = 1;
+                    break;
+                }
+            }
+
+            uint64_t request = __atomic_load_n(
+                &held_cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+            uint64_t acknowledged = __atomic_load_n(
+                &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+            uint64_t abandoned = __atomic_load_n(
+                &held_cpu->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
+            uint32_t busy = __atomic_load_n(
+                &held_cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+            uint64_t eois = __atomic_load_n(
+                &held_cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+
+            gate_state_valid =
+                first_wait_rc != 0 &&
+                process_state(&kernel_smp_teardown_process) ==
+                    PROS_PROCESS_ZOMBIE &&
+                gate_entered && retained_ticket && held_generation != 0u &&
+                request > request_before && request == held_generation &&
+                acknowledged == ack_before && acknowledged != request &&
+                abandoned == request && busy == 3u && eois > eoi_before;
+
+            /* Always release a held AP before taking any failure path. */
+            pros_cpu_local_test_release_tlb_ack();
+            if (gate_state_valid) {
+                uint8_t late_ack_seen = 0u;
+                for (uint32_t spins = 0u;
+                     spins < KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS; ++spins) {
+                    uint64_t ack = __atomic_load_n(
+                        &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+                    uint32_t state = __atomic_load_n(
+                        &held_cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+                    uint64_t abandoned_now = __atomic_load_n(
+                        &held_cpu->tlb_ipi_abandoned_generation,
+                        __ATOMIC_ACQUIRE);
+                    if (ack == held_generation && state == 2u &&
+                        abandoned_now == held_generation) {
+                        late_ack_seen = 1u;
+                        break;
+                    }
+                    __asm__ volatile ("pause" ::: "memory");
+                }
+                gate_state_valid = late_ack_seen &&
+                    __atomic_load_n(&held_cpu->tlb_ipi_invalidation_count,
+                                    __ATOMIC_ACQUIRE) > invalidations_before &&
+                    __atomic_load_n(&held_cpu->smp_ipi_eoi_count,
+                                    __ATOMIC_ACQUIRE) > eoi_before;
             }
         }
-        if (first_wait_rc == 0 ||
-            process_state(&kernel_smp_teardown_process) != PROS_PROCESS_ZOMBIE ||
-            !retained_ticket)
+
+        if (!gate_state_valid) {
+            pros_cpu_local_test_release_tlb_ack();
             wait_rc = -20;
-        else
+        } else {
             wait_rc = process_wait(
                 parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+        }
 #else
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
 #endif

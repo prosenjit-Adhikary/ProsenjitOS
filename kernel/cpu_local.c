@@ -2,6 +2,70 @@
 #include "cpu_arch.h"
 #include "cpu_local_offsets.h"
 
+#if defined(PROSENJIT_TEST_BOOT)
+/*
+ * Single-shot barrier for the real multi-vCPU boot acceptance. The target
+ * blocks only after the hardware callback has completed INVLPG and LAPIC EOI;
+ * the generation ACK is withheld until the BSP has observed its timeout.
+ */
+static volatile uint32_t pros_cpu_local_test_tlb_hold_armed;
+static volatile uint32_t pros_cpu_local_test_tlb_hold_cpu = UINT32_MAX;
+static volatile uint32_t pros_cpu_local_test_tlb_hold_entered;
+static volatile uint32_t pros_cpu_local_test_tlb_hold_release;
+
+int pros_cpu_local_test_hold_next_tlb_ack(uint32_t logical_cpu_id)
+{
+    if (logical_cpu_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        __atomic_load_n(&pros_cpu_local_test_tlb_hold_armed,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        (__atomic_load_n(&pros_cpu_local_test_tlb_hold_entered,
+                         __ATOMIC_ACQUIRE) != 0u &&
+         __atomic_load_n(&pros_cpu_local_test_tlb_hold_release,
+                         __ATOMIC_ACQUIRE) == 0u))
+        return -1;
+
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_cpu, logical_cpu_id,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_entered, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_armed, 1u,
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+
+uint32_t pros_cpu_local_test_tlb_ack_hold_entered(void)
+{
+    return __atomic_load_n(&pros_cpu_local_test_tlb_hold_entered,
+                           __ATOMIC_ACQUIRE);
+}
+
+void pros_cpu_local_test_release_tlb_ack(void)
+{
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_release, 1u,
+                     __ATOMIC_RELEASE);
+}
+
+static void pros_cpu_local_test_tlb_ack_gate(struct pros_cpu_local *cpu)
+{
+    uint32_t expected = 1u;
+    if (!cpu ||
+        __atomic_load_n(&pros_cpu_local_test_tlb_hold_cpu,
+                        __ATOMIC_ACQUIRE) != cpu->logical_id ||
+        !__atomic_compare_exchange_n(&pros_cpu_local_test_tlb_hold_armed,
+                                     &expected, 0u, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;
+
+    __atomic_store_n(&pros_cpu_local_test_tlb_hold_entered, 1u,
+                     __ATOMIC_RELEASE);
+    while (__atomic_load_n(&pros_cpu_local_test_tlb_hold_release,
+                           __ATOMIC_ACQUIRE) == 0u)
+        __asm__ volatile ("pause" ::: "memory");
+}
+#endif
+
 _Static_assert(__builtin_offsetof(struct pros_cpu_local, usercopy_fault_active) ==
                    PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET,
                "usercopy active GS offset must match CPU-local ABI");
@@ -728,6 +792,14 @@ int pros_cpu_local_tlb_request_handle(
     }
 
     invalidate(context, virtual_address);
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * The real SMP regression barrier is after the dispatch callback
+     * (including INVLPG and EOI), but before ACK publication. Production
+     * builds have no barrier and keep the normal interrupt-handler path.
+     */
+    pros_cpu_local_test_tlb_ack_gate(cpu);
+#endif
     __asm__ volatile ("" ::: "memory");
 
     /*
