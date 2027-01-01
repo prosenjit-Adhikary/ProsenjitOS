@@ -1128,7 +1128,7 @@ int process_abort_staged(struct pros_process *child)
 
     /* Preflight before the first destructive handle/vnode/address-space drop. */
     if (first_attempt && child->address_space.root != 0 &&
-        address_space_can_destroy(&child->address_space) != 0) {
+        address_space_teardown_preflight(&child->address_space) != 0) {
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(child) &&
             __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) ==
