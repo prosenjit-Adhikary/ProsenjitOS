@@ -58,11 +58,11 @@ The package core also has host regressions for full 32-byte digest storage paths
 ## Remaining completion gates
 
 - The repository's existing Ed25519 public key ID `e2dbb2714f052e6742b8f00f026056e5` is explicitly `INIT_IMAGE`-only. Do not reuse it for package publishers. The production package policy intentionally has zero package-purpose keys and unsigned installs remain disabled. A separately owner-approved PACKAGE-purpose public key, with corresponding private-key custody and tested rotation/revocation policy, is required before production installation can be enabled.
-- Define and implement the public package-manager API with service identity, capability checks and permission mediation.
-- Integrate verified executable resolution with the general process-spawn/CPL3 startup path and DML registration.
-- Test install, upgrade, rollback, remove and interrupted recovery on the exact integrated kernel in QEMU with multiple vCPUs.
-- Expand crash testing for torn-sector faults, larger dirty sets and concurrent operations; obtain hardware-specific flush evidence separately.
-- Run the complete kernel `build.sh`/Build-Boot workflows and inspect exact-head logs. Host-only success must not be reported as kernel/QEMU acceptance.
+- Define and implement a public, versioned userspace package-manager ABI with a service identity, caller/service authentication, kernel-enforced capability checks, and a permission broker. The current API is kernel-private; requested package permissions are parsed but not granted.
+- Integrate verified package-entry resolution with the accepted general native process-spawn/CPL3 startup path and DML registration. Existing loader PR #1039 overlaps atomic execution-state PR #1015 and must be reconciled function-by-function; do not merge or copy its legacy authorization booleans.
+- Add exact-kernel multi-vCPU package lifecycle acceptance for install, upgrade, interrupted commit/recovery, rollback, remove and verified launch, including concurrent package operations. The current Build/Boot pass proves general 2-vCPU and 4-vCPU UEFI startup, not a multi-CPU package workload; 8-vCPU and 50/50 repeat gates were skipped on this PR.
+- Extend crash coverage for all larger dirty-sector subsets and concurrent transactions. The current selected partial-sector model verifies either valid recovery or fail-closed rejection for its sampled patterns; it does not prove reconstruction from every torn metadata pattern or hardware/controller flush behavior.
+- Provision a separately owner-approved PACKAGE-purpose publisher key, with key custody and rotation/revocation policy, before enabling production installs. Keep the existing `INIT_IMAGE` key isolated.
 
 ## Operational limits
 
