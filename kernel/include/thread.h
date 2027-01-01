@@ -123,6 +123,8 @@ __attribute__((noreturn)) void thread_scheduler_idle(void);
 /* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
+/* Two bounded syscall path buffers owned by the current thread's kernel-stack slot. */
+char *thread_syscall_path_buffer(struct pros_thread *thread, uint32_t index);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);

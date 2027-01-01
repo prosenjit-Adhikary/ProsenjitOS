@@ -101,6 +101,7 @@ static volatile uint32_t exception_dispatch_active;
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 static volatile uint8_t *kernel_rootfs_syscall_marker;
+static volatile uint64_t *kernel_rootfs_syscall_error;
 
 /* Static storage keeps SMP teardown fixtures alive until every AP drops its
  * current-thread, TSS RSP0 and deferred stack-release ownership. */
@@ -3094,8 +3095,13 @@ void user_mode_test_complete(void) {
             ? __atomic_load_n(kernel_rootfs_syscall_marker, __ATOMIC_ACQUIRE)
             : 0u;
         if (stage != 0xA5u) {
+            uint64_t syscall_rc = kernel_rootfs_syscall_error
+                ? __atomic_load_n(kernel_rootfs_syscall_error, __ATOMIC_ACQUIRE)
+                : 0u;
             serial_write("ProsenjitOS: ERROR CPL3 persistent RootFS syscall acceptance failed at stage=");
             serial_hex64(stage);
+            serial_write(" rc=");
+            serial_hex64(syscall_rc);
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -5872,6 +5878,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_mutation_abs_dir[] = "/rootfs-syscall-dir";
         static const char syscall_mutation_file[] = "rootfs-syscall-dir/child.txt";
         static const char syscall_mutation_rel_file[] = "child.txt";
+        static const char syscall_mutation_renamed_file[] = "/rootfs-syscall-dir/child-renamed.txt";
+        static const char syscall_mutation_moved_dir[] = "/rootfs-syscall-moved-dir";
+        static const char syscall_mutation_moved_file[] = "/rootfs-syscall-moved-dir/child.txt";
+        static const char syscall_mutation_cycle_dir[] = "/rootfs-syscall-cycle";
+        static const char syscall_mutation_cycle_child[] = "/rootfs-syscall-cycle/child";
+        static const char syscall_mutation_cycle_dest[] = "/rootfs-syscall-cycle/child/moved";
         volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
         fixture[112] = 1u;
         for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
@@ -5900,6 +5912,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[1088u + i] = (uint8_t)syscall_mutation_file[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_rel_file); ++i)
             fixture[1120u + i] = (uint8_t)syscall_mutation_rel_file[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_renamed_file); ++i)
+            fixture[1152u + i] = (uint8_t)syscall_mutation_renamed_file[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_dir); ++i)
+            fixture[1536u + i] = (uint8_t)syscall_mutation_moved_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_file); ++i)
+            fixture[1568u + i] = (uint8_t)syscall_mutation_moved_file[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dir); ++i)
+            fixture[1408u + i] = (uint8_t)syscall_mutation_cycle_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_child); ++i)
+            fixture[1440u + i] = (uint8_t)syscall_mutation_cycle_child[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dest); ++i)
+            fixture[1472u + i] = (uint8_t)syscall_mutation_cycle_dest[i];
     }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
@@ -5959,7 +5983,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         (volatile uint8_t *)(uintptr_t)user_data_page + 8u;
     kernel_rootfs_syscall_marker =
         (volatile uint8_t *)(uintptr_t)user_data_page + 120u;
+    kernel_rootfs_syscall_error =
+        (volatile uint64_t *)(uintptr_t)(user_data_page + 4000u);
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(kernel_rootfs_syscall_error, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 user handoff probe publication failed\n");

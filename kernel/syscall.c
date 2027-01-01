@@ -18,6 +18,11 @@
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
+
+_Static_assert(sizeof(struct prosenjit_stat) == 24u,
+               "SYS_STAT ABI result must remain 24 bytes");
+_Static_assert(sizeof(struct prosenjit_stat) == sizeof(struct pros_vfs_stat),
+               "SYS_STAT and VFS stat layouts must match");
  
 static struct pros_ipc_channel *syscall_smp_ipc_test_channel;
 
@@ -79,6 +84,7 @@ static uint64_t syscall_map_vfs_error(int rc)
         case PROS_VFS_EOVERFLOW: return PROSENJIT_SYSCALL_EOVERFLOW;
         case PROS_VFS_EEXIST: return PROSENJIT_SYSCALL_EEXIST;
         case PROS_VFS_ENOTEMPTY: return PROSENJIT_SYSCALL_ENOTEMPTY;
+        case PROS_VFS_ENOTSUP: return PROSENJIT_SYSCALL_ENOTSUP;
         case PROS_VFS_EPERM: return PROSENJIT_SYSCALL_EPERM;
         default: return PROSENJIT_SYSCALL_EIO;
     }
@@ -233,7 +239,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if (policy_process && syscall_number >= 1 && syscall_number <= 64 &&
         (process_allowed_syscalls(policy_process) & (1ULL << (syscall_number - 1U))) == 0) {
         if (syscall_number >= PROSENJIT_SYS_CHDIR &&
-            syscall_number <= PROSENJIT_SYS_RMDIR) {
+            syscall_number <= PROSENJIT_SYS_RENAME) {
             syscall_serial_write("ProsenjitOS: CPL3 RootFS syscall denied by policy nr=");
             syscall_serial_hex64(syscall_number);
             syscall_serial_write("; process=");
@@ -946,6 +952,138 @@ ipc_receive_retry:
             return;
         }
 
+        case PROSENJIT_SYS_STAT: {
+            struct pros_thread *thread;
+            struct pros_process *process;
+            struct pros_vfs_stat stat_result = {0};
+            struct prosenjit_stat user_result = {0};
+            char *path;
+            int copy_rc;
+            int rc;
+
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            thread = thread_current();
+            path = thread_syscall_path_buffer(thread, 0u);
+            if (!path || !thread ||
+                thread->owner_kind != PROS_THREAD_OWNER_PROCESS) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            process = process_current_retain();
+            if (!process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            if (thread->process != process) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            path[0] = '\0';
+            copy_rc = syscall_copy_user_path(process, registers[5], path);
+            if (copy_rc != 0 || path[0] == '\0') {
+                (void)object_release(&process->object);
+                registers[0] = copy_rc > 0
+                    ? PROSENJIT_SYSCALL_ENAMETOOLONG
+                    : (copy_rc < 0 ? PROSENJIT_SYSCALL_EFAULT
+                                   : PROSENJIT_SYSCALL_EINVAL);
+                return;
+            }
+            if (address_space_validate_user_range(&process->address_space,
+                    registers[4], sizeof(user_result), 1) != 0) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+
+            rc = process_stat(process, path, &stat_result);
+            if (rc == PROS_VFS_OK) {
+                user_result.size = stat_result.size;
+                user_result.uid = stat_result.uid;
+                user_result.gid = stat_result.gid;
+                user_result.mode = stat_result.mode;
+                user_result.type = stat_result.type == PROS_VFS_STAT_FILE
+                    ? PROSENJIT_STAT_FILE
+                    : (stat_result.type == PROS_VFS_STAT_DIRECTORY
+                        ? PROSENJIT_STAT_DIRECTORY : 0u);
+                user_result.flags =
+                    (stat_result.flags & PROS_VFS_STAT_METADATA_VALID)
+                        ? PROSENJIT_STAT_METADATA_VALID : 0u;
+                if (user_result.type == 0u)
+                    rc = PROS_VFS_EIO;
+                else if (copy_to_user(&process->address_space, registers[4],
+                                      &user_result, sizeof(user_result)) != 0) {
+                    (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                    return;
+                }
+            }
+            (void)object_release(&process->object);
+            registers[0] = rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK : syscall_map_vfs_error(rc);
+            return;
+        }
+
+        case PROSENJIT_SYS_RENAME: {
+            struct pros_thread *thread;
+            struct pros_process *process;
+            char *old_path;
+            char *new_path;
+            int old_copy_rc;
+            int new_copy_rc;
+            int rc;
+
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            thread = thread_current();
+            old_path = thread_syscall_path_buffer(thread, 0u);
+            new_path = thread_syscall_path_buffer(thread, 1u);
+            if (!old_path || !new_path || !thread ||
+                thread->owner_kind != PROS_THREAD_OWNER_PROCESS) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            process = process_current_retain();
+            if (!process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            if (thread->process != process) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            old_path[0] = '\0';
+            new_path[0] = '\0';
+            old_copy_rc = syscall_copy_user_path(process, registers[5],
+                                                 old_path);
+            new_copy_rc = old_copy_rc == 0
+                ? syscall_copy_user_path(process, registers[4], new_path)
+                : 0;
+            if (old_copy_rc != 0 || new_copy_rc != 0 ||
+                old_path[0] == '\0' || new_path[0] == '\0') {
+                (void)object_release(&process->object);
+                if (old_copy_rc > 0 || new_copy_rc > 0)
+                    registers[0] = PROSENJIT_SYSCALL_ENAMETOOLONG;
+                else if (old_copy_rc < 0 || new_copy_rc < 0)
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                else
+                    registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+
+            rc = process_rename(process, old_path, new_path);
+            (void)object_release(&process->object);
+            registers[0] = rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK : syscall_map_vfs_error(rc);
+            return;
+        }
+
         case PROSENJIT_SYS_FILE_READ:
         case PROSENJIT_SYS_FILE_WRITE: {
             struct pros_process *process;
@@ -1233,7 +1371,9 @@ int syscall_selftest(struct pros_process *process) {
                 PROSENJIT_SYS_FILE_TRUNCATE,
                 PROSENJIT_SYS_MKDIR,
                 PROSENJIT_SYS_UNLINK,
-                PROSENJIT_SYS_RMDIR
+                PROSENJIT_SYS_RMDIR,
+                PROSENJIT_SYS_STAT,
+                PROSENJIT_SYS_RENAME
             };
             for (uint32_t i = 0u;
                  i < sizeof(rooted_extension_syscalls) /

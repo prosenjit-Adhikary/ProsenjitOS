@@ -1781,6 +1781,294 @@ int vfs_process_rmdir(struct pros_vfs_mount *mount,
                                         path, VFS_PROCESS_RMDIR);
 }
 
+int vfs_process_stat(struct pros_vfs_mount *mount,
+                     struct pros_vfs_vnode *process_root,
+                     struct pros_vfs_vnode *process_cwd,
+                     const char *path, struct pros_vfs_stat *result)
+{
+    struct pros_vfs_credentials auth;
+    struct pros_vfs_vnode *vnode = 0;
+    struct pros_vfs_stat snapshot = {0};
+    int namespace_locked = 0;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !path || !result)
+        return PROS_VFS_EINVAL;
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
+                                     path, &vnode, &auth, 0, 1);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    namespace_locked = 1;
+
+    if (!vnode || !vnode->initialized || vnode->mount != mount) {
+        rc = PROS_VFS_EIO;
+    } else if (vnode->type == PROS_VFS_NODE_FILE) {
+        snapshot.type = PROS_VFS_STAT_FILE;
+    } else if (vnode->type == PROS_VFS_NODE_DIRECTORY) {
+        snapshot.type = PROS_VFS_STAT_DIRECTORY;
+    } else {
+        rc = PROS_VFS_EIO;
+    }
+
+    if (rc == PROS_VFS_OK) {
+        if (vnode->ops &&
+            (vnode->ops->get_metadata_fresh || vnode->ops->get_metadata)) {
+            struct pros_vfs_metadata metadata = {0};
+            int (*get_metadata)(struct pros_vfs_vnode *,
+                                struct pros_vfs_metadata *) =
+                vnode->ops->get_metadata_fresh
+                    ? vnode->ops->get_metadata_fresh
+                    : vnode->ops->get_metadata;
+            rc = get_metadata(vnode, &metadata);
+            if (rc != PROS_VFS_OK) {
+                if (rc > 0)
+                    rc = PROS_VFS_EIO;
+            } else if (metadata.reserved[0] != 0u ||
+                       metadata.reserved[1] != 0u ||
+                       (metadata.mode & (uint16_t)~0777u) != 0u) {
+                rc = PROS_VFS_ECORRUPT;
+            } else {
+                snapshot.uid = metadata.uid;
+                snapshot.gid = metadata.gid;
+                snapshot.mode = metadata.mode;
+                snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
+            }
+        } else if (vnode->metadata_valid) {
+            if ((vnode->mode & (uint16_t)~0777u) != 0u) {
+                rc = PROS_VFS_ECORRUPT;
+            } else {
+                snapshot.uid = vnode->uid;
+                snapshot.gid = vnode->gid;
+                snapshot.mode = vnode->mode;
+                snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
+            }
+        }
+        /* Providers may refresh vnode->size while reading authoritative inode metadata. */
+        if (rc == PROS_VFS_OK)
+            snapshot.size = vnode->size;
+    }
+
+    if (vnode && vfs_vnode_put(vnode) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (namespace_locked)
+        vfs_process_chdir_lookup_end(mount);
+    if (rc == PROS_VFS_OK)
+        *result = snapshot;
+    else
+        vfs_health_error(rc);
+    return rc;
+}
+
+static int vfs_process_split_final_path(char *path,
+                                        const char **parent_path_out,
+                                        char name[PROS_VFS_NAME_MAX + 1u])
+{
+    uint32_t length = 0u;
+    uint32_t last_slash = UINT32_MAX;
+    uint32_t name_start;
+    uint32_t name_length;
+
+    if (!path || !parent_path_out || !name || path[0] == '\0')
+        return PROS_VFS_EINVAL;
+    while (length < PROS_VFS_PATH_MAX && path[length] != '\0') {
+        if (path[length] == '/')
+            last_slash = length;
+        ++length;
+    }
+    if (length == 0u)
+        return PROS_VFS_EINVAL;
+    if (length >= PROS_VFS_PATH_MAX)
+        return PROS_VFS_EOVERFLOW;
+    if (path[length - 1u] == '/')
+        return PROS_VFS_EINVAL;
+
+    name_start = last_slash == UINT32_MAX ? 0u : last_slash + 1u;
+    name_length = length - name_start;
+    if (name_length == 0u || name_length > PROS_VFS_NAME_MAX)
+        return PROS_VFS_EOVERFLOW;
+    for (uint32_t i = 0u; i < name_length; ++i) {
+        char ch = path[name_start + i];
+        if (ch == '/')
+            return PROS_VFS_EINVAL;
+        name[i] = ch;
+    }
+    name[name_length] = '\0';
+    if ((name_length == 1u && name[0] == '.') ||
+        (name_length == 2u && name[0] == '.' && name[1] == '.'))
+        return PROS_VFS_EINVAL;
+
+    if (last_slash == UINT32_MAX) {
+        *parent_path_out = ".";
+    } else if (last_slash == 0u) {
+        *parent_path_out = "/";
+    } else {
+        /* Final component is copied to name; split the owned path in place. */
+        path[last_slash] = '\0';
+        *parent_path_out = path;
+    }
+    return PROS_VFS_OK;
+}
+
+int vfs_process_rename(struct pros_vfs_mount *mount,
+                       struct pros_vfs_vnode *process_root,
+                       struct pros_vfs_vnode *process_cwd,
+                       char *old_path, char *new_path)
+{
+    struct pros_vfs_credentials auth;
+    struct pros_vfs_vnode *old_parent = 0;
+    struct pros_vfs_vnode *new_parent = 0;
+    struct pros_vfs_vnode *source = 0;
+    const char *old_parent_path = 0;
+    const char *new_parent_path = 0;
+    char old_name[PROS_VFS_NAME_MAX + 1u];
+    char new_name[PROS_VFS_NAME_MAX + 1u];
+    struct pros_vfs_vnode *old_start;
+    struct pros_vfs_vnode *new_start;
+    int namespace_locked = 0;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !old_path || !new_path)
+        return PROS_VFS_EINVAL;
+    if (mount->read_only)
+        return PROS_VFS_EPERM;
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = vfs_process_split_final_path(old_path, &old_parent_path, old_name);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = vfs_process_split_final_path(new_path, &new_parent_path, new_name);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = vfs_namespace_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    namespace_locked = 1;
+
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+
+    old_start = old_path[0] == '/' ? process_root : process_cwd;
+    new_start = new_path[0] == '/' ? process_root : process_cwd;
+    rc = vfs_path_lookup_impl(mount, old_parent_path, &old_parent, &auth,
+                              old_start, process_root);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    rc = vfs_path_lookup_impl(mount, new_parent_path, &new_parent, &auth,
+                              new_start, process_root);
+    if (rc != PROS_VFS_OK)
+        goto out;
+
+    if (!old_parent || !new_parent ||
+        old_parent->type != PROS_VFS_NODE_DIRECTORY ||
+        new_parent->type != PROS_VFS_NODE_DIRECTORY) {
+        rc = PROS_VFS_ENOTDIR;
+        goto out;
+    }
+    rc = vfs_vnode_authorize(old_parent, &auth,
+                             PROS_VFS_ACCESS_WRITE |
+                             PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    rc = vfs_vnode_authorize(new_parent, &auth,
+                             PROS_VFS_ACCESS_WRITE |
+                             PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (!old_parent->ops || !old_parent->ops->lookup ||
+        !old_parent->ops->rename) {
+        rc = PROS_VFS_ENOSYS;
+        goto out;
+    }
+
+    rc = old_parent->ops->lookup(old_parent, old_name, &source);
+    if (rc != PROS_VFS_OK) {
+        source = 0;
+        goto out;
+    }
+    if (!source || !source->initialized || source->mount != mount ||
+        source->parent != old_parent ||
+        (source->type != PROS_VFS_NODE_FILE &&
+         source->type != PROS_VFS_NODE_DIRECTORY)) {
+        rc = PROS_VFS_EIO;
+        goto out;
+    }
+    if (vfs_vnode_same_object(source, process_root)) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+    if (source->type == PROS_VFS_NODE_DIRECTORY) {
+        /*
+         * Check cwd and directory-cycle ancestry before rejecting a genuine
+         * cross-parent move. A destination beneath the source is always an
+         * invalid cycle (EINVAL), even though cross-parent directory moves
+         * are otherwise unsupported until every live vnode-parent alias can
+         * be updated atomically.
+         */
+        int ancestry_rc = vfs_vnode_within_root(source, process_cwd);
+        if (ancestry_rc == PROS_VFS_OK) {
+            rc = PROS_VFS_EBUSY;
+            goto out;
+        }
+        if (ancestry_rc != PROS_VFS_EPERM) {
+            rc = ancestry_rc;
+            goto out;
+        }
+
+        /* Never move a directory beneath itself or one of its descendants. */
+        ancestry_rc = vfs_vnode_within_root(source, new_parent);
+        if (ancestry_rc == PROS_VFS_OK) {
+            rc = PROS_VFS_EINVAL;
+            goto out;
+        }
+        if (ancestry_rc != PROS_VFS_EPERM) {
+            rc = ancestry_rc;
+            goto out;
+        }
+
+        /*
+         * Directory vnodes carry parent links per live vnode instance. The
+         * current VFS has no global vnode-alias registry with which to update
+         * every process cwd/open-directory alias after a cross-parent move.
+         * Such a move could leave another process with stale ancestry and
+         * invalidate its process-root confinement. Fail closed until parent
+         * link publication is global.
+         */
+        if (!vfs_vnode_same_object(old_parent, new_parent)) {
+            rc = PROS_VFS_ENOTSUP;
+            goto out;
+        }
+    }
+
+    rc = old_parent->ops->rename(old_parent, old_name,
+                                 new_parent, new_name, &auth);
+    if (rc == PROS_VFS_OK)
+        ++health_rename_count;
+
+out:
+    if (source)
+        (void)vfs_vnode_put(source);
+    if (new_parent)
+        (void)vfs_vnode_put(new_parent);
+    if (old_parent)
+        (void)vfs_vnode_put(old_parent);
+    if (namespace_locked)
+        vfs_namespace_operation_leave(mount);
+    if (rc != PROS_VFS_OK)
+        vfs_health_error(rc);
+    return rc;
+}
+
+
 int vfs_process_path_lookup(struct pros_vfs_mount *mount,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,

@@ -31,6 +31,22 @@ enum pros_syscall_number {
     PROSENJIT_SYS_MKDIR = 17,
     PROSENJIT_SYS_UNLINK = 18,
     PROSENJIT_SYS_RMDIR = 19,
+    PROSENJIT_SYS_STAT = 20,
+    PROSENJIT_SYS_RENAME = 21,
+};
+
+#define PROSENJIT_STAT_FILE 1u
+#define PROSENJIT_STAT_DIRECTORY 2u
+#define PROSENJIT_STAT_METADATA_VALID (1u << 0)
+
+/* Fixed-width, pointer-free result returned by SYS_STAT. */
+struct prosenjit_stat {
+    uint64_t size;
+    uint32_t uid;
+    uint32_t gid;
+    uint16_t mode;
+    uint16_t type;
+    uint32_t flags;
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
@@ -50,6 +66,7 @@ enum pros_syscall_number {
 #define PROSENJIT_SYSCALL_EOVERFLOW  0xFFFFFFFFFFFFFFB5ULL
 #define PROSENJIT_SYSCALL_EEXIST     0xFFFFFFFFFFFFFFEFULL
 #define PROSENJIT_SYSCALL_ENOTEMPTY  0xFFFFFFFFFFFFFFD9ULL
+#define PROSENJIT_SYSCALL_ENOTSUP    0xFFFFFFFFFFFFFFA1ULL
 
 /* File-open flags; values intentionally match the native VFS flag bits. */
 #define PROSENJIT_OPEN_READ  (1u << 0)
@@ -96,7 +113,9 @@ struct prosenjit_dirent {
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_FILE_TRUNCATE) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_MKDIR) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_UNLINK) | \
-     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_RMDIR))
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_RMDIR) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_STAT) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_RENAME))
 
 /* Input is a privileged event stream; ordinary processes do not receive it by default. */
 #define PROSENJIT_SYSCALL_POLICY_DEFAULT \

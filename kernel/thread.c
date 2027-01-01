@@ -546,6 +546,14 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_PAGES 10ULL
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 8u
+#define PROS_THREAD_SYSCALL_PATH_COUNT 2u
+#define PROS_THREAD_SYSCALL_PATH_MAX 4096u
+
+/* Per-thread, per-stack-slot path storage keeps bounded syscall paths off the
+ * 32-KiB supervisor stack. A slot is never shared by two live threads. */
+static char thread_syscall_path_storage[PROS_THREAD_STACK_SLOT_COUNT]
+                                       [PROS_THREAD_SYSCALL_PATH_COUNT]
+                                       [PROS_THREAD_SYSCALL_PATH_MAX + 1u];
 
 /* Stack-slot reservation is serialized; paging and PMM work stay unlocked. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
@@ -581,6 +589,20 @@ static int thread_stack_slot_is_reserved(uint32_t slot)
     pros_ticket_lock_release(&thread_stack_slot_lock, flags);
     return reserved;
 }
+char *thread_syscall_path_buffer(struct pros_thread *thread, uint32_t index)
+{
+    uint32_t slot;
+
+    if (!thread || index >= PROS_THREAD_SYSCALL_PATH_COUNT ||
+        !thread->kernel_stack_base ||
+        thread->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE)
+        return 0;
+    slot = thread->kernel_stack_slot;
+    if (!thread_stack_slot_is_reserved(slot))
+        return 0;
+    return thread_syscall_path_storage[slot][index];
+}
+
 static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     uint32_t slot = thread_stack_slot_reserve();
     if (slot == PROS_THREAD_STACK_SLOT_COUNT) return -1;

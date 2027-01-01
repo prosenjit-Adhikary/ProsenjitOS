@@ -57,13 +57,27 @@ grep -Fq 'process_rooted_namespace_mutate' "$PROCESS"
 grep -Fq 'vfs_process_mkdir' "$PROCESS"
 grep -Fq 'vfs_process_unlink' "$PROCESS"
 grep -Fq 'vfs_process_rmdir' "$PROCESS"
+grep -Fq 'vfs_process_stat' "$VFS"
+grep -Fq 'get_metadata_fresh' "$VFS"
+grep -Fq '.get_metadata_fresh = pfs_vnode_get_metadata_fresh' "$ROOT/kernel/prosenjitfs.c"
+grep -Fq 'if (!force_refresh && data->metadata_cache_valid)' "$ROOT/kernel/prosenjitfs.c"
+grep -Fq 'vfs_process_rename' "$VFS"
+grep -Fq 'process_stat' "$PROCESS"
+grep -Fq 'process_rename' "$PROCESS"
+grep -Fq 'vfs_vnode_within_root(source, new_parent)' "$VFS"
+grep -Fq 'old_parent->ops->rename' "$VFS"
+grep -Fq 'pfs_vnode_same_node(old_parent, new_parent)' "$ROOT/kernel/prosenjitfs.c"
+grep -Fq "path[last_slash] = '\\0'" "$VFS"
+grep -Fq 'const char *old_parent_path = 0' "$VFS"
 
 for syscall in \
   'PROSENJIT_SYS_FILE_SEEK = 15' \
   'PROSENJIT_SYS_FILE_TRUNCATE = 16' \
   'PROSENJIT_SYS_MKDIR = 17' \
   'PROSENJIT_SYS_UNLINK = 18' \
-  'PROSENJIT_SYS_RMDIR = 19'; do
+  'PROSENJIT_SYS_RMDIR = 19' \
+  'PROSENJIT_SYS_STAT = 20' \
+  'PROSENJIT_SYS_RENAME = 21'; do
   grep -Fq "$syscall" "$USER_ABI" || {
     echo "RootFS syscall ABI is missing: $syscall" >&2
     exit 1
@@ -74,17 +88,27 @@ grep -Fq 'case PROSENJIT_SYS_FILE_TRUNCATE' "$SYSCALL"
 grep -Fq 'case PROSENJIT_SYS_MKDIR' "$SYSCALL"
 grep -Fq 'case PROSENJIT_SYS_UNLINK' "$SYSCALL"
 grep -Fq 'case PROSENJIT_SYS_RMDIR' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_STAT' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_RENAME' "$SYSCALL"
+grep -Fq 'thread_syscall_path_buffer(thread, 0u)' "$SYSCALL"
+grep -Fq 'thread_syscall_path_buffer(thread, 1u)' "$SYSCALL"
+grep -Fq 'thread_syscall_path_storage[PROS_THREAD_STACK_SLOT_COUNT]' "$ROOT/kernel/thread.c"
 grep -Fq 'vfs_file_seek(file, value)' "$SYSCALL"
 grep -Fq 'vfs_file_truncate(file, value)' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_EEXIST' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_ENOTEMPTY' "$SYSCALL"
-grep -Fq 'syscall_number <= PROSENJIT_SYS_RMDIR' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYSCALL_ENOTSUP' "$USER_ABI"
+grep -Fq 'case PROS_VFS_ENOTSUP: return PROSENJIT_SYSCALL_ENOTSUP;' "$SYSCALL"
+grep -Fq 'syscall_number <= PROSENJIT_SYS_RENAME' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYS_STAT' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYS_RENAME' "$SYSCALL"
 grep -Fq 'rooted_extension_syscalls' "$SYSCALL"
 
 # The native persistent-root CPL3 acceptance fixture must exercise all new
 # calls, including process-relative paths and cwd removal protection.
 for marker in 'mov rax, 15' 'mov rax, 16' 'mov rax, 17' \
-              'mov rax, 18' 'mov rax, 19' 'cmp rax, -39' 'cmp rax, -16'; do
+              'mov rax, 18' 'mov rax, 19' 'mov rax, 20' 'mov rax, 21' \
+              'cmp rax, -39' 'cmp rax, -16' 'cmp rax, -22' 'cmp rax, -95'; do
   grep -Fq "$marker" "$ENTRY" || {
     echo "RootFS CPL3 fixture is missing: $marker" >&2
     exit 1
@@ -92,5 +116,11 @@ for marker in 'mov rax, 15' 'mov rax, 16' 'mov rax, 17' \
 done
 grep -Fq 'syscall_mutation_dir' "$KERNEL"
 grep -Fq 'syscall_mutation_rel_file' "$KERNEL"
+grep -Fq 'syscall_mutation_renamed_file' "$KERNEL"
+grep -Fq 'syscall_mutation_moved_dir' "$KERNEL"
+grep -Fq 'syscall_mutation_moved_file' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_dir' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_child' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_dest' "$KERNEL"
 
 echo "ProsenjitOS: rootfs/VFS architecture contract passed"

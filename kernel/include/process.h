@@ -91,6 +91,7 @@ int process_attach_published_root(struct pros_process *process);
 int process_chdir(struct pros_process *process, const char *path);
 /* Open a directory in the current process root/cwd; caller owns dir storage. */
 struct pros_vfs_dir;
+struct pros_vfs_stat;
 int process_dir_open(struct pros_process *process, const char *path,
                      struct pros_vfs_dir *dir);
 /* Open an existing file in the current process root/cwd; caller owns file storage. */
@@ -99,6 +100,10 @@ int process_file_open(struct pros_process *process, const char *path,
 int process_mkdir(struct pros_process *process, const char *path);
 int process_unlink(struct pros_process *process, const char *path);
 int process_rmdir(struct pros_process *process, const char *path);
+int process_stat(struct pros_process *process, const char *path,
+                 struct pros_vfs_stat *result);
+int process_rename(struct pros_process *process, char *old_path,
+                   char *new_path);
 int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_mount **mount_out,
                                 struct pros_vfs_vnode **root_out,

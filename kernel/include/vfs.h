@@ -71,6 +71,19 @@ struct pros_vfs_metadata {
     uint8_t reserved[2];
 };
 
+struct pros_vfs_stat {
+    uint64_t size;
+    uint32_t uid;
+    uint32_t gid;
+    uint16_t mode;
+    uint16_t type;
+    uint32_t flags;
+};
+
+#define PROS_VFS_STAT_METADATA_VALID (1u << 0)
+#define PROS_VFS_STAT_FILE 1u
+#define PROS_VFS_STAT_DIRECTORY 2u
+
 struct pros_vfs_credentials {
     uint32_t uid;
     uint32_t gid;
@@ -106,6 +119,8 @@ struct pros_vfs_vnode_ops {
     void (*release)(struct pros_vfs_vnode *);
     /* Persistent owner/group/mode from the authoritative filesystem inode. */
     int (*get_metadata)(struct pros_vfs_vnode *, struct pros_vfs_metadata *);
+    /* Refresh metadata and size from the authoritative inode for STAT. */
+    int (*get_metadata_fresh)(struct pros_vfs_vnode *, struct pros_vfs_metadata *);
     /* Persist a validated metadata update; unsupported providers leave it NULL. */
     int (*set_metadata)(struct pros_vfs_vnode *, const struct pros_vfs_metadata *,
                         uint8_t fields);
@@ -247,6 +262,11 @@ int vfs_process_unlink(struct pros_vfs_mount *, struct pros_vfs_vnode *,
                        struct pros_vfs_vnode *, const char *);
 int vfs_process_rmdir(struct pros_vfs_mount *, struct pros_vfs_vnode *,
                       struct pros_vfs_vnode *, const char *);
+int vfs_process_stat(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                     struct pros_vfs_vnode *, const char *,
+                     struct pros_vfs_stat *);
+int vfs_process_rename(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                       struct pros_vfs_vnode *, char *, char *);
 /*
  * Kernel-internal process open with identity copied from a validated process
  * object. Never pass credentials originating in user memory.
