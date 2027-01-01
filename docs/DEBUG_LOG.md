@@ -2671,3 +2671,8 @@ reacquires the registry lock to clear the slot. Object finalizers can release
 nested kernel resources and must not execute while the process registry lock is
 held. The retry token and slot ownership are revalidated before the slot is
 made reusable.
+
+The same retry also releases the still-owned executable snapshot and wipes the
+bounded manifest buffer after all file/process resources are closed, before the
+slot is cleared and reused. This prevents a pre-registration failure from
+leaking the snapshot or retaining stale manifest bytes across slot reuse.
