@@ -3882,6 +3882,63 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+
+    /*
+     * The bootstrap process owns the first kernel scheduler task. Construct
+     * both thread objects while PID 1 is NEW/hidden, then publish PID 1 only
+     * after its initial task exists and immediately before READY queue admission.
+     * This preserves process_current() identity throughout the boot self-tests.
+     */
+    struct pros_process *scheduler_test_owner = &init_process;
+    struct pros_thread init_thread;
+    struct pros_thread worker_thread;
+    struct pros_thread worker_thread_2;
+    struct pros_thread worker_thread_3;
+    struct pros_thread worker_thread_4;
+    int scheduler_manager_rc = thread_manager_init();
+    if (scheduler_manager_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
+                    (uint64_t)(uintptr_t)scheduler_test_init_entry);
+    if (init_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR init scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)init_thread_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int worker_thread_rc = thread_init(&worker_thread, scheduler_test_owner, 2,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry);
+    if (worker_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR worker scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)worker_thread_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_state(&init_process) != PROS_PROCESS_NEW ||
+        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
+        process_lookup(init_process.pid) != &init_process) {
+        serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* The syscall policy self-test requires an active READY process. */
+    process_set_current(&init_process);
+    if (process_current() != &init_process || syscall_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
+
     struct pros_process child_process;
     if (process_create(&init_process, &child_process, 2,
                        PROS_SECURITY_LIMITED) != 0 ||
@@ -4028,62 +4085,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: parent/child lifetime ordering regression passed\n");
-
-    /*
-     * The bootstrap process owns the first kernel scheduler task. Construct
-     * both thread objects while PID 1 is NEW/hidden, then publish PID 1 only
-     * after its initial task exists and immediately before READY queue admission.
-     * This preserves process_current() identity throughout the boot self-tests.
-     */
-    struct pros_process *scheduler_test_owner = &init_process;
-    struct pros_thread init_thread;
-    struct pros_thread worker_thread;
-    struct pros_thread worker_thread_2;
-    struct pros_thread worker_thread_3;
-    struct pros_thread worker_thread_4;
-    int scheduler_manager_rc = thread_manager_init();
-    if (scheduler_manager_rc != 0) {
-        serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
-        serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    int scheduler_selftest_rc = thread_kernel_selftest();
-    if (scheduler_selftest_rc != 0) {
-        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
-        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
-                    (uint64_t)(uintptr_t)scheduler_test_init_entry);
-    if (init_thread_rc != 0) {
-        serial_write("ProsenjitOS: ERROR init scheduler thread_init rc=");
-        serial_hex64((uint64_t)(int64_t)init_thread_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    int worker_thread_rc = thread_init(&worker_thread, scheduler_test_owner, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry);
-    if (worker_thread_rc != 0) {
-        serial_write("ProsenjitOS: ERROR worker scheduler thread_init rc=");
-        serial_hex64((uint64_t)(int64_t)worker_thread_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    if (process_state(&init_process) != PROS_PROCESS_NEW ||
-        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
-        process_lookup(init_process.pid) != &init_process) {
-        serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    /* The syscall policy self-test requires an active READY process. */
-    process_set_current(&init_process);
-    if (process_current() != &init_process || syscall_selftest(&init_process) != 0) {
-        serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
         thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
         serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
