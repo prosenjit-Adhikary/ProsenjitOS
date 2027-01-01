@@ -288,8 +288,63 @@ static void console_ascii(struct efi_system_table *st, const char *s)
     wide[n++] = 13u; wide[n++] = 10u; wide[n] = 0u;
     (void)st->con_out->output_string(st->con_out, wide);
 }
+static uint8_t uefi_debug_uart_ready;
+
+static void uefi_debug_uart_out(uint16_t port, uint8_t value)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static uint8_t uefi_debug_uart_in(uint16_t port)
+{
+    uint8_t value;
+    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static void uefi_debug_uart_init(void)
+{
+    /* COM1 is diagnostic-only; the kernel reinitializes it after handoff. */
+    uefi_debug_uart_out(0x3f9u, 0x00u);
+    uefi_debug_uart_out(0x3fbu, 0x80u);
+    uefi_debug_uart_out(0x3f8u, 0x01u);
+    uefi_debug_uart_out(0x3f9u, 0x00u);
+    uefi_debug_uart_out(0x3fbu, 0x03u);
+    uefi_debug_uart_out(0x3fau, 0xc7u);
+    uefi_debug_uart_out(0x3fcu, 0x0bu);
+    uefi_debug_uart_ready = 1u;
+}
+
+static void uefi_debug_serial(const char *message)
+{
+    if (!uefi_debug_uart_ready || !message) return;
+    while (*message) {
+        uint32_t retry;
+        for (retry = 0u; retry < 200000u; ++retry)
+            if (uefi_debug_uart_in(0x3fdu) & 0x20u) break;
+        if (retry == 200000u) return;
+        uefi_debug_uart_out(0x3f8u, (uint8_t)*message++);
+    }
+    uefi_debug_uart_out(0x3f8u, '\r');
+    uefi_debug_uart_out(0x3f8u, '\n');
+}
+
+static void uefi_debug_serial_hex(const char *label, uint64_t value)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    char buffer[64];
+    uint32_t n = 0u;
+    if (!uefi_debug_uart_ready || !label) return;
+    while (*label && n < sizeof(buffer) - 18u) buffer[n++] = *label++;
+    buffer[n++] = '0'; buffer[n++] = 'x';
+    for (int shift = 60; shift >= 0; shift -= 4)
+        buffer[n++] = hex[(value >> (uint32_t)shift) & 0x0fu];
+    buffer[n] = 0;
+    uefi_debug_serial(buffer);
+}
 static EFI_STATUS fail(struct efi_system_table *st, const char *s)
 {
+    uefi_debug_serial(s);
     console_ascii(st, s);
     return EFI_LOAD_ERROR;
 }
@@ -816,15 +871,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     struct efi_loaded_image *loaded=0;
     void *kernel_file=0,*boot_info=0;
     uint64_t kernel_size=0,kernel_entry=0,info_phys=0;
-    EFI_STATUS s=init_context(image,st,&c);
+    EFI_STATUS s;
+
+    uefi_debug_uart_init();
+    uefi_debug_serial("UEFI: native loader entry");
+    s=init_context(image,st,&c);
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: invalid UEFI system/Boot Services table");
+    uefi_debug_serial("UEFI: system table and Boot Services validated");
     s=c.handle_protocol(image,(struct efi_guid *)(uintptr_t)&GUID_LOADED_IMAGE,(void **)&loaded);
     if (s!=EFI_SUCCESS || !loaded) return fail(st,"ProsenjitOS: loaded-image protocol unavailable");
+    uefi_debug_serial("UEFI: LoadedImage protocol acquired");
     s=read_kernel_file(&c,loaded,&kernel_file,&kernel_size);
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: EFI System Partition kernel read failed");
+    uefi_debug_serial_hex("UEFI: kernel bytes ",kernel_size);
     s=load_kernel(&c,(const uint8_t *)kernel_file,kernel_size,&kernel_entry);
     (void)c.free_pool(kernel_file); kernel_file=0;
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: kernel ELF admission/loading failed");
+    uefi_debug_serial("UEFI: kernel ELF segments loaded");
+    uefi_debug_serial_hex("UEFI: transition entry ",kernel_entry);
 
     s=alloc_low_pages(&c,EFI_LOADER_DATA,
         (uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE,&info_phys,&boot_info);
@@ -832,20 +896,28 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     c.boot_info_phys=info_phys; c.boot_info=boot_info;
     if (!capture_device_path(&c,loaded))
         return fail(st,"ProsenjitOS: UEFI device-path validation failed");
+    uefi_debug_serial_hex("UEFI: copied device-path bytes ",c.device_path_size);
     capture_rsdp(&c);
     capture_gop(&c);
+    uefi_debug_serial("UEFI: ACPI/GOP capture complete");
     s=c.allocate_pool(EFI_LOADER_DATA,EFI_MAP_BUFFER_BYTES,&c.map_buffer);
     if (s!=EFI_SUCCESS || !c.map_buffer)
         return fail(st,"ProsenjitOS: final UEFI memory-map buffer allocation failed");
     c.map_capacity=EFI_MAP_BUFFER_BYTES;
 
+    uefi_debug_serial("UEFI: entering bounded GetMemoryMap/ExitBootServices");
     s=leave_boot_services(&c);
-    if (s!=EFI_SUCCESS)
+    if (s!=EFI_SUCCESS) {
+        uefi_debug_serial_hex("UEFI: ExitBootServices failed status ",(uint64_t)s);
         return EFI_LOAD_ERROR;
+    }
 
     /* No Boot Service or Runtime Service call is permitted after success. */
+    uefi_debug_serial("UEFI: ExitBootServices succeeded; entering kernel");
+    uefi_debug_serial_hex("UEFI: Boot Protocol v1 address ",info_phys);
     typedef void (SYSV *kernel_handoff_fn)(uint32_t,uint32_t);
     ((kernel_handoff_fn)(uintptr_t)kernel_entry)(
-        PROSENJIT_BOOT_V1_MAGIC,(uint32_t)c.boot_info_phys);
+        PROSENJIT_BOOT_V1_MAGIC,(uint32_t)info_phys);
+    uefi_debug_serial("UEFI: kernel transition unexpectedly returned");
     for (;;) __asm__ volatile("cli; hlt");
 }
