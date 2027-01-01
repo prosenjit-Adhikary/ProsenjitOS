@@ -520,6 +520,32 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
     if (rc != PROS_INIT_MANIFEST_OK)
         return rc;
 
+    /*
+     * Apply the kernel-selected root artifact ceilings exactly once before
+     * minting the token. Manifest bits can only narrow held rights; delegable
+     * rights remain a separate kernel-controlled authority domain.
+     */
+    struct pros_init_artifact_policy artifact_policy;
+    if (pros_init_artifact_policy_lookup(
+            verified.artifact_id, verified.key_id, verified.purpose,
+            verified.release_sequence, verified.requested_held_capabilities,
+            verified.requested_delegable_capabilities, verified.requested_syscalls,
+            &artifact_policy) != PROS_INIT_ARTIFACT_POLICY_OK)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    uint64_t held_capabilities =
+        (uint64_t)verified.requested_held_capabilities &
+        artifact_policy.held_capability_ceiling;
+    uint64_t delegable_capabilities =
+        (uint64_t)verified.requested_delegable_capabilities &
+        artifact_policy.delegable_capability_ceiling;
+    uint64_t held_syscalls =
+        (uint64_t)verified.requested_syscalls &
+        artifact_policy.held_syscall_ceiling;
+    if (process_set_execution_authority(
+            target_process, held_capabilities, delegable_capabilities,
+            held_syscalls, artifact_policy.delegable_syscall_ceiling) != 0)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+
     if (init_auth_issue(authorization, target_process, image, image,
             image_length, verified.image_sha256, verified.release_sequence,
             verified.purpose, verified.key_id,
