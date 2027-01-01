@@ -1,6 +1,21 @@
 #include "uefi_loader.h"
 
-#include <string.h>
+
+
+static void efi_copy(void *destination, const void *source, size_t bytes)
+{
+    uint8_t *d = destination;
+    const uint8_t *s = source;
+    for (size_t i = 0u; i < bytes; ++i)
+        d[i] = s[i];
+}
+
+static void efi_zero(void *destination, size_t bytes)
+{
+    uint8_t *d = destination;
+    for (size_t i = 0u; i < bytes; ++i)
+        d[i] = 0u;
+}
 
 #define EFI_DP_TYPE_END 0x7fu
 #define EFI_DP_SUBTYPE_END_INSTANCE 0x01u
@@ -159,7 +174,7 @@ int pros_efi_memory_map_normalize(
         struct pros_efi_memory_descriptor_v1 d;
         uint64_t length, end;
         const uint8_t *src = (const uint8_t *)raw_map + i * descriptor_size;
-        memcpy(&d, src, sizeof(d));
+        efi_copy(&d, src, sizeof(d));
         if (d.number_of_pages == 0u ||
             (d.physical_start & (PROS_EFI_PAGE_SIZE - 1u)) != 0u ||
             u64_mul(d.number_of_pages, PROS_EFI_PAGE_SIZE, &length) != 0 ||
@@ -295,7 +310,7 @@ int pros_efi_device_path_encode(
         return -1;
 
     total = 16u + device_path_bytes;
-    memset(out, 0, total);
+    efi_zero(out, total);
     out[0] = (uint8_t)(PROSENJIT_BOOT_UEFI_PATH_MAGIC & 0xffu);
     out[1] = (uint8_t)((PROSENJIT_BOOT_UEFI_PATH_MAGIC >> 8) & 0xffu);
     out[2] = (uint8_t)((PROSENJIT_BOOT_UEFI_PATH_MAGIC >> 16) & 0xffu);
@@ -306,7 +321,7 @@ int pros_efi_device_path_encode(
     out[7] = PROSENJIT_BOOT_DEVICE_SOURCE_UEFI;
     out[8] = (uint8_t)(device_path_bytes & 0xffu);
     out[9] = (uint8_t)((device_path_bytes >> 8) & 0xffu);
-    memcpy(out + 16u, path, device_path_bytes);
+    efi_copy(out + 16u, path, device_path_bytes);
     *output_bytes = total;
     return 0;
 }
