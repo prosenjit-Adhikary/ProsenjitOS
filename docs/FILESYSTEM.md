@@ -671,6 +671,12 @@ Recovery replays only CRC-valid committed transactions. A missing commit marker 
 The block-device layer gets an optional flush primitive. Existing initializers remain source-compatible; devices without a flush callback are treated as lacking a durability barrier, so ProsenjitFS will not claim power-loss durability on such a device. If a transaction fails after the commit-record write is attempted, the current mount is forced read-only until remount recovery resolves the journal; it must not start another transaction over an uncertain committed record.
 Metadata is journaled. File data is written before the metadata transaction that publishes newly allocated blocks, with a flush barrier before publishing metadata.
 
+### Partial-sector fault-injection boundary
+
+The package durability harness now injects selected half-sector and alternating 32-byte stripe tears into pending block writes while exercising the real ProsenjitFS/VFS/block implementation on a deterministic volatile-cache disk model. At exact package integration head `38113321442dbd47986ba569db684c20cbd4c8bc`, the package crash matrix reported 4,372 selected torn-sector outcomes that remounted and passed integrity/package-state checks, and 62 outcomes that ProsenjitFS rejected with `PROSENJITFS_ECORRUPT`. In the rejected cases, the harness verifies that durable media is unchanged, volatile dirty-sector state is not advanced, and no active mount is exposed.
+
+This establishes a bounded fail-closed property for the tested fault patterns, not universal torn-sector recovery. A rejected tear can leave a volume unavailable pending external recovery. The test does not cover every possible byte-level partial write or certify physical drive/controller behavior. Physical power-loss durability remains unverified; the supported durability contract continues to depend on a real device flush barrier.
+
 ## Read-only integrity scan API
 
 The kernel-only `prosenjitfs_check_integrity(fs)` API exposes the existing consistency checker for an already active mount. Mount recovery (including committed journal replay) must have completed before the scan is called. The caller must serialize the scan against filesystem mutations; this API does not acquire a filesystem-wide operation lock itself.
