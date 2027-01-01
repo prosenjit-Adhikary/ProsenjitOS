@@ -1672,13 +1672,15 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
  * validation through path resolution and execute authorization so rename or
  * chmod cannot change the object between those checks and the open.
  */
-static int vfs_process_exec_open_ctx(
+static int vfs_process_open_ctx(
     struct pros_vfs_mount *mount,
     struct pros_vfs_vnode *process_root,
     struct pros_vfs_vnode *process_cwd,
     const char *path,
     struct pros_vfs_file *file,
-    const struct pros_vfs_credentials *auth)
+    const struct pros_vfs_credentials *auth,
+    uint8_t required_access,
+    uint32_t open_flags)
 {
     struct pros_vfs_vnode *vnode = 0;
     struct pros_vfs_vnode *start;
@@ -1715,16 +1717,14 @@ static int vfs_process_exec_open_ctx(
         goto release_vnode;
     }
 
-    rc = vfs_vnode_authorize(vnode, auth,
-                             PROS_VFS_ACCESS_READ |
-                             PROS_VFS_ACCESS_EXECUTE);
+    rc = vfs_vnode_authorize(vnode, auth, required_access);
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
         goto release_vnode;
     }
 
     rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
-                       PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+                       open_flags);
     if (rc != PROS_VFS_OK)
         goto release_vnode;
     file->vnode = vnode;
@@ -1772,8 +1772,10 @@ int vfs_process_exec_open(struct pros_vfs_mount *mount,
     int rc = vfs_get_current_credentials(&auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    return vfs_process_exec_open_ctx(mount, process_root, process_cwd,
-                                     path, file, &auth);
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+                                path, file, &auth,
+                                PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+                                PROS_VFS_O_READ | PROS_VFS_O_EXEC);
 }
 
 /*
@@ -1821,8 +1823,51 @@ int vfs_process_exec_open_for_process(
     if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
         return PROS_VFS_EPERM;
 
-    return vfs_process_exec_open_ctx(mount, process_root, process_cwd,
-                                     path, file, &auth);
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+                                path, file, &auth,
+                                PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+                                PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+}
+
+/* Open a process-rooted read-only file for a kernel launcher. */
+int vfs_process_read_open_for_process(
+    struct pros_process *process,
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    uint32_t state;
+    if (!process || !mount || !process_root || !process_cwd)
+        return PROS_VFS_EPERM;
+    state = process_state(process);
+    int staged_child_read = state == PROS_PROCESS_NEW &&
+        __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u &&
+        process->parent != 0 &&
+        process->parent->pid == PROS_INIT_SUPERVISOR_PID &&
+        __atomic_load_n(&process->parent->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u;
+    if (process->root_mount != mount || process->root_vnode != process_root ||
+        process->cwd_vnode != process_cwd ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        ((state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING) &&
+         !staged_child_read) ||
+        !process->fs_identity_valid || process->fs_uid == UINT32_MAX ||
+        process->fs_gid == UINT32_MAX)
+        return PROS_VFS_EPERM;
+    auth.uid = process->fs_uid;
+    auth.gid = process->fs_gid;
+    auth.valid = 1u;
+    auth.privileged = 0u;
+    auth.reserved[0] = 0u;
+    auth.reserved[1] = 0u;
+    if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+        path, file, &auth, PROS_VFS_ACCESS_READ, PROS_VFS_O_READ);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
