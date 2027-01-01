@@ -5,14 +5,16 @@
 
 struct pros_process;
 
-#define PROS_APP_MANIFEST_VERSION 1u
+#define PROS_APP_MANIFEST_VERSION 2u
 #define PROS_APP_ABI_MAJOR 1u
 #define PROS_APP_ABI_MINOR 0u
 #define PROS_APP_MANIFEST_ALGORITHM_ED25519 1u
 #define PROS_APP_MANIFEST_KEY_ID_BYTES 16u
 #define PROS_APP_MANIFEST_SIGNATURE_BYTES 64u
-#define PROS_APP_MANIFEST_SIGNATURE_OFFSET 96u
-#define PROS_APP_MANIFEST_BYTES 160u
+#define PROS_APP_MANIFEST_SIGNATURE_OFFSET 128u
+#define PROS_APP_MANIFEST_BYTES 192u
+#define PROS_APP_MANIFEST_PURPOSE_NATIVE_APP 2u
+#define PROS_APP_MANIFEST_ARTIFACT_ID_BYTES 16u
 #define PROS_APP_MANIFEST_MAX_IMAGE_BYTES (8u * 1024u * 1024u)
 
 enum pros_app_manifest_result {
@@ -35,18 +37,24 @@ enum pros_app_manifest_result {
     PROS_APP_MANIFEST_ECRYPTO = -16,
     PROS_APP_MANIFEST_EABI_UNSUPPORTED = -17,
     PROS_APP_MANIFEST_EADMISSION = -18,
-    PROS_APP_MANIFEST_EQUARANTINED = -19
+    PROS_APP_MANIFEST_EQUARANTINED = -19,
+    PROS_APP_MANIFEST_EPURPOSE = -20,
+    PROS_APP_MANIFEST_EARTIFACT = -21
 };
 
 struct pros_app_manifest {
     uint16_t version;
     uint16_t algorithm;
+    uint16_t purpose;
     uint64_t image_bytes;
     uint32_t abi_major;
     uint32_t abi_minor;
     uint64_t release_sequence;
     const uint8_t *key_id;
     const uint8_t *image_sha256;
+    const uint8_t *artifact_id;
+    uint64_t requested_held_capabilities;
+    uint64_t requested_syscalls;
     const uint8_t *signature;
     const uint8_t *canonical_bytes;
     uint32_t canonical_length;
