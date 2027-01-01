@@ -116,7 +116,7 @@ static int test_memory_map(void)
     raw[4].prefix.physical_start = 0xB000u;
 
     /* Overlapping raw firmware descriptors are rejected, never guessed. */
-    raw[4].prefix.physical_start = 0xA000u;
+    raw[4].prefix.physical_start = 0x9000u;
     CHECK(pros_efi_memory_map_normalize(raw, sizeof(raw), sizeof(raw[0]),
           PROS_EFI_MEMORY_DESCRIPTOR_VERSION, 1ULL << 36,
           reserved, 2u, out, 32u, &count) != 0);
