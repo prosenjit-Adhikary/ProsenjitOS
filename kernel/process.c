@@ -92,6 +92,8 @@ struct pros_process_spawn_slot {
     struct pros_thread thread;
     struct pros_vfs_file image_file;
     struct pros_vfs_file manifest_file;
+    struct pros_vfs_vnode *context_root;
+    struct pros_vfs_vnode *context_cwd;
     struct pros_vfs_exec_snapshot image_snapshot;
     uint8_t manifest_bytes[PROS_APP_MANIFEST_BYTES + 1u];
     uint32_t manifest_length;
@@ -1399,6 +1401,16 @@ static int process_spawn_close_files(struct pros_process_spawn_slot *slot)
         if (rc == PROS_VFS_OK) slot->image_open = 0u;
         else if (!first_error) first_error = rc;
     }
+    if (slot->context_cwd) {
+        int rc = vfs_vnode_put(slot->context_cwd);
+        if (rc == PROS_VFS_OK) slot->context_cwd = 0;
+        else if (!first_error) first_error = rc;
+    }
+    if (slot->context_root) {
+        int rc = vfs_vnode_put(slot->context_root);
+        if (rc == PROS_VFS_OK) slot->context_root = 0;
+        else if (!first_error) first_error = rc;
+    }
     return first_error;
 }
 
@@ -1653,7 +1665,12 @@ int process_spawn_path(struct pros_process *parent,
         rc = -3;
         goto spawn_finish;
     }
-    rc = vfs_process_exec_open(mount, root, cwd, image_path, &slot->image_file);
+    slot->context_root = root;
+    slot->context_cwd = cwd;
+    root = 0;
+    cwd = 0;
+    rc = vfs_process_exec_open(mount, slot->context_root,
+                               slot->context_cwd, image_path, &slot->image_file);
     if (rc != PROS_VFS_OK)
         goto spawn_finish;
     slot->image_open = 1u;
@@ -1662,7 +1679,8 @@ int process_spawn_path(struct pros_process *parent,
     if (rc != PROS_VFS_OK)
         goto spawn_finish;
 
-    rc = vfs_process_file_open(mount, root, cwd, manifest_path,
+    rc = vfs_process_file_open(mount, slot->context_root,
+                               slot->context_cwd, manifest_path,
                                &slot->manifest_file);
     if (rc != PROS_VFS_OK)
         goto spawn_finish;
