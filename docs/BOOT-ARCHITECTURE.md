@@ -65,12 +65,26 @@ must independently match it to exactly one live block device. A valid path does
 not prove a disk is present, select a partition, mount ProsenjitFS, or authorize
 the init image.
 
-A UEFI loader must copy the complete device path while Boot Services are active,
-then publish the copy in the Boot Protocol allocation before
-`ExitBootServices()`. No EFI protocol pointer may be dereferenced after that
-transition. The loader must retry memory-map acquisition and
-`ExitBootServices()` using the current map key; this ABI addition does not
-implement or claim that loader.
+PR #1046 contains the first native Stage-B UEFI loader implementation candidate.
+It copies the complete device path while Boot Services are active, publishes
+the bounded `UEP1` payload in the Boot Protocol allocation, captures the
+required ACPI/GOP metadata, normalizes the firmware memory map, and performs a
+bounded fresh-map/`ExitBootServices()` retry. It makes no Boot Services call
+after a successful exit and enters the shared kernel bootstrap through a
+dedicated x86-64-to-compatibility-mode transition.
+
+The current kernel-side resolver supports only a direct bus-0 PCI IDE controller
+in legacy compatibility mode with a UEFI ATAPI messaging node. It matches one
+live PCI BDF and revalidates the controller identity before ATA PIO probing;
+partition discovery then selects and mounts one valid ProsenjitFS volume.
+SATA/AHCI, NVMe, USB/SCSI, native-mode IDE, PCI bridges, and nonzero PCI-root
+UIDs are unsupported and must fail closed. This is a deliberate transport
+boundary, not a claim of generic UEFI storage support.
+
+The source and host tests are present on the stacked PR #1046 branch; native
+OVMF/QEMU boot and ProsenjitFS root-publication acceptance remains pending on
+that branch's exact-head Build/Boot workflow. The existing BIOS path must
+remain unchanged and pass its regression gate.
 
 ## Boot protocol boundary
 
