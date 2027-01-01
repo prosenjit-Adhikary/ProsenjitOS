@@ -82,6 +82,55 @@ static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
+/* Reserve caller storage and PID before process_init() clears the object. */
+#define PROS_PROCESS_CREATE_RESERVATIONS 128u
+struct pros_process_create_reservation {
+    struct pros_process *storage;
+    uint64_t pid;
+};
+static struct pros_process_create_reservation
+    process_create_reservations[PROS_PROCESS_CREATE_RESERVATIONS];
+
+static int process_create_reserve_locked(struct pros_process *storage,
+                                         uint64_t pid)
+{
+    uint32_t free_slot = PROS_PROCESS_CREATE_RESERVATIONS;
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        struct pros_process *owner =
+            __atomic_load_n(&r->storage, __ATOMIC_ACQUIRE);
+        if (owner && (owner == storage || r->pid == pid))
+            return -1;
+        if (!owner && free_slot == PROS_PROCESS_CREATE_RESERVATIONS)
+            free_slot = i;
+    }
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it == storage || it->pid == pid)
+            return -1;
+    if (free_slot == PROS_PROCESS_CREATE_RESERVATIONS)
+        return -1;
+    process_create_reservations[free_slot].pid = pid;
+    __atomic_store_n(&process_create_reservations[free_slot].storage,
+                     storage, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static void process_create_unreserve_locked(struct pros_process *storage,
+                                            uint64_t pid)
+{
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        if (__atomic_load_n(&r->storage, __ATOMIC_ACQUIRE) == storage &&
+            r->pid == pid) {
+            __atomic_store_n(&r->storage, 0, __ATOMIC_RELEASE);
+            r->pid = 0u;
+            return;
+        }
+    }
+}
+
 #ifndef PROSENJIT_HOST_TEST
 static uint64_t process_irq_save_disable(void)
 {
@@ -118,25 +167,39 @@ static int process_is_registered_locked(const struct pros_process *process)
 static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid &&
-            __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+        uint32_t state = __atomic_load_n(&it->state, __ATOMIC_ACQUIRE);
+        if (it->pid == pid && state != PROS_PROCESS_NEW &&
+            state != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
     }
     return 0;
 }
 
-static int process_register_locked(struct pros_process *process)
+static int process_register_locked(struct pros_process *process,
+                                   int allow_create_reservation)
 {
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
-
-    /* A PID remains reserved until its old registry node is actually unlinked. */
+    int owns_reservation = 0;
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        struct pros_process *owner =
+            __atomic_load_n(&r->storage, __ATOMIC_ACQUIRE);
+        if (owner && (owner == process || r->pid == process->pid)) {
+            if (!allow_create_reservation || owner != process ||
+                r->pid != process->pid)
+                return -1;
+            owns_reservation = 1;
+        }
+    }
+    if (allow_create_reservation && !owns_reservation)
+        return -1;
     for (struct pros_process *it = process_list; it; it = it->next)
         if (it->pid == process->pid)
             return -1;
-
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -161,7 +224,8 @@ int process_thread_publish_begin(const struct pros_process *process,
         return -1;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process &&
-        (!process_is_registered_locked(process) || !process_is_active(process))) {
+        (!process_is_registered_locked(process) || !process_is_active(process) ||
+         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -505,7 +569,7 @@ int process_register(struct pros_process *process)
     if (!process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    rc = process_register_locked(process);
+    rc = process_register_locked(process, 0);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
 }
@@ -872,46 +936,37 @@ int process_vfs_context_acquire(struct pros_process *process,
     return rc;
 }
 
-int process_create(struct pros_process *parent,
-                   struct pros_process *child,
-                   uint64_t pid,
-                   uint32_t security_level)
+static int process_create_internal(struct pros_process *parent,
+                                   struct pros_process *child,
+                                   uint64_t pid,
+                                   uint32_t security_level,
+                                   int staged)
 {
     int rc;
     struct pros_vfs_vnode *release_inherited_root = 0;
     if (!child || pid == 0 || !process_registry_cpu_allowed())
         return -1;
 
-    /*
-     * Reject an already-published storage address or reserved PID before
-     * process_init() clears caller memory. In particular, a duplicate-PID
-     * attempt must never memset the live registry node it is trying to reject.
-     */
     uint64_t admission_flags =
         pros_ticket_lock_acquire(&process_registry_lock);
-    int storage_registered = process_is_registered_locked(child);
-    int pid_reserved = 0;
-    for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid) {
-            pid_reserved = 1;
-            break;
-        }
-    }
+    rc = process_create_reserve_locked(child, pid);
     pros_ticket_lock_release(&process_registry_lock, admission_flags);
-    if (storage_registered || pid_reserved)
+    if (rc != 0)
         return -1;
 
-    if (process_init(child, pid, security_level) != 0)
+    if (process_init(child, pid, security_level) != 0) {
+        admission_flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_unreserve_locked(child, pid);
+        pros_ticket_lock_release(&process_registry_lock, admission_flags);
         return -1;
+    }
 
     child->parent_pid = 0u;
     child->parent = 0;
-    __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    __atomic_store_n(&child->state,
+                     staged ? PROS_PROCESS_NEW : PROS_PROCESS_READY,
+                     __ATOMIC_RELEASE);
 
-    /*
-     * Parent admission and child publication share one registry transaction.
-     * Read parent metadata only after the registry proves its lifetime.
-     */
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (parent && (!process_is_registered_locked(parent) ||
                    !process_is_active(parent) ||
@@ -920,43 +975,93 @@ int process_create(struct pros_process *parent,
     } else {
         child->parent = parent;
         child->parent_pid = parent ? parent->pid : 0u;
-        rc = 0;
-        if (parent && (parent->root_mount || parent->root_vnode ||
-                       parent->cwd_vnode)) {
-            if (!parent->root_mount || !parent->root_vnode ||
-                !parent->cwd_vnode || parent->root_mount->active != 1u ||
-                parent->root_vnode->mount != parent->root_mount ||
-                parent->cwd_vnode->mount != parent->root_mount ||
-                parent->root_vnode->type != PROS_VFS_NODE_DIRECTORY ||
-                parent->cwd_vnode->type != PROS_VFS_NODE_DIRECTORY ||
-                vfs_vnode_get(parent->root_vnode) != PROS_VFS_OK) {
-                rc = -1;
-            } else if (vfs_vnode_get(parent->cwd_vnode) != PROS_VFS_OK) {
-                release_inherited_root = parent->root_vnode;
-                rc = -1;
-            } else {
-                child->root_mount = parent->root_mount;
-                child->root_vnode = parent->root_vnode;
-                child->cwd_vnode = parent->cwd_vnode;
+        if (parent) {
+            child->uid = parent->uid;
+            child->gid = parent->gid;
+            child->fs_uid = parent->fs_uid;
+            child->fs_gid = parent->fs_gid;
+            child->fs_identity_valid = parent->fs_identity_valid;
+            child->capability_policy = parent->capability_policy;
+            child->syscall_policy = parent->syscall_policy;
+            child->delegable_capability_policy = 0u;
+            child->delegable_syscall_policy = 0u;
+            if (parent->root_mount && parent->root_vnode &&
+                parent->cwd_vnode &&
+                vfs_vnode_retain(parent->root_vnode) == PROS_VFS_OK) {
+                if (vfs_vnode_retain(parent->cwd_vnode) == PROS_VFS_OK) {
+                    child->root_mount = parent->root_mount;
+                    child->root_vnode = parent->root_vnode;
+                    child->cwd_vnode = parent->cwd_vnode;
+                } else {
+                    release_inherited_root = parent->root_vnode;
+                }
             }
         }
         if (rc == 0)
-            rc = process_register_locked(child);
+            rc = process_register_locked(child, 1);
     }
+    process_create_unreserve_locked(child, pid);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (release_inherited_root)
         (void)vfs_vnode_put(release_inherited_root);
     if (rc != 0) {
-        child->parent = 0;
-        child->parent_pid = 0u;
         (void)process_release_resources(child);
         return -1;
     }
-
-    /* Clear stale PID-keyed security state before the new lifetime is visible. */
-    (void)pros_security_monitor_clear(child->pid);
     return 0;
+}
+
+int process_create(struct pros_process *parent, struct pros_process *child,
+                   uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 0);
+}
+
+int process_create_staged(struct pros_process *parent, struct pros_process *child,
+                          uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 1);
+}
+
+int process_commit_staged(struct pros_process *child)
+{
+    int rc = -1;
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(child) &&
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        thread_process_has_live(child) != 0 &&
+        !thread_process_is_current(child)) {
+        __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_abort_staged(struct pros_process *child)
+{
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t state = __atomic_load_n(&child->state, __ATOMIC_ACQUIRE);
+    if (!process_is_registered_locked(child) ||
+        (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(child) || thread_process_has_live(child) ||
+        thread_process_is_current(child)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (process_release_resources(child) != 0)
+        return -1;
+    return process_unregister(child);
 }
 
 /*
