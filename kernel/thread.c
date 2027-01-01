@@ -893,6 +893,22 @@ int thread_current_user_return_allowed(void)
            thread_process_runnable(current);
 }
 
+/*
+ * The syscall assembly invokes this after scheduling and before restoring a
+ * selected CPL3 frame. A failed/aborted switch must never fall through to the
+ * old quarantined frame merely because the selector returned a non-NULL frame.
+ */
+void thread_park_current_if_user_return_denied(void)
+{
+    struct pros_thread *current = thread_current_local();
+    if (thread_current_user_return_allowed())
+        return;
+    if (current && current->state == PROS_THREAD_RUNNING)
+        current->state = thread_ineligible_state(current);
+    thread_clear_current_segment_state();
+    thread_park_on_bootstrap_stack();
+}
+
 /* Preserve a kernel worker's BLOCKED state so a later wake can requeue it. */
 static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
     if (thread && thread->owner_kind == PROS_THREAD_OWNER_KERNEL &&
