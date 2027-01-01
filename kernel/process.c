@@ -1973,6 +1973,10 @@ static int process_selftest_run(void)
     struct pros_vfs_mount partial_release_mount;
     struct pros_vfs_vnode partial_release_root;
     struct pros_vfs_vnode partial_release_cwd;
+    struct pros_process corrupt_handle_child;
+    struct pros_object corrupt_handle_object;
+    uint64_t corrupt_handle;
+    uint32_t corrupt_handle_slot;
 #endif
     int32_t exit_code = 0;
 
@@ -2108,6 +2112,37 @@ static int process_selftest_run(void)
         partial_release_child.cwd_vnode != 0 ||
         partial_release_child.address_space.root != 0)
         return -79;
+    if (process_create(&parent, &corrupt_handle_child, 1006u,
+                       PROS_SECURITY_LIMITED) != 0)
+        return -80;
+    object_init(&corrupt_handle_object, PROS_OBJECT_FILE);
+    corrupt_handle = handle_alloc(&corrupt_handle_child.handles,
+                                  &corrupt_handle_object,
+                                  PROSENJIT_CAP_READ);
+    if (corrupt_handle == PROSENJIT_HANDLE_INVALID ||
+        object_release(&corrupt_handle_object) != 0)
+        return -81;
+    corrupt_handle_slot = (uint32_t)(corrupt_handle & 0xFFu);
+    if (corrupt_handle_slot == 0u ||
+        process_exit(&corrupt_handle_child, 46) != 0)
+        return -82;
+    /* Simulate a lost table reference. Preflight must preserve the slot. */
+    __atomic_store_n(&corrupt_handle_object.refcount, 0u, __ATOMIC_RELEASE);
+    if (process_wait(&parent, corrupt_handle_child.pid, &exit_code) == 0 ||
+        process_state(&corrupt_handle_child) != PROS_PROCESS_ZOMBIE ||
+        corrupt_handle_child.handles.entries[corrupt_handle_slot].object !=
+            &corrupt_handle_object ||
+        corrupt_handle_child.address_space.root == 0)
+        return -83;
+    __atomic_store_n(&corrupt_handle_object.refcount, 1u, __ATOMIC_RELEASE);
+    if (process_wait(&parent, corrupt_handle_child.pid, &exit_code) != 0 ||
+        exit_code != 46 ||
+        corrupt_handle_child.handles.entries[corrupt_handle_slot].object != 0 ||
+        __atomic_load_n(&corrupt_handle_object.refcount, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&corrupt_handle_object.type, __ATOMIC_ACQUIRE) !=
+            PROS_OBJECT_NONE ||
+        corrupt_handle_child.address_space.root != 0)
+        return -84;
 #endif
 
     /* Staged child is hidden until its first thread has been prepared. */
