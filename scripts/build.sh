@@ -10,10 +10,11 @@ ISO="$BUILD/prosenjitOS.iso"
 # incomplete. Keep this list aligned with every external command used below.
 BUILD_ISO="${PROSENJITOS_BUILD_ISO:-1}"
 BUILD_NATIVE_BIOS="${PROSENJITOS_BUILD_NATIVE_BIOS:-1}"
+BUILD_UEFI="${PROSENJITOS_BUILD_UEFI:-1}"
 TEST_BOOT="${PROSENJITOS_TEST_BOOT:-0}"
-for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$TEST_BOOT"; do
+for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$BUILD_UEFI" "$TEST_BOOT"; do
     if [[ "$value" != "0" && "$value" != "1" ]]; then
-        echo "PROSENJITOS_BUILD_ISO, PROSENJITOS_BUILD_NATIVE_BIOS and PROSENJITOS_TEST_BOOT must be 0 or 1" >&2
+        echo "PROSENJITOS_BUILD_ISO, PROSENJITOS_BUILD_NATIVE_BIOS, PROSENJITOS_BUILD_UEFI and PROSENJITOS_TEST_BOOT must be 0 or 1" >&2
         exit 2
     fi
 done
@@ -26,6 +27,9 @@ if [[ "$BUILD_ISO" == "1" ]]; then
 fi
 if [[ "$BUILD_NATIVE_BIOS" == "1" ]]; then
     required_tools+=(mkfifo)
+fi
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    required_tools+=(objdump readelf mcopy mmd mdir mformat)
 fi
 for tool in "${required_tools[@]}"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -451,6 +455,127 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
 ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_long_mode_transition.o" "$BUILD/obj/ap_trampoline_blob.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/dma.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/smp_ipi.o" "$BUILD/obj/tlb_shootdown.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o" "$BUILD/obj/ap_cpu_prepare.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/init_manifest.o" "$BUILD/obj/init_trust_store.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o" "$BUILD/obj/usb_hid.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/rootfs.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
 
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    # The EFI loader resolves this private kernel handoff entry from .symtab.
+    # Require the assembly export to be STT_FUNC rather than relying on an
+    # address-only STT_NOTYPE symbol that the loader intentionally rejects.
+    if ! readelf --wide --symbols "$BUILD/prosenjit.elf" |
+        awk '$4 == "FUNC" && $8 == "uefi_enter_legacy32" { found = 1 }
+             END { exit !found }'; then
+        echo "Kernel ELF is missing a typed uefi_enter_legacy32 function symbol" >&2
+        exit 1
+    fi
+fi
+
+# Build a relocatable PE32+ UEFI application. It uses only the UEFI ABI and
+# freestanding code; no host libc or gnu-efi runtime is linked into the image.
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    UEFI_CFLAGS=(-m64 -march=x86-64 -ffreestanding -fPIC -fno-builtin
+        -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
+        -fno-ident -fshort-wchar -mno-red-zone -mno-sse -mno-mmx
+        -I"$ROOT/include" -Wall -Wextra -Werror -O2)
+    gcc "${UEFI_CFLAGS[@]}" -c "$ROOT/boot/uefi_loader.c" \
+        -o "$BUILD/obj/uefi_loader.o"
+    # Keep the preferred EFI image range away from the kernel's fixed
+    # 1-MiB PT_LOAD region. The loader also checks LoadedImage.ImageBase at
+    # runtime because firmware may relocate the application.
+    ld -mi386pep --subsystem 10 --entry efi_main --image-base 0x20000000 \
+        --enable-reloc-section -Bsymbolic \
+        -o "$BUILD/BOOTX64.EFI" "$BUILD/obj/uefi_loader.o"
+    python3 - "$BUILD/BOOTX64.EFI" "$BUILD/prosenjit.elf" <<'PY'
+import pathlib
+import struct
+import sys
+
+image = pathlib.Path(sys.argv[1]).read_bytes()
+kernel = pathlib.Path(sys.argv[2]).read_bytes()
+if len(image) < 0x100 or image[:2] != b"MZ":
+    raise SystemExit("UEFI loader is not a DOS/PE image")
+if len(kernel) < 64 or kernel[:4] != b"\x7fELF" or kernel[4] != 2 or kernel[5] != 1:
+    raise SystemExit("UEFI kernel input is not a little-endian ELF64 image")
+pe = struct.unpack_from("<I", image, 0x3C)[0]
+if pe > len(image) - 24 or image[pe:pe + 4] != b"PE\0\0":
+    raise SystemExit("UEFI loader has no valid PE signature")
+machine, sections, _, _, _, optional_size, _ = struct.unpack_from(
+    "<HHIIIHH", image, pe + 4
+)
+if machine != 0x8664 or optional_size < 112:
+    raise SystemExit("UEFI loader is not PE32+ x86-64")
+optional = pe + 24
+if struct.unpack_from("<H", image, optional)[0] != 0x20B:
+    raise SystemExit("UEFI loader optional header is not PE32+")
+if struct.unpack_from("<H", image, optional + 68)[0] != 10:
+    raise SystemExit("UEFI loader subsystem is not EFI application")
+entry_rva = struct.unpack_from("<I", image, optional + 16)[0]
+image_base = struct.unpack_from("<Q", image, optional + 24)[0]
+image_size = struct.unpack_from("<I", image, optional + 56)[0]
+if entry_rva == 0 or image_size == 0 or entry_rva >= image_size:
+    raise SystemExit("UEFI loader entry RVA is missing or outside SizeOfImage")
+early_limit = 0x40000000
+if image_base == 0 or image_base >= early_limit or image_size > early_limit - image_base:
+    raise SystemExit("UEFI loader preferred image range is outside the early physical window")
+loader_page_start = image_base & ~0xFFF
+loader_page_end = (image_base + image_size + 0xFFF) & ~0xFFF
+if loader_page_end <= loader_page_start:
+    raise SystemExit("UEFI loader preferred image page range is invalid")
+
+# The kernel uses fixed physical PT_LOAD addresses beginning at 1 MiB.
+# Ensure the PE's preferred range cannot occupy any of those pages.
+kernel_phoff = struct.unpack_from("<Q", kernel, 32)[0]
+kernel_phentsize = struct.unpack_from("<H", kernel, 54)[0]
+kernel_phnum = struct.unpack_from("<H", kernel, 56)[0]
+if kernel_phentsize != 56 or kernel_phnum == 0 or kernel_phnum > 128:
+    raise SystemExit("UEFI kernel ELF program-header table is invalid")
+if kernel_phoff > len(kernel) or kernel_phnum * kernel_phentsize > len(kernel) - kernel_phoff:
+    raise SystemExit("UEFI kernel ELF program-header table is truncated")
+for index in range(kernel_phnum):
+    ph = struct.unpack_from("<IIQQQQQQ", kernel, kernel_phoff + index * kernel_phentsize)
+    p_type, _, _, _, paddr, _, memsz, _ = ph
+    if p_type != 1:
+        continue
+    if memsz == 0 or paddr >= early_limit or memsz > early_limit - paddr:
+        raise SystemExit("UEFI kernel PT_LOAD range is malformed or outside early memory")
+    segment_page_start = paddr & ~0xFFF
+    segment_page_end = (paddr + memsz + 0xFFF) & ~0xFFF
+    if segment_page_start < loader_page_end and loader_page_start < segment_page_end:
+        raise SystemExit(
+            "UEFI preferred image range overlaps fixed kernel PT_LOAD pages: "
+            f"loader=[0x{loader_page_start:x},0x{loader_page_end:x}) "
+            f"kernel=[0x{segment_page_start:x},0x{segment_page_end:x})"
+        )
+
+section_table = optional + optional_size
+entry_is_executable = False
+for index in range(sections):
+    off = section_table + index * 40
+    if off > len(image) - 40:
+        raise SystemExit("UEFI loader section table is truncated")
+    virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
+        "<IIII", image, off + 8
+    )
+    characteristics = struct.unpack_from("<I", image, off + 36)[0]
+    span = max(virtual_size, raw_size)
+    if virtual_address <= entry_rva < virtual_address + span:
+        if characteristics & 0x20000000:
+            entry_is_executable = True
+if not entry_is_executable:
+    raise SystemExit("UEFI loader entry RVA is not inside an executable PE section")
+reloc = struct.unpack_from("<II", image, optional + 112 + 5 * 8)
+if not reloc[0] or not reloc[1]:
+    raise SystemExit("UEFI loader has no base-relocation directory")
+print(
+    "Native PE32+ EFI application header, executable entry RVA "
+    f"0x{entry_rva:x} (image base 0x{image_base:x}), and relocation "
+    "directory verified."
+)
+PY
+    gcc -std=c11 -Wall -Wextra -Werror -no-pie \
+        -I"$ROOT/include" -I"$ROOT/kernel/include" \
+        "$ROOT/tests/uefi_loader_contract_test.c" \
+        -o "$BUILD/uefi_loader_contract_test"
+    "$BUILD/uefi_loader_contract_test"
+fi
+
 # Keep a narrow diagnostic for the last known ISO #GP address. This does not
 # affect the image; it makes the exact faulting symbol/instruction visible in
 # CI whenever a boot regression reproduces.
@@ -792,7 +917,7 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     -ffunction-sections -fdata-sections -fno-builtin \
     -I"$ROOT/kernel/include" -I"$ROOT/include" \
     "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
-    -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
+    "$ROOT/kernel/partition.c" -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
 "$BUILD/mkprosenjitfs" "$NATIVE_DISK"
 
 # Refuse special files and malformed regular files before any sector writes.
@@ -931,4 +1056,177 @@ fi
 echo "Built native BIOS disk: $NATIVE_DISK"
 echo "Native kernel sectors: $NATIVE_KERNEL_SECTORS"
 echo "Native ProsenjitFS partition: LBA $NATIVE_PFS_START_LBA + $NATIVE_PFS_SECTORS sectors"
+fi
+
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    # Standard GPT + EFI System Partition GUID for UEFI firmware fallback discovery.
+    # The native BIOS test disk above deliberately remains MBR/0xDA.
+    UEFI_DISK="$BUILD/prosenjit-native-uefi.img"
+    UEFI_PFS_LBA=2048
+    UEFI_PFS_SECTORS=512
+    UEFI_ESP_LBA=4096
+    UEFI_ESP_SECTORS=131072
+    UEFI_TOTAL_SECTORS=$((UEFI_ESP_LBA + UEFI_ESP_SECTORS + 64))
+    UEFI_BACKUP_HEADER_LBA=$((UEFI_TOTAL_SECTORS - 1))
+    UEFI_BACKUP_ENTRIES_LBA=$((UEFI_BACKUP_HEADER_LBA - 32))
+    UEFI_FIRST_USABLE_LBA=34
+    UEFI_LAST_USABLE_LBA=$((UEFI_BACKUP_ENTRIES_LBA - 1))
+    UEFI_ESP_OFFSET=$((UEFI_ESP_LBA * 512))
+    truncate -s $((UEFI_TOTAL_SECTORS * 512)) "$UEFI_DISK"
+    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" \
+        "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" \
+        "$UEFI_BACKUP_HEADER_LBA" "$UEFI_BACKUP_ENTRIES_LBA" \
+        "$UEFI_FIRST_USABLE_LBA" "$UEFI_LAST_USABLE_LBA" <<'PY'
+import struct, sys, uuid, zlib
+(path, total, pfs_lba, pfs_count, esp_lba, esp_count,
+ backup_header_lba, backup_entries_lba, first_usable, last_usable) = sys.argv[1:]
+total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba, \
+ backup_entries_lba, first_usable, last_usable = map(int, (
+    total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba,
+    backup_entries_lba, first_usable, last_usable))
+COUNT, SIZE = 128, 128
+ARRAY_BYTES, ARRAY_SECTORS = COUNT * SIZE, 32
+PFS_TYPE = uuid.UUID("2A5CE317-91C8-4D77-A1CE-63F02D8B4410")
+ESP_TYPE = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+DISK_GUID = uuid.UUID("D5E52C1B-06A7-4581-8443-12FE8FB96FD7")
+PFS_UNIQUE = uuid.UUID("6A3D7B21-4A9F-41C3-8B52-029AA1DCE772")
+ESP_UNIQUE = uuid.UUID("8F5A6C10-2D34-4C7A-941E-A7F1B2C3D4E5")
+if (backup_header_lba != total - 1 or backup_entries_lba != backup_header_lba - ARRAY_SECTORS or
+    first_usable != 2 + ARRAY_SECTORS or last_usable != backup_entries_lba - 1 or
+    pfs_lba < first_usable or pfs_lba + pfs_count - 1 > last_usable or
+    esp_lba < first_usable or esp_lba + esp_count - 1 > last_usable or
+    pfs_lba + pfs_count > esp_lba or esp_lba + esp_count > last_usable + 1):
+    raise SystemExit("UEFI GPT image geometry is inconsistent")
+def make_entry(kind, unique, first, count, name):
+    if not count or first < first_usable or first + count - 1 > last_usable:
+        raise SystemExit("GPT partition extent outside usable LBAs")
+    e = bytearray(SIZE)
+    e[:16], e[16:32] = kind.bytes_le, unique.bytes_le
+    struct.pack_into("<QQQ", e, 32, first, first + count - 1, 0)
+    encoded = name.encode("utf-16le")
+    if len(encoded) > 72: raise SystemExit("GPT partition name too long")
+    e[56:56+len(encoded)] = encoded
+    return e
+entries = bytearray(ARRAY_BYTES)
+entries[:SIZE] = make_entry(PFS_TYPE, PFS_UNIQUE, pfs_lba, pfs_count, "ProsenjitFS")
+entries[SIZE:2*SIZE] = make_entry(ESP_TYPE, ESP_UNIQUE, esp_lba, esp_count, "EFI System")
+entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+def make_header(current, alternate, entries_lba):
+    h = bytearray(512)
+    h[:8] = b"EFI PART"
+    struct.pack_into("<IIII", h, 8, 0x00010000, 92, 0, 0)
+    struct.pack_into("<QQQQ", h, 24, current, alternate, first_usable, last_usable)
+    h[56:72] = DISK_GUID.bytes_le
+    struct.pack_into("<QIII", h, 72, entries_lba, COUNT, SIZE, entries_crc)
+    struct.pack_into("<I", h, 16, zlib.crc32(h[:92]) & 0xFFFFFFFF)
+    return h
+mbr = bytearray(512)
+mbr[450] = 0xEE
+struct.pack_into("<II", mbr, 454, 1, min(total - 1, 0xFFFFFFFF))
+mbr[510:512] = b"\x55\xaa"
+with open(path, "r+b") as f:
+    f.seek(0); f.write(mbr)
+    f.seek(512); f.write(make_header(1, backup_header_lba, 2))
+    f.seek(2*512); f.write(entries)
+    f.seek(backup_entries_lba*512); f.write(entries)
+    f.seek(backup_header_lba*512); f.write(make_header(backup_header_lba, 1, backup_entries_lba))
+print("Created protective MBR and primary/backup GPT with standard EFI System Partition GUID.")
+PY
+
+    if [[ ! -x "$BUILD/mkprosenjitfs" ]]; then
+        gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
+            -ffunction-sections -fdata-sections -fno-builtin \
+            -I"$ROOT/kernel/include" -I"$ROOT/include" \
+            "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
+            "$ROOT/kernel/partition.c" -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
+    fi
+    "$BUILD/mkprosenjitfs" --gpt "$UEFI_DISK"
+
+    mformat -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" -F ::
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" "$BUILD/BOOTX64.EFI" \
+        ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" "$BUILD/prosenjit.elf" \
+        ::/EFI/PROSENJIT/KERNEL.ELF
+    mdir -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT
+    mdir -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT/BOOTX64.EFI \
+        "$BUILD/uefi-bootx64-readback.efi"
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT/KERNEL.ELF \
+        "$BUILD/uefi-kernel-readback.elf"
+    cmp -s "$BUILD/BOOTX64.EFI" "$BUILD/uefi-bootx64-readback.efi" || {
+        echo "UEFI EFI application ESP readback mismatch" >&2
+        exit 1
+    }
+    cmp -s "$BUILD/prosenjit.elf" "$BUILD/uefi-kernel-readback.elf" || {
+        echo "UEFI kernel ELF ESP readback mismatch" >&2
+        exit 1
+    }
+    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" \
+        "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" \
+        "$UEFI_BACKUP_HEADER_LBA" "$UEFI_BACKUP_ENTRIES_LBA" \
+        "$UEFI_FIRST_USABLE_LBA" "$UEFI_LAST_USABLE_LBA" <<'PY'
+import pathlib, struct, sys, uuid, zlib
+(path, total, pfs_lba, pfs_count, esp_lba, esp_count,
+ backup_header_lba, backup_entries_lba, first_usable, last_usable) = sys.argv[1:]
+total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba, \
+ backup_entries_lba, first_usable, last_usable = map(int, (
+    total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba,
+    backup_entries_lba, first_usable, last_usable))
+image = pathlib.Path(path).read_bytes()
+if len(image) != total*512 or image[510:512] != b"\x55\xaa":
+    raise SystemExit("UEFI GPT disk geometry/protective MBR signature mismatch")
+mbr = image[:512]
+protective = mbr[446:462]
+if (protective[0] != 0 or protective[4] != 0xEE or
+    struct.unpack_from("<II",protective,8) != (1,min(total-1,0xFFFFFFFF)) or
+    any(mbr[462:510])):
+    raise SystemExit("UEFI protective MBR is invalid")
+COUNT, SIZE = 128, 128
+ARRAY_BYTES = COUNT * SIZE
+PFS = uuid.UUID("2A5CE317-91C8-4D77-A1CE-63F02D8B4410").bytes_le
+ESP = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le
+def read_header(lba):
+    h=image[lba*512:(lba+1)*512]
+    if h[:8] != b"EFI PART": raise SystemExit("GPT signature mismatch")
+    revision, size, crc, reserved=struct.unpack_from("<IIII",h,8)
+    if revision != 0x10000 or size != 92 or reserved:
+        raise SystemExit("GPT header fields invalid")
+    tmp=bytearray(h[:size]); struct.pack_into("<I",tmp,16,0)
+    if zlib.crc32(tmp)&0xFFFFFFFF != crc: raise SystemExit("GPT header CRC invalid")
+    current, alt, first, last=struct.unpack_from("<QQQQ",h,24)
+    entries_lba, count, entry_size, entries_crc=struct.unpack_from("<QIII",h,72)
+    if not any(h[56:72]) or count != COUNT or entry_size != SIZE:
+        raise SystemExit("GPT disk GUID/entry geometry invalid")
+    return current,alt,first,last,h[56:72],entries_lba,entries_crc
+primary=read_header(1); backup=read_header(backup_header_lba)
+if primary[:4] != (1,backup_header_lba,first_usable,last_usable) or \
+   backup[:4] != (backup_header_lba,1,first_usable,last_usable) or \
+   primary[4] != backup[4] or primary[5] != 2 or backup[5] != backup_entries_lba:
+    raise SystemExit("GPT primary/backup header linkage invalid")
+a=image[primary[5]*512:primary[5]*512+ARRAY_BYTES]
+b=image[backup[5]*512:backup[5]*512+ARRAY_BYTES]
+if a != b or zlib.crc32(a)&0xFFFFFFFF != primary[6] or zlib.crc32(b)&0xFFFFFFFF != backup[6]:
+    raise SystemExit("GPT primary/backup array CRC or content mismatch")
+parts=[]
+for i in range(COUNT):
+    e=a[i*SIZE:(i+1)*SIZE]
+    if e[:16] == bytes(16):
+        if any(e): raise SystemExit("GPT empty entry contains nonzero bytes")
+        continue
+    first,last=struct.unpack_from("<QQ",e,32)
+    if first>last or first<first_usable or last>last_usable:
+        raise SystemExit("GPT partition extent invalid")
+    parts.append((e[:16],first,last,e[16:32]))
+pfs=[x for x in parts if x[0]==PFS]; esp=[x for x in parts if x[0]==ESP]
+if len(parts)!=2 or len(pfs)!=1 or len(esp)!=1 or \
+   pfs[0][1:3]!=(pfs_lba,pfs_lba+pfs_count-1) or \
+   esp[0][1:3]!=(esp_lba,esp_lba+esp_count-1) or \
+   not any(pfs[0][3]) or not any(esp[0][3]) or pfs[0][3]==esp[0][3]:
+    raise SystemExit("GPT ProsenjitFS/EFI System identity or geometry invalid")
+print("UEFI GPT protective MBR, primary/backup headers, CRCs, ESP GUID and ProsenjitFS layout passed.")
+PY
+    echo "Built UEFI test disk with BootX64.EFI and KERNEL.ELF: $UEFI_DISK"
 fi

@@ -12,12 +12,23 @@
 #include "block.h"
 #include "heap.h"
 #include "prosenjitfs.h"
+#include "partition.h"
 
 #define SECTOR_SIZE 512u
 #define EXPECTED_PFS_LBA 2048u
 #define EXPECTED_PFS_SECTORS 512u
 #define MBR_PARTITION_TABLE_OFFSET 446u
 #define MBR_PARTITION_ENTRY_SIZE 16u
+#define EXPECTED_UEFI_ESP_LBA 4096u
+#define EXPECTED_UEFI_ESP_SECTORS 131072u
+static const uint8_t PROSENJITFS_GPT_TYPE_GUID[16] = {
+    0x17u,0xE3u,0x5Cu,0x2Au,0xC8u,0x91u,0x77u,0x4Du,
+    0xA1u,0xCEu,0x63u,0xF0u,0x2Du,0x8Bu,0x44u,0x10u
+};
+static const uint8_t EFI_SYSTEM_PARTITION_TYPE_GUID[16] = {
+    0x28u,0x73u,0x2Au,0xC1u,0x1Fu,0xF8u,0xD2u,0x11u,
+    0xBAu,0x4Bu,0x00u,0xA0u,0xC9u,0x3Eu,0xC9u,0x3Bu
+};
 
 struct image_context {
     int fd;
@@ -144,6 +155,13 @@ int block_device_flush(struct pros_block_device *device)
     return device->flush ? device->flush(device) : PROS_BLOCK_OK;
 }
 
+int block_device_lba_range_valid(const struct pros_block_device *device,
+                                  uint64_t lba, uint32_t count)
+{
+    return device && count != 0u && lba < device->sector_count &&
+           (uint64_t)count <= device->sector_count - lba;
+}
+
 int block_device_lba_add(const struct pros_block_device *device, uint64_t base,
                          uint64_t offset, uint64_t *result)
 {
@@ -166,24 +184,23 @@ void kfree(void *address)
 
 int main(int argc, char **argv)
 {
-    int fd;
-    struct stat path_st;
-    struct stat st;
-    uint8_t mbr[SECTOR_SIZE];
+    int fd, gpt_mode = 0;
+    const char *image_path = 0;
+    struct stat path_st, st;
+    uint8_t sector[SECTOR_SIZE];
     struct image_context ctx;
     struct pros_block_device partition;
     uint64_t image_sectors;
-    int found = 0;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s native-disk-image\n", argv[0]);
+    if (argc == 2) image_path = argv[1];
+    else if (argc == 3 && strcmp(argv[1], "--gpt") == 0) {
+        gpt_mode = 1;
+        image_path = argv[2];
+    } else {
+        fprintf(stderr, "usage: %s [--gpt] disk-image\n", argv[0]);
         return 2;
     }
-    /*
-     * This host utility is image-only. Reject special files before open,
-     * then recheck the opened descriptor to defend against path races.
-     */
-    if (lstat(argv[1], &path_st) != 0) {
+    if (lstat(image_path, &path_st) != 0) {
         perror("stat native disk image");
         return 1;
     }
@@ -191,82 +208,121 @@ int main(int argc, char **argv)
         fprintf(stderr, "refusing to format a non-regular file; use a disposable disk image\n");
         return 1;
     }
-    fd = open(argv[1], O_RDWR | O_NOFOLLOW);
-    if (fd < 0) {
-        perror("open native disk image");
-        return 1;
-    }
+    fd = open(image_path, O_RDWR | O_NOFOLLOW);
+    if (fd < 0) { perror("open native disk image"); return 1; }
     if (fstat(fd, &st) != 0 || st.st_size < 0 ||
-        ((uint64_t)st.st_size % SECTOR_SIZE) != 0u) {
-        fprintf(stderr, "invalid native disk image size\n");
-        close(fd);
-        return 1;
-    }
-    if (!S_ISREG(st.st_mode)) {
-        fprintf(stderr, "refusing to format a non-regular file; use a disposable disk image\n");
+        ((uint64_t)st.st_size % SECTOR_SIZE) != 0u || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "invalid native disk image size or file type\n");
         close(fd);
         return 1;
     }
     image_sectors = (uint64_t)st.st_size / SECTOR_SIZE;
-    if (image_sectors < EXPECTED_PFS_LBA + EXPECTED_PFS_SECTORS ||
-        pread(fd, mbr, sizeof(mbr), 0) != (ssize_t)sizeof(mbr) ||
-        mbr[510] != 0x55u || mbr[511] != 0xAAu) {
-        fprintf(stderr, "native disk has no valid MBR boot sector\n");
-        close(fd);
-        return 1;
-    }
+    ctx.fd = fd;
 
-    for (uint32_t i = 0u; i < 4u; ++i) {
-        const uint8_t *entry = &mbr[MBR_PARTITION_TABLE_OFFSET +
-                                    i * MBR_PARTITION_ENTRY_SIZE];
-        uint8_t status = entry[0];
-        uint8_t type = entry[4];
-        uint32_t first_lba = read_le32(entry + 8u);
-        uint32_t sectors = read_le32(entry + 12u);
-        uint64_t partition_end;
-
-        if (type == 0u && first_lba == 0u && sectors == 0u)
-            continue;
-        if ((status != 0u && status != 0x80u) || type == 0u ||
-            first_lba == 0u || sectors == 0u) {
-            fprintf(stderr, "malformed MBR partition entry %u\n", i);
+    if (gpt_mode) {
+        struct pros_block_device whole;
+        struct pros_partition parts[PROS_PARTITION_MAX_GPT_ENTRIES];
+        enum pros_partition_type table = PROS_PARTITION_NONE;
+        uint32_t count = 0u, pfs = 0u, esp = 0u;
+        ctx.first_lba = 0u;
+        ctx.sector_count = image_sectors;
+        if (image_sectors < EXPECTED_UEFI_ESP_LBA +
+                            EXPECTED_UEFI_ESP_SECTORS + 64u ||
+            block_device_init(&whole, SECTOR_SIZE, image_sectors,
+                              image_read, image_write, &ctx) != PROS_BLOCK_OK ||
+            partition_probe(&whole, &table) != PROS_PARTITION_OK ||
+            table != PROS_PARTITION_GPT ||
+            partition_read_gpt(&whole, parts,
+                               PROS_PARTITION_MAX_GPT_ENTRIES,
+                               &count) != PROS_PARTITION_OK ||
+            count != 2u) {
+            fprintf(stderr, "UEFI image does not contain a valid two-partition GPT\n");
             close(fd);
             return 1;
         }
-        partition_end = (uint64_t)first_lba + sectors;
-        if (partition_end > image_sectors) {
-            fprintf(stderr, "MBR partition entry %u exceeds the image\n", i);
-            close(fd);
-            return 1;
-        }
-
-        if (type == 0xDAu) {
-            if (first_lba != EXPECTED_PFS_LBA ||
-                sectors != EXPECTED_PFS_SECTORS || found) {
-                fprintf(stderr, "unexpected or duplicate ProsenjitFS partition\n");
+        for (uint32_t i = 0u; i < count; ++i) {
+            const struct pros_partition *entry = &parts[i];
+            if (memcmp(entry->type_guid, PROSENJITFS_GPT_TYPE_GUID, 16u) == 0) {
+                if (entry->first_lba != EXPECTED_PFS_LBA ||
+                    entry->sector_count != EXPECTED_PFS_SECTORS || ++pfs != 1u) {
+                    fprintf(stderr, "unexpected or duplicate ProsenjitFS GPT partition\n");
+                    close(fd);
+                    return 1;
+                }
+            } else if (memcmp(entry->type_guid,
+                              EFI_SYSTEM_PARTITION_TYPE_GUID, 16u) == 0) {
+                if (entry->first_lba != EXPECTED_UEFI_ESP_LBA ||
+                    entry->sector_count != EXPECTED_UEFI_ESP_SECTORS || ++esp != 1u) {
+                    fprintf(stderr, "unexpected or duplicate EFI System Partition\n");
+                    close(fd);
+                    return 1;
+                }
+            } else {
+                fprintf(stderr, "unexpected GPT partition type in UEFI image\n");
                 close(fd);
                 return 1;
             }
-            found = 1;
-            continue;
         }
-
-        /* Never format a ProsenjitFS range that aliases another partition. */
-        if ((uint64_t)first_lba < EXPECTED_PFS_LBA + EXPECTED_PFS_SECTORS &&
-            partition_end > EXPECTED_PFS_LBA) {
-            fprintf(stderr, "MBR partition entry %u overlaps the ProsenjitFS target\n", i);
+        if (pfs != 1u || esp != 1u) {
+            fprintf(stderr, "required ProsenjitFS and EFI System partitions are missing\n");
+            close(fd);
+            return 1;
+        }
+        printf("Validated GPT UEFI image: PFS LBA %u + %u, ESP LBA %u + %u\n",
+               EXPECTED_PFS_LBA, EXPECTED_PFS_SECTORS,
+               EXPECTED_UEFI_ESP_LBA, EXPECTED_UEFI_ESP_SECTORS);
+    } else {
+        uint32_t found = 0u;
+        if (image_sectors < EXPECTED_PFS_LBA + EXPECTED_PFS_SECTORS ||
+            pread(fd, sector, sizeof(sector), 0) != (ssize_t)sizeof(sector) ||
+            sector[510] != 0x55u || sector[511] != 0xAAu) {
+            fprintf(stderr, "native disk has no valid MBR boot sector\n");
+            close(fd);
+            return 1;
+        }
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            const uint8_t *entry = &sector[MBR_PARTITION_TABLE_OFFSET +
+                                           i * MBR_PARTITION_ENTRY_SIZE];
+            uint8_t status = entry[0], type = entry[4];
+            uint32_t first = read_le32(entry + 8u);
+            uint32_t sectors = read_le32(entry + 12u);
+            uint64_t partition_end;
+            if (type == 0u && first == 0u && sectors == 0u)
+                continue;
+            if ((status != 0u && status != 0x80u) || type == 0u ||
+                first == 0u || sectors == 0u) {
+                fprintf(stderr, "malformed MBR partition entry %u\n", i);
+                close(fd);
+                return 1;
+            }
+            partition_end = (uint64_t)first + sectors;
+            if (partition_end > image_sectors) {
+                fprintf(stderr, "MBR partition entry %u exceeds the image\n", i);
+                close(fd);
+                return 1;
+            }
+            if (type == 0xDAu) {
+                if (first != EXPECTED_PFS_LBA ||
+                    sectors != EXPECTED_PFS_SECTORS || ++found != 1u) {
+                    fprintf(stderr, "unexpected or duplicate ProsenjitFS partition\n");
+                    close(fd);
+                    return 1;
+                }
+            } else if ((uint64_t)first < EXPECTED_PFS_LBA + EXPECTED_PFS_SECTORS &&
+                       partition_end > EXPECTED_PFS_LBA) {
+                fprintf(stderr, "MBR partition entry %u overlaps the ProsenjitFS target\n", i);
+                close(fd);
+                return 1;
+            }
+        }
+        if (found != 1u) {
+            fprintf(stderr, "expected ProsenjitFS partition (type 0xDA, LBA %u, %u sectors) missing\n",
+                    EXPECTED_PFS_LBA, EXPECTED_PFS_SECTORS);
             close(fd);
             return 1;
         }
     }
-    if (!found) {
-        fprintf(stderr, "expected ProsenjitFS partition (type 0xDA, LBA %u, %u sectors) missing\n",
-                EXPECTED_PFS_LBA, EXPECTED_PFS_SECTORS);
-        close(fd);
-        return 1;
-    }
 
-    ctx.fd = fd;
     ctx.first_lba = EXPECTED_PFS_LBA;
     ctx.sector_count = EXPECTED_PFS_SECTORS;
     if (block_device_init(&partition, SECTOR_SIZE, ctx.sector_count,
@@ -285,12 +341,12 @@ int main(int argc, char **argv)
     }
 
     struct pros_prosenjitfs_superblock sb;
-    if (block_device_read(&partition, 0u, 1u, mbr) != PROS_BLOCK_OK) {
+    if (block_device_read(&partition, 0u, 1u, sector) != PROS_BLOCK_OK) {
         fprintf(stderr, "cannot read formatted ProsenjitFS superblock\n");
         close(fd);
         return 1;
     }
-    memcpy(&sb, mbr, sizeof(sb));
+    memcpy(&sb, sector, sizeof(sb));
     if (memcmp(sb.magic, PROSENJITFS_MAGIC, PROSENJITFS_MAGIC_LEN) != 0 ||
         sb.version != PROSENJITFS_VERSION ||
         sb.block_size != SECTOR_SIZE ||

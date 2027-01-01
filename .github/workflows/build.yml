@@ -142,15 +142,16 @@ jobs:
           NATIVE_BOOT: ${{ steps.changes.outputs.native_boot }}
         run: |
           set -euo pipefail
-          packages=(python3 build-essential binutils nasm)
+          # UEFI image creation is part of every freestanding kernel build.
+          packages=(python3 build-essential binutils nasm mtools)
           if [[ "$ISO_BUILD" == "true" ]]; then
-            packages+=(grub-common grub-pc-bin grub-efi-amd64-bin mtools xorriso)
+            packages+=(grub-common grub-pc-bin grub-efi-amd64-bin xorriso)
           fi
           if [[ "$ISO_BOOT" == "true" || "$NATIVE_BOOT" == "true" ]]; then
-            packages+=(qemu-system-x86)
+            packages+=(qemu-system-x86 ovmf)
           fi
           if [[ "$ISO_BOOT" == "true" ]]; then
-            packages+=(exfatprogs ovmf)
+            packages+=(exfatprogs)
           fi
           # Bound package-manager network stalls so the workflow fails
           # with a useful step result instead of occupying a runner for hours.
@@ -168,7 +169,7 @@ jobs:
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing QEMU policy test tool: $tool"; exit 1; }
             done
           fi
-          for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum sed stat truncate; do
+          for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum sed stat truncate mcopy mmd mformat; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required CI tool: $tool"; exit 1; }
           done
           if [[ "${{ steps.changes.outputs.iso_build }}" == "true" ]]; then
@@ -604,6 +605,119 @@ jobs:
             exit 1
           fi
 
+      - name: Boot-test native UEFI loader, Boot Protocol v1 and ProsenjitFS root
+        id: native_uefi_boot
+        if: ${{ !cancelled() && steps.changes.outputs.kernel_build == 'true' && steps.build_artifacts.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS pair is required for native UEFI loader acceptance."
+            find /usr/share -maxdepth 3 -iname '*ovmf*' -type f -print || true
+            exit 1
+          fi
+          test -s build/BOOTX64.EFI
+          test -s build/prosenjit-native-uefi.img
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_NATIVE_UEFI.fd
+          set +e
+          timeout -k 2s 90s qemu-system-x86_64 \
+            -machine pc \
+            -m 1536M \
+            -smp 4 \
+            -boot order=c,strict=on \
+            -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_NATIVE_UEFI.fd \
+            -drive if=ide,index=0,format=raw,file=build/prosenjit-native-uefi.img \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d guest_errors \
+            -D build/qemu-native-uefi-debug.log 2>&1 | tee build/qemu-native-uefi-serial.log
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
+          set -e
+          if (( qemu_status != 0 && qemu_status != 124 )); then
+            echo "::error::Native UEFI QEMU exited with unexpected status: $qemu_status"
+            exit "$qemu_status"
+          fi
+          if (( tee_status != 0 )); then
+            echo "::error::tee failed while recording native UEFI QEMU output: $tee_status"
+            exit "$tee_status"
+          fi
+          if [[ ! -s build/qemu-native-uefi-serial.log ]]; then
+            echo "::error::Native UEFI QEMU produced no serial/firmware output"
+            if [[ -f build/qemu-native-uefi-debug.log ]]; then
+              tail -n 160 build/qemu-native-uefi-debug.log || true
+            fi
+            exit 1
+          fi
+          if [[ ! -f build/qemu-native-uefi-debug.log ]]; then
+            echo "::error::Native UEFI QEMU debug log file was not created"
+            exit 1
+          fi
+          echo "===== Native UEFI firmware/COM1 trace ====="
+          cat build/qemu-native-uefi-serial.log
+          echo "===== Native UEFI guest-error trace (may be empty on a clean boot) ====="
+          if [[ -s build/qemu-native-uefi-debug.log ]]; then
+            tail -n 160 build/qemu-native-uefi-debug.log
+          else
+            echo "No QEMU guest errors were recorded."
+          fi
+          require_uefi_log() {
+            local marker="$1"
+            if ! grep -Fq "$marker" build/qemu-native-uefi-serial.log; then
+              echo "::error::Missing native UEFI milestone: $marker"
+              return 1
+            fi
+          }
+          require_uefi_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+          require_uefi_log "ProsenjitOS: UEFI boot-device path hint copied; kernel PCI IDE match deferred"
+          require_uefi_log "ProsenjitOS: UEFI PCI IDE/ATA device identity matched"
+          require_uefi_log "ProsenjitOS: ATA PIO device probe passed"
+          require_uefi_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
+          require_uefi_log "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed"
+          require_uefi_log "ProsenjitOS: SMP multi-CPU persistent ProsenjitFS root I/O passed"
+          require_uefi_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+          require_uefi_log "ProsenjitOS: system health monitor initialized"
+          require_uefi_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
+          if grep -Eq 'ProsenjitOS: ERROR|PANIC|kernel exception' build/qemu-native-uefi-serial.log; then
+            echo "::error::Native UEFI boot emitted a kernel error/exception"
+            exit 1
+          fi
+          echo "Native UEFI PE32+ loader -> Boot Protocol v1 -> PCI IDE/ATA -> ProsenjitFS root acceptance passed."
+
+      - name: Capture native UEFI ELF admission metadata
+        if: ${{ always() && steps.native_uefi_boot.outcome == 'failure' }}
+        run: |
+          {
+            readelf -W -h -l -S -s build/prosenjit.elf || true
+            objdump -h build/prosenjit.elf || true
+          } > build/qemu-native-uefi-kernel-elf.txt
+      - name: Archive native UEFI failure trace
+        if: ${{ always() && steps.native_uefi_boot.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-uefi-failure-trace-${{ github.sha }}
+          path: |
+            build/qemu-native-uefi-serial.log
+            build/qemu-native-uefi-debug.log
+            build/qemu-native-uefi-kernel-elf.txt
+            build/prosenjit.elf
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
         if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
@@ -814,7 +928,7 @@ jobs:
       # PR #979 adds SMP-shared driver-registry, broker and PIC metadata locks.
       # Keep its supplemental eight-vCPU gate enabled alongside the 2/4-vCPU matrix.
       - name: Supplemental eight-vCPU UEFI runtime validation
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1011)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1011 || github.event.pull_request.number == 1046)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -1099,7 +1213,7 @@ jobs:
 
       # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
       - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1011)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1011 || github.event.pull_request.number == 1046)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
         env:
           EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

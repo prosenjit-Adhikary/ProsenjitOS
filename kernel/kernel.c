@@ -110,6 +110,14 @@ static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
 
+#define KERNEL_SMP_ROOTFS_IO_ITERATIONS 4u
+static volatile uint32_t kernel_smp_teardown_rootfs_io_enabled;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_go;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_abort;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_ready[PROS_CPU_TOPOLOGY_MAX_CPUS];
+static volatile uint32_t kernel_smp_teardown_rootfs_io_passed[PROS_CPU_TOPOLOGY_MAX_CPUS];
+static volatile int32_t kernel_smp_teardown_rootfs_io_error[PROS_CPU_TOPOLOGY_MAX_CPUS];
+
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
@@ -162,6 +170,10 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 /* EDD3 bytes are borrowed from the low-memory handoff; retain an owned copy before paging drops that identity map. */
 static struct pros_boot_v1_bios_edd_path_locator boot_edd3_locator_snapshot;
+/* Copy UEFI device-path bytes before low-memory identity mappings disappear. */
+static uint8_t boot_uefi_locator_storage[
+    sizeof(struct pros_boot_v1_uefi_path_locator) +
+    PROSENJIT_BOOT_UEFI_PATH_MAX];
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
@@ -2029,17 +2041,178 @@ static int kernel_smp_prepare_user_worker_thread(
 }
 
 
-/* Runs on an AP in the disposable test process until the reschedule IPI
- * switches it away. The process address-space owner is therefore genuinely
- * resident on that AP while the BSP begins teardown. */
+/*
+ * The provider and namespace gates are deliberately fail-fast. A busy result
+ * is retryable for these independent, single-owner handles; all other errors
+ * remain fatal to the acceptance test.
+ */
+#define KERNEL_SMP_ROOTFS_IO_RETRIES 100000000u
+
+static int kernel_smp_rootfs_open_retry(
+    struct pros_vfs_mount *mount, const char *path, uint32_t flags,
+    struct pros_vfs_file *file)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc;
+        rc = vfs_kernel_file_open(mount, path, flags, file);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_write_retry(
+    struct pros_vfs_file *file, const void *buffer, uint32_t length,
+    uint32_t *written)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_write(file, buffer, length, written);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_read_retry(
+    struct pros_vfs_file *file, void *buffer, uint32_t length,
+    uint32_t *read_bytes)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_read(file, buffer, length, read_bytes);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_close_retry(struct pros_vfs_file *file)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_close(file);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+/*
+ * Each online AP owns a distinct file and handle. The first worker pass
+ * creates the file; later passes overwrite it from offset zero. Each write
+ * goes through ProsenjitFS's durable transaction/flush path before a separate
+ * read handle verifies the committed bytes. The bounded EBUSY retry only
+ * handles the provider's documented fail-fast lock admission.
+ */
+static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
+{
+    struct pros_vfs_mount *mount = kernel_smp_teardown_process.root_mount;
+    char path[] = "/smp-rootio-00.bin";
+
+    if (!mount || !mount->active || !mount->device || logical_id >= 100u)
+        return -1;
+    path[12] = (char)('0' + logical_id / 10u);
+    path[13] = (char)('0' + logical_id % 10u);
+
+    for (uint32_t iteration = 0u;
+         iteration < KERNEL_SMP_ROOTFS_IO_ITERATIONS; ++iteration) {
+        const uint8_t expected[] = {
+            'S', 'M', 'P', '-', 'R', 'O', 'O', 'T', 'F', 'S',
+            (uint8_t)logical_id, (uint8_t)(0xA0u + iteration)
+        };
+        uint8_t actual[sizeof(expected)] = {0};
+        struct pros_vfs_file file = {0};
+        uint32_t done = 0u;
+        int rc;
+
+        rc = kernel_smp_rootfs_open_retry(
+            mount, path,
+            iteration == 0u
+                ? (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE)
+                : PROS_VFS_O_WRITE,
+            &file);
+        /* A create may commit its directory entry before metadata lookup
+         * reports transient EBUSY. On retry, EEXIST means reopen that file. */
+        if (iteration == 0u && rc == PROS_VFS_EEXIST)
+            rc = kernel_smp_rootfs_open_retry(
+                mount, path, PROS_VFS_O_WRITE, &file);
+        if (rc != PROS_VFS_OK)
+            return -2;
+        if (iteration != 0u &&
+            vfs_file_seek(&file, 0u) != PROS_VFS_OK) {
+            if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+                return -50; /* Do not reap a worker with a live stack handle. */
+            return -3;
+        }
+        rc = kernel_smp_rootfs_write_retry(
+            &file, expected, (uint32_t)sizeof(expected), &done);
+        if (rc != PROS_VFS_OK || done != sizeof(expected)) {
+            if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+                return -50; /* Keep the owning worker alive on close failure. */
+            return -4;
+        }
+        if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+            return -50;
+
+        done = 0u;
+        rc = kernel_smp_rootfs_open_retry(
+            mount, path, PROS_VFS_O_READ, &file);
+        if (rc != PROS_VFS_OK)
+            return -7;
+        rc = kernel_smp_rootfs_read_retry(
+            &file, actual, (uint32_t)sizeof(actual), &done);
+        if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+            return -50;
+        if (rc != PROS_VFS_OK || done != sizeof(expected))
+            return -9;
+        for (uint32_t i = 0u; i < sizeof(expected); ++i)
+            if (actual[i] != expected[i])
+                return -10;
+    }
+    return 0;
+}
+
+/* AP workers rendezvous only after being observed resident. If the BSP
+ * aborts admission, the barrier releases them without starting any VFS I/O. */
 static void kernel_smp_teardown_worker_entry(void)
 {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint32_t logical_id;
+
     if (!cpu || cpu->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS) {
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     }
+    logical_id = cpu->logical_id;
+
+    if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_ready[logical_id],
+                         1u, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&kernel_smp_teardown_rootfs_io_go,
+                               __ATOMIC_ACQUIRE) == 0u) {
+            __atomic_fetch_add(&kernel_smp_teardown_progress[logical_id],
+                               1u, __ATOMIC_RELAXED);
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_abort,
+                            __ATOMIC_ACQUIRE) == 0u) {
+            int rc = kernel_smp_teardown_rootfs_io_verify(logical_id);
+            if (rc == 0) {
+                __atomic_store_n(
+                    &kernel_smp_teardown_rootfs_io_passed[logical_id],
+                    1u, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(
+                    &kernel_smp_teardown_rootfs_io_error[logical_id],
+                    (int32_t)rc, __ATOMIC_RELEASE);
+            }
+        }
+    }
+
     for (;;) {
-        __atomic_fetch_add(&kernel_smp_teardown_progress[cpu->logical_id],
+        __atomic_fetch_add(&kernel_smp_teardown_progress[logical_id],
                            1u, __ATOMIC_RELAXED);
         __asm__ volatile ("pause" ::: "memory");
     }
@@ -2066,6 +2239,8 @@ static int kernel_smp_runtime_process_teardown_verify(
     int wait_rc = -1;
     int32_t exit_code = -1;
     uint64_t irq_flags = 0u;
+    uint8_t all_resident = 0u;
+    uint8_t rootfs_io_verified = 0u;
 
     if (!parent || !registry || registry->count < 2u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
@@ -2073,14 +2248,32 @@ static int kernel_smp_runtime_process_teardown_verify(
         expected_remote_targets >= registry->count)
         return -1;
 
-    if (process_create(parent, &kernel_smp_teardown_process,
-                       KERNEL_SMP_TEARDOWN_TEST_PID,
-                       PROS_SECURITY_LIMITED) != 0)
-        return -2;
-
-    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i)
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled,
+                     (parent->root_mount && parent->root_mount->active &&
+                      parent->root_mount->device && parent->root_vnode)
+                         ? 1u : 0u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 0u,
+                     __ATOMIC_RELAXED);
+    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i) {
         __atomic_store_n(&kernel_smp_teardown_progress[i], 0u,
                          __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_ready[i], 0u,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_passed[i], 0u,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_error[i], 0,
+                         __ATOMIC_RELAXED);
+    }
+
+    if (process_create(parent, &kernel_smp_teardown_process,
+                       KERNEL_SMP_TEARDOWN_TEST_PID,
+                       PROS_SECURITY_LIMITED) != 0) {
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled, 0u,
+                         __ATOMIC_RELEASE);
+        return -2;
+    }
 
     /* Prepare one separately-affined thread for every ONLINE AP. */
     for (uint32_t i = 0u; i < registry->count; ++i) {
@@ -2126,7 +2319,6 @@ static int kernel_smp_runtime_process_teardown_verify(
         preparation_rc = -8;
 
     if (preparation_rc == 0) {
-        uint8_t all_resident = 0u;
         for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
             all_resident = 1u;
             for (uint32_t n = 0u; n < target_count; ++n) {
@@ -2162,7 +2354,12 @@ static int kernel_smp_runtime_process_teardown_verify(
                     __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) !=
                         &kernel_smp_teardown_process ||
                     thread_state(thread) != PROS_THREAD_RUNNING ||
-                    progress < KERNEL_SMP_TEARDOWN_PROGRESS_MIN) {
+                    progress < KERNEL_SMP_TEARDOWN_PROGRESS_MIN ||
+                    (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                                     __ATOMIC_ACQUIRE) != 0u &&
+                     __atomic_load_n(
+                         &kernel_smp_teardown_rootfs_io_ready[logical_id],
+                         __ATOMIC_ACQUIRE) != 1u)) {
                     all_resident = 0u;
                     break;
                 }
@@ -2175,6 +2372,66 @@ static int kernel_smp_runtime_process_teardown_verify(
         }
         if (!all_resident)
             preparation_rc = -9;
+    }
+
+    if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        if (preparation_rc == 0 && all_resident) {
+            uint8_t all_io_passed = 0u;
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 1u,
+                             __ATOMIC_RELEASE);
+            for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
+                all_io_passed = 1u;
+                for (uint32_t n = 0u; n < target_count; ++n) {
+                    uint32_t logical_id = targets[n];
+                    int32_t io_error = __atomic_load_n(
+                        &kernel_smp_teardown_rootfs_io_error[logical_id],
+                        __ATOMIC_ACQUIRE);
+                    uint32_t io_passed = __atomic_load_n(
+                        &kernel_smp_teardown_rootfs_io_passed[logical_id],
+                        __ATOMIC_ACQUIRE);
+                    if (io_error != 0) {
+                        serial_write("ProsenjitOS: ERROR AP persistent RootFS I/O failed; CPU=");
+                        serial_hex64(logical_id);
+                        serial_write("; stage=");
+                        serial_hex64((uint64_t)(int64_t)io_error);
+                        serial_write("\n");
+                        if (io_error == -50) {
+                            /* This AP still owns a stack-local VFS handle.
+                             * Do not terminate or reclaim its worker stack. */
+                            serial_write("ProsenjitOS: ERROR AP VFS handle close failed; refusing unsafe process teardown\n");
+                            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+                        }
+                        preparation_rc = -12;
+                        all_io_passed = 0u;
+                        break;
+                    }
+                    if (io_passed != 1u) {
+                        all_io_passed = 0u;
+                        break;
+                    }
+                }
+                if (preparation_rc != 0 || all_io_passed)
+                    break;
+                __asm__ volatile ("pause" ::: "memory");
+            }
+            if (preparation_rc == 0 && !all_io_passed) {
+                /* Never reap an AP stack while a timed-out VFS operation may
+                 * still own a stack-local vnode/file reference. This is a
+                 * TEST_BOOT acceptance gate; the outer QEMU timeout retires it. */
+                serial_write("ProsenjitOS: ERROR AP persistent RootFS I/O timed out before every worker retired its file handle\n");
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+            }
+            if (preparation_rc == 0)
+                rootfs_io_verified = 1u;
+        } else {
+            /* Release APs from the rendezvous without starting I/O on a
+             * partially admitted set or after a failed residency check. */
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 1u,
+                             __ATOMIC_RELEASE);
+        }
     }
 
     /* process_exit()/process_wait() require local IRQs masked. AP interrupts
@@ -2211,9 +2468,22 @@ static int kernel_smp_runtime_process_teardown_verify(
             __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) != 0)
             return -11;
     }
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled, 0u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 0u,
+                     __ATOMIC_RELAXED);
     if (preparation_rc != 0)
         return preparation_rc;
 
+    if (rootfs_io_verified) {
+        serial_write("ProsenjitOS: SMP multi-CPU persistent ProsenjitFS root I/O passed; AP writers=");
+        serial_hex64(prepared_count);
+        serial_write("; write/flush/read rounds per AP=");
+        serial_hex64(KERNEL_SMP_ROOTFS_IO_ITERATIONS);
+        serial_write("\n");
+    }
     serial_write("ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=");
     serial_hex64(prepared_count);
     serial_write("\n");
@@ -3366,6 +3636,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
     const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
+    const struct pros_boot_v1_uefi_path_locator *boot_uefi_locator = 0;
     uint32_t pci_count = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
@@ -3474,6 +3745,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             boot_edd3_locator_snapshot = *boot_edd3_locator;
             boot_edd3_locator = &boot_edd3_locator_snapshot;
             serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1) {
+            const struct pros_boot_v1_uefi_path_locator *decoded = 0;
+            uint32_t device_bytes = boot_v1_view.header->boot_device_size;
+            if (device_bytes > sizeof(boot_uefi_locator_storage) ||
+                pros_boot_v1_decode_uefi_path_locator(
+                    boot_v1_view.boot_device, device_bytes, &decoded) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid UEFI device-path locator\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            for (uint32_t i = 0u; i < device_bytes; ++i)
+                boot_uefi_locator_storage[i] = boot_v1_view.boot_device[i];
+            boot_uefi_locator =
+                (const struct pros_boot_v1_uefi_path_locator *)(const void *)
+                    boot_uefi_locator_storage;
+            serial_write("ProsenjitOS: UEFI boot-device path hint copied; kernel PCI IDE match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
@@ -4796,15 +5083,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             native_storage_fail("ATA PIO protocol self-test", native_rc);
         serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
 
-        if (!boot_edd3_locator)
-            native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
+        if (boot_edd3_locator) {
+            native_rc = pros_ata_pio_resolve_edd3_legacy(
+                boot_edd3_locator, pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                &native_io_base, &native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+            serial_write("ProsenjitOS: BIOS EDD3 ATA device identity matched\n");
+        } else if (boot_uefi_locator) {
+            native_rc = pros_ata_pio_resolve_uefi_ide(
+                boot_uefi_locator, pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                &native_io_base, &native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("UEFI PCI IDE ATA/ATAPI device-path match", native_rc);
+            serial_write("ProsenjitOS: UEFI PCI IDE/ATA device identity matched\n");
+        } else {
+            native_storage_fail("native boot-device identity unavailable",
                                 PROS_ATA_ENOTSUP);
-        native_rc = pros_ata_pio_resolve_edd3_legacy(
-            boot_edd3_locator, pci_inventory, pci_count,
-            ata_edd3_pci_read_config32, 0,
-            &native_io_base, &native_drive);
-        if (native_rc != PROS_ATA_OK)
-            native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+        }
         native_rc = pros_ata_pio_probe_legacy(&native_root_ata, native_io_base,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)

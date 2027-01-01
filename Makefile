@@ -6,13 +6,18 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test
+.PHONY: all iso uefi-loader clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test
 
 all: iso
 
 iso:
 	chmod +x scripts/build.sh
 	./scripts/build.sh
+
+# Build the kernel ELF and PE32+ UEFI application without GRUB/BIOS artifacts.
+uefi-loader:
+	chmod +x scripts/build.sh
+	PROSENJITOS_BUILD_ISO=0 PROSENJITOS_BUILD_NATIVE_BIOS=0 PROSENJITOS_BUILD_UEFI=1 ./scripts/build.sh
 
 clean:
 	rm -rf $(BUILD_DIR)

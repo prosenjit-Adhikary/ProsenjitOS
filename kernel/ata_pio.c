@@ -954,6 +954,162 @@ int pros_ata_pio_resolve_edd3_legacy(
     return PROS_ATA_OK;
 }
 
+/*
+ * Decode only the single-controller topology that can be matched without
+ * following PCI bridge secondary-bus windows: PciRoot(0)/Pci(IDE)/ATA-or-ATAPI/LUN0
+ * [/HD partition]/EndEntire. This is deliberately narrower than the UEFI
+ * device-path grammar. More complex paths are rejected, never guessed.
+ */
+int pros_ata_pio_resolve_uefi_ide(
+    const struct pros_boot_v1_uefi_path_locator *locator,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *read_context,
+    uint16_t *io_base, uint8_t *drive)
+{
+    const struct pros_pci_device *matched = 0;
+    const uint8_t *path;
+    uint32_t offset = 0u;
+    uint8_t saw_root = 0u, saw_pci = 0u, saw_atapi = 0u;
+    uint8_t saw_hd = 0u, end = 0u;
+    uint8_t slot = 0u, function = 0u, channel = 0u, unit = 0u;
+    uint32_t id_word = 0u, class_word = 0u;
+    uint8_t live_class, live_subclass, live_prog_if;
+    uint16_t resolved_io;
+
+    if (!locator || !io_base || !drive ||
+        inventory_count > PROS_PCI_MAX_DEVICES ||
+        !inventory || !inventory_count || !read_config32)
+        return PROS_ATA_EINVAL;
+    if (locator->magic != PROSENJIT_BOOT_UEFI_PATH_MAGIC ||
+        locator->version != 1u ||
+        locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_UEFI ||
+        locator->reserved != 0u || locator->flags != 0u ||
+        locator->size != (uint16_t)(sizeof(*locator) + locator->path_size) ||
+        locator->path_size < 4u ||
+        locator->path_size > PROSENJIT_BOOT_UEFI_PATH_MAX)
+        return PROS_ATA_EINVAL;
+
+    path = locator->path_bytes;
+    while (offset < locator->path_size) {
+        const uint8_t *node = path + offset;
+        uint16_t length;
+        if (locator->path_size - offset < 4u)
+            return PROS_ATA_EINVAL;
+        length = (uint16_t)node[2] | ((uint16_t)node[3] << 8);
+        if (length < 4u || length > locator->path_size - offset)
+            return PROS_ATA_EINVAL;
+
+        if (node[0] == 0x7fu) {
+            if (node[1] != 0xffu || length != 4u ||
+                offset + length != locator->path_size ||
+                !saw_root || !saw_pci || !saw_atapi)
+                return PROS_ATA_EINVAL;
+            end = 1u;
+            offset += length;
+            break;
+        }
+
+        if (!saw_root) {
+            uint32_t hid;
+            uint32_t uid;
+            if (node[0] != 0x02u || node[1] != 0x01u || length != 12u)
+                return PROS_ATA_ENOTSUP;
+            hid = (uint32_t)node[4] |
+                  ((uint32_t)node[5] << 8) |
+                  ((uint32_t)node[6] << 16) |
+                  ((uint32_t)node[7] << 24);
+            uid = (uint32_t)node[8] |
+                  ((uint32_t)node[9] << 8) |
+                  ((uint32_t)node[10] << 16) |
+                  ((uint32_t)node[11] << 24);
+            /* PNP0A03 / PNP0A08, root UID zero only (bus 0). */
+            if ((hid != 0x0A0341D0u && hid != 0x0A0841D0u) || uid != 0u)
+                return PROS_ATA_ENOTSUP;
+            saw_root = 1u;
+        } else if (!saw_pci) {
+            if (node[0] != 0x01u || node[1] != 0x01u || length != 6u)
+                return PROS_ATA_ENOTSUP;
+            function = node[4];
+            slot = node[5];
+            if (function > 7u || slot > 31u)
+                return PROS_ATA_EINVAL;
+            saw_pci = 1u;
+        } else if (!saw_atapi) {
+            uint16_t lun;
+            /*
+             * UEFI Messaging Device Path subtype 1 is ATAPI (8-byte node).
+             * Subtype 2 is SCSI, not ATA; SATA subtype 18 is unsupported by
+             * this legacy IDE compatibility-mode resolver.
+             */
+            if (node[0] != 0x03u || node[1] != 0x01u || length != 8u)
+                return PROS_ATA_ENOTSUP;
+            channel = node[4];
+            unit = node[5];
+            lun = (uint16_t)node[6] | ((uint16_t)node[7] << 8);
+            if (channel > 1u || unit > 1u || lun != 0u)
+                return PROS_ATA_ENOTSUP;
+            saw_atapi = 1u;
+        } else if (!saw_hd) {
+            /* Optional hard-drive media node: partition selection remains
+             * the kernel's bounded MBR/GPT + ProsenjitFS root policy. */
+            if (node[0] != 0x04u || node[1] != 0x01u || length != 42u)
+                return PROS_ATA_ENOTSUP;
+            saw_hd = 1u;
+        } else {
+            return PROS_ATA_ENOTSUP;
+        }
+        offset += length;
+    }
+
+    if (!end || offset != locator->path_size ||
+        !saw_root || !saw_pci || !saw_atapi)
+        return PROS_ATA_EINVAL;
+
+    /* The supported direct-root PCI path denotes bus zero. Resolve exactly
+     * one inventory BDF and then re-read identity/class from live config. */
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        const struct pros_pci_device *candidate = &inventory[i];
+        if (candidate->bus != 0u || candidate->slot != slot ||
+            candidate->function != function)
+            continue;
+        if (matched)
+            return PROS_ATA_EIO;
+        matched = candidate;
+    }
+    if (!matched)
+        return PROS_ATA_ENODEV;
+    if (matched->class_code != 0x01u || matched->subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+    if (read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x00u, &id_word) != PROS_ATA_OK ||
+        read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x08u, &class_word) != PROS_ATA_OK)
+        return PROS_ATA_EIO;
+    if ((uint16_t)id_word == 0xffffu ||
+        (uint16_t)id_word != matched->vendor_id ||
+        (uint16_t)(id_word >> 16) != matched->device_id)
+        return PROS_ATA_ENODEV;
+    live_class = (uint8_t)(class_word >> 24);
+    live_subclass = (uint8_t)(class_word >> 16);
+    live_prog_if = (uint8_t)(class_word >> 8);
+    if (live_class != 0x01u || live_subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+    if (live_class != matched->class_code ||
+        live_subclass != matched->subclass ||
+        live_prog_if != matched->prog_if)
+        return PROS_ATA_EIO;
+    /* ProgIF bit 0/2 selects native mode for primary/secondary. Do not
+     * remap BARs or switch controller modes in this early boot resolver. */
+    if ((live_prog_if & 0x70u) != 0u ||
+        (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
+        return PROS_ATA_ENOTSUP;
+
+    resolved_io = channel == 0u ? ATA_PRIMARY_BASE : 0x170u;
+    *io_base = resolved_io;
+    *drive = unit;
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive)
 {

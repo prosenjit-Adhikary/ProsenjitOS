@@ -61,6 +61,17 @@ int pros_ata_pio_resolve_edd3_legacy(
     const struct pros_pci_device *inventory, uint32_t inventory_count,
     pros_ata_pci_config_read_fn read_config32, void *read_context,
     uint16_t *io_base, uint8_t *drive);
+/*
+ * Resolve the narrowly supported UEFI PciRoot -> PCI IDE -> ATAPI device path.
+ * Only a direct bus-0 compatibility-mode IDE controller and LUN 0 are
+ * supported. Unknown nodes, bridges, native-mode channels, AHCI and NVMe
+ * fail closed; output arguments are untouched on failure.
+ */
+int pros_ata_pio_resolve_uefi_ide(
+    const struct pros_boot_v1_uefi_path_locator *locator,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *read_context,
+    uint16_t *io_base, uint8_t *drive);
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive);
 /* Compatibility probe: primary-channel master. */
