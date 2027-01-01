@@ -1124,7 +1124,7 @@ jobs:
 
       # Link a separate production kernel with test-only selectors disabled.
       - name: Link production kernel with test selector disabled
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 1029 && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 1030 && steps.build_artifacts.outcome == 'success' }}
         env:
           PROSENJITOS_BUILD_DIR: ${{ github.workspace }}/build-production
           PROSENJITOS_BUILD_ISO: '0'
