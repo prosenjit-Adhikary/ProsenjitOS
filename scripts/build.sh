@@ -19,7 +19,7 @@ for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$TEST_BOOT"; do
 done
 
 required_tools=(
-    awk bash cat cmp cp dd gcc grep ld ln mkdir nasm nm objcopy python3 rm sha256sum stat truncate
+    awk bash cat cmp cp dd gcc grep ld ln mkdir nasm nm objcopy openssl python3 rm sha256sum stat truncate
 )
 if [[ "$BUILD_ISO" == "1" ]]; then
     required_tools+=(grub-file grub-mkrescue grub-script-check mcopy mformat xorriso)
