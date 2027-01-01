@@ -87,21 +87,15 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
     if (bytes_are_zero(bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET,
                         PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES))
         return PROS_INIT_MANIFEST_EIDENTITY;
-    if (!bytes_are_zero(bytes + PROS_INIT_MANIFEST_RESERVED_OFFSET, 8u))
+    if (!bytes_are_zero(bytes + PROS_INIT_MANIFEST_RESERVED_OFFSET, 4u))
         return PROS_INIT_MANIFEST_ERESERVED;
 
-    uint32_t requested_held_capabilities =
-        read_le32(bytes + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET);
-    uint32_t requested_delegable_capabilities =
-        read_le32(bytes + PROS_INIT_MANIFEST_DELEGABLE_CAPS_OFFSET);
-    uint32_t requested_syscalls =
-        read_le32(bytes + PROS_INIT_MANIFEST_SYSCALLS_OFFSET);
-    if ((requested_held_capabilities &
-         ~(uint32_t)PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        (requested_delegable_capabilities &
-         ~(uint32_t)PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        (requested_syscalls &
-         ~(uint32_t)PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+    uint64_t requested_held_capabilities =
+        read_le64(bytes + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET);
+    uint64_t requested_syscalls =
+        read_le64(bytes + PROS_INIT_MANIFEST_SYSCALLS_OFFSET);
+    if ((requested_held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
         return PROS_INIT_MANIFEST_EIDENTITY;
 
     uint64_t image_bytes = read_le64(bytes + 20u);
@@ -128,7 +122,6 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
     manifest->image_sha256 = bytes + 60u;
     manifest->artifact_id = bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET;
     manifest->requested_held_capabilities = requested_held_capabilities;
-    manifest->requested_delegable_capabilities = requested_delegable_capabilities;
     manifest->requested_syscalls = requested_syscalls;
     manifest->signature = bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
     manifest->canonical_bytes = bytes;
@@ -563,14 +556,13 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
     if (pros_init_artifact_policy_lookup(
             verified.artifact_id, verified.key_id, verified.purpose,
             verified.release_sequence, verified.requested_held_capabilities,
-            verified.requested_delegable_capabilities, verified.requested_syscalls,
-            &artifact_policy) != PROS_INIT_ARTIFACT_POLICY_OK)
+            verified.requested_syscalls, &artifact_policy) !=
+            PROS_INIT_ARTIFACT_POLICY_OK)
         return PROS_INIT_MANIFEST_EKEY_POLICY;
     uint64_t held_capabilities =
         (uint64_t)verified.requested_held_capabilities &
         artifact_policy.held_capability_ceiling;
     uint64_t delegable_capabilities =
-        (uint64_t)verified.requested_delegable_capabilities &
         artifact_policy.delegable_capability_ceiling;
     uint64_t held_syscalls =
         (uint64_t)verified.requested_syscalls &
