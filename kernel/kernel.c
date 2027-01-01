@@ -4078,7 +4078,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* The syscall policy self-test requires an active READY process. */
-    if (syscall_selftest(&init_process) != 0) {
+    process_set_current(&init_process);
+    if (process_current() != &init_process || syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
