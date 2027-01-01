@@ -22,6 +22,7 @@
 #define PROS_INIT_MANIFEST_RESERVED_OFFSET 92u
 #define PROS_INIT_MANIFEST_SIGNATURE_OFFSET 96u
 #define PROS_INIT_MANIFEST_BYTES 160u
+/* Wire/parser ceiling; the current production /init loader is stricter (16 MiB). */
 #define PROS_INIT_MANIFEST_MAX_IMAGE_BYTES (64u * 1024u * 1024u)
 #define PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX 141u
 
