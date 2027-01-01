@@ -1,0 +1,37 @@
+name: Native package-manager host tests
+
+on:
+  push:
+    paths:
+      - "user/pkg/**"
+      - "tools/pxpkg.c"
+      - "tests/pkg_test.c"
+      - "scripts/pxpkg_build.py"
+      - "scripts/test_pkg.sh"
+      - ".github/workflows/pkg.yml"
+  pull_request:
+    paths:
+      - "user/pkg/**"
+      - "tools/pxpkg.c"
+      - "tests/pkg_test.c"
+      - "scripts/pxpkg_build.py"
+      - "scripts/test_pkg.sh"
+      - ".github/workflows/pkg.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate builder and test scripts
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/pxpkg_build.py
+          bash -n scripts/test_pkg.sh
+      - name: Run strict host, crypto, fault-injection and CLI tests
+        run: make pkg-host-tests
