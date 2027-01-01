@@ -2660,3 +2660,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Reworked the self-test to register both synthetic process fixtures, publish their READY/ZOMBIE test states directly (without weakening the production NEW-to-READY thread-publication gate), and destroy/unregister each fixture on success and failure.
 - The zombie case now observes a registered ZOMBIE through process_state(), rather than accidentally testing the unregistered-object DEAD view.
 - Exact-head QEMU and production-link reruns are required; no pass is claimed yet.
+
+## 2027-01-01 — Pre-execution supervisor delegation regression ordering
+
+- QEMU reached process_selftest() and reported rc=-44. The implementation correctly allowed child authority only after the /init supervisor had consumed its own execution authorization, but the self-test set the supervisor exec_state to SPENT before asserting the pre-execution denial.
+- Reordered the fixture: create the staged child, assert delegation is denied while the supervisor is still pre-execution, then model successful /init execution and verify the one-shot authority cannot be widened or replaced.
+- This corrects the test sequence without weakening process_set_child_execution_authority() or changing production policy.
+- Fix commit: bf46b21. Exact-head QEMU/UEFI/SMP validation is required; no runtime pass is claimed yet.
