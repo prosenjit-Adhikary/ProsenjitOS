@@ -286,6 +286,7 @@ struct init_auth_record {
     uint64_t delegable_capabilities;
     uint64_t held_syscalls;
     uint64_t delegable_syscalls;
+    uint8_t execution_authority_valid;
     uint16_t purpose;
     uint64_t release_sequence;
     uint32_t abi_major;
@@ -329,6 +330,7 @@ static void init_auth_record_clear(struct init_auth_record *r)
     r->delegable_capabilities = 0u;
     r->held_syscalls = 0u;
     r->delegable_syscalls = 0u;
+    r->execution_authority_valid = 0u;
     r->purpose = 0u;
     r->release_sequence = 0u;
     r->abi_major = 0u;
@@ -433,6 +435,9 @@ static int init_auth_issue(struct pros_init_authorization *a,
         process_allowed_delegable_capabilities(target_process);
     r->held_syscalls = process_allowed_syscalls(target_process);
     r->delegable_syscalls = process_allowed_delegable_syscalls(target_process);
+    r->execution_authority_valid =
+        __atomic_load_n(&target_process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE);
     r->purpose = purpose;
     r->release_sequence = sequence;
     r->abi_major = abi_major;
@@ -488,7 +493,9 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
             copy.delegable_capabilities &&
         process_allowed_syscalls(target_process) == copy.held_syscalls &&
         process_allowed_delegable_syscalls(target_process) ==
-            copy.delegable_syscalls;
+            copy.delegable_syscalls &&
+        __atomic_load_n(&target_process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) == copy.execution_authority_valid;
     if (valid) {
         uint8_t digest[PROS_FILE_SHA256_BYTES];
         /* Re-check the private snapshot, never the caller-owned source buffer. */
