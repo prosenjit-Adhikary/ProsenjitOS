@@ -576,6 +576,31 @@ int main(void)
     if (setup_child(&child_gate, 2002u) != 0)
         return 1;
 
+    /* Quarantine closes new loads and poisons a load already in progress. */
+    if (process_set_quarantined(&child_gate, 1) != 0 ||
+        process_state(&child_gate) != PROS_PROCESS_BLOCKED ||
+        process_exec_load_begin(&child_gate) == 0 ||
+        process_exec_user_claim(&child_gate) == 0 ||
+        process_set_quarantined(&child_gate, 0) != 0 ||
+        process_state(&child_gate) != PROS_PROCESS_READY)
+        return 1;
+    if (process_exec_load_begin(&child_gate) != 0 ||
+        process_set_quarantined(&child_gate, 1) != 0 ||
+        process_exec_state(&child_gate) != PROS_EXEC_POISONED ||
+        process_exec_load_finish(&child_gate, 1) == 0 ||
+        process_exec_load_begin(&child_gate) == 0 ||
+        process_exec_user_claim(&child_gate) == 0 ||
+        process_exit(&child_gate, 75) == 0 ||
+        process_set_quarantined(&child_gate, 0) != 0 ||
+        process_state(&child_gate) != PROS_PROCESS_READY ||
+        process_exec_state(&child_gate) != PROS_EXEC_POISONED) {
+        fprintf(stderr, "quarantine raced or bypassed execution admission\n");
+        return 1;
+    }
+    /* Host fixture reset only: production has no POISONED recovery transition. */
+    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_EMPTY,
+                          memory_order_release);
+
     /* Execution publication is exclusive to the one-shot user-thread path. */
     atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_AUTHORIZED,
                           memory_order_release);
