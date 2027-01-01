@@ -253,6 +253,8 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_EINVAL);
 
+    /* UEFI resolver checks above intentionally performed their own PCI reads. */
+    fake.reads = 0u;
     make_device(&devices[0], 0x8Au); /* Compat channels + bus-master capability. */
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
