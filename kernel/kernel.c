@@ -162,6 +162,10 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 /* EDD3 bytes are borrowed from the low-memory handoff; retain an owned copy before paging drops that identity map. */
 static struct pros_boot_v1_bios_edd_path_locator boot_edd3_locator_snapshot;
+/* Copy UEFI device-path bytes before low-memory identity mappings disappear. */
+static uint8_t boot_uefi_locator_storage[
+    sizeof(struct pros_boot_v1_uefi_path_locator) +
+    PROSENJIT_BOOT_UEFI_PATH_MAX];
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
@@ -3366,6 +3370,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
     const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
+    const struct pros_boot_v1_uefi_path_locator *boot_uefi_locator = 0;
     uint32_t pci_count = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
@@ -3474,6 +3479,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             boot_edd3_locator_snapshot = *boot_edd3_locator;
             boot_edd3_locator = &boot_edd3_locator_snapshot;
             serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1) {
+            const struct pros_boot_v1_uefi_path_locator *decoded = 0;
+            uint32_t device_bytes = boot_v1_view.header->boot_device_size;
+            if (device_bytes > sizeof(boot_uefi_locator_storage) ||
+                pros_boot_v1_decode_uefi_path_locator(
+                    boot_v1_view.boot_device, device_bytes, &decoded) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid UEFI device-path locator\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            for (uint32_t i = 0u; i < device_bytes; ++i)
+                boot_uefi_locator_storage[i] = boot_v1_view.boot_device[i];
+            boot_uefi_locator =
+                (const struct pros_boot_v1_uefi_path_locator *)(const void *)
+                    boot_uefi_locator_storage;
+            serial_write("ProsenjitOS: UEFI boot-device path hint copied; kernel PCI/ATAPI match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
