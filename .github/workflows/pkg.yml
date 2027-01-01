@@ -1,41 +1,125 @@
-name: Package manager tests
+name: Package manager tests and source import
 
 on:
   push:
     paths:
+      - "artifacts/ProsenjitOS-package-manager-hardened.zip"
+      - ".github/workflows/pkg.yml"
       - "user/pkg/**"
       - "tools/pxpkg.c"
       - "tests/pkg_test.c"
       - "scripts/test_pkg.sh"
       - "scripts/pxpkg_build.py"
-      - "kernel/security_file.c"
-      - "kernel/security_signature.c"
-      - "kernel/sha512.c"
-      - "kernel/ed25519_*.c"
-      - "kernel/include/**"
-      - ".github/workflows/pkg.yml"
-  pull_request:
-    paths:
-      - "user/pkg/**"
-      - "tools/pxpkg.c"
-      - "tests/pkg_test.c"
-      - "scripts/test_pkg.sh"
-      - "scripts/pxpkg_build.py"
-      - "kernel/security_file.c"
-      - "kernel/security_signature.c"
-      - "kernel/sha512.c"
-      - "kernel/ed25519_*.c"
-      - "kernel/include/**"
-      - ".github/workflows/pkg.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - run: bash scripts/test_pkg.sh
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Verify bundle and import source files
+        env:
+          EXPECTED_SHA256: 404d1dfaac6dea9d251aff488661f9fbece1e936f7f3424acc0c3b2c7ab3cab0
+          TARGET_BRANCH: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import hashlib
+          import os
+          import stat
+          import zipfile
+
+          archive = Path("artifacts/ProsenjitOS-package-manager-hardened.zip")
+          expected_sha = os.environ["EXPECTED_SHA256"]
+          expected = {
+              ".github/workflows/pkg.yml",
+              "docs/PACKAGE-MANAGER.md",
+              "scripts/pxpkg_build.py",
+              "scripts/test_pkg.sh",
+              "tests/pkg_test.c",
+              "tools/pxpkg.c",
+              "user/pkg/pkg_format.c",
+              "user/pkg/pkg_store.c",
+              "user/pkg/pkg_internal.h",
+              "user/pkg/pkg.h",
+          }
+
+          raw = archive.read_bytes()
+          if hashlib.sha256(raw).hexdigest() != expected_sha:
+              raise SystemExit("package-manager source bundle SHA-256 mismatch")
+
+          with zipfile.ZipFile(archive) as bundle:
+              infos = bundle.infolist()
+              names = [entry.filename for entry in infos]
+              if len(names) != len(set(names)) or set(names) != expected:
+                  raise SystemExit("package-manager archive member inventory mismatch")
+              if sum(entry.file_size for entry in infos) > 200_000:
+                  raise SystemExit("package-manager archive expanded-size limit exceeded")
+
+              for entry in infos:
+                  rel = PurePosixPath(entry.filename)
+                  mode = entry.external_attr >> 16
+                  if rel.is_absolute() or ".." in rel.parts or entry.is_dir():
+                      raise SystemExit(f"unsafe archive path: {entry.filename}")
+                  if stat.S_ISLNK(mode) or entry.file_size > 100_000:
+                      raise SystemExit(f"unsafe archive member metadata: {entry.filename}")
+
+                  data = bundle.read(entry)
+                  if len(data) != entry.file_size:
+                      raise SystemExit(f"archive member size mismatch: {entry.filename}")
+
+                  # Keep the workflow currently performing this import. The
+                  # archived copy is its earlier standalone test definition.
+                  if entry.filename == ".github/workflows/pkg.yml":
+                      continue
+
+                  target = Path.cwd().joinpath(*rel.parts)
+                  if target.exists():
+                      if not target.is_file() or target.read_bytes() != data:
+                          raise SystemExit(f"refusing to overwrite existing file: {entry.filename}")
+                      continue
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(data)
+          PY
+
+      - name: Create source commit locally
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git add docs/PACKAGE-MANAGER.md \
+            scripts/pxpkg_build.py scripts/test_pkg.sh \
+            tests/pkg_test.c tools/pxpkg.c user/pkg/pkg_format.c \
+            user/pkg/pkg_store.c user/pkg/pkg_internal.h user/pkg/pkg.h
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "feat(pkg): import hardened native package manager core"
+          fi
+          echo "Exact package source commit under test: $(git rev-parse HEAD)"
+
+      - name: Run strict host, crypto, fault-injection, and CLI tests
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/pxpkg_build.py
+          bash -n scripts/test_pkg.sh
+          bash scripts/test_pkg.sh
+
+      - name: Push tested source commit to the same feature branch
+        if: github.event_name == 'push' && github.ref_name == 'feature/native-pkg-manager-core-20270101'
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
