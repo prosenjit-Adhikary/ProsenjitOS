@@ -1136,8 +1136,7 @@ jobs:
           bash -n scripts/build.sh
           ./scripts/build.sh
           test -s build-production/prosenjit.elf
-          printf '#include "abi/syscall.h"\\nint main(void) { return 0; }\\n' | \\
-            gcc -std=c11 -Wall -Wextra -Werror -Iinclude -x c -c -o build-production/syscall-policy.o -
+          printf '#include "abi/syscall.h"\\nint main(void) { return 0; }\\n' | gcc -std=c11 -Wall -Wextra -Werror -Iinclude -x c -c -o build-production/syscall-policy.o -
           if nm build-production/prosenjit.elf | grep -Eq 'pros_elf_selftest|pros_elf_authorized_snapshot_selftest|pros_init_manifest_snapshot_selftest|pros_init_manifest_test_issue_snapshot|pros_init_trust_store_selftest|pros_elf_test_fail_page_alloc_after|pros_elf_test_fail_next_rollback_unmap'; then
             echo "::error::Test-only loader self-test symbols leaked into the production kernel"
             exit 1
