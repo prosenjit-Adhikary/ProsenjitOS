@@ -360,6 +360,14 @@ static int application_trust_key_lookup(
     if (!key_id || !public_key || bytes_are_zero(key_id, PROS_APP_MANIFEST_KEY_ID_BYTES))
         return PROS_APP_MANIFEST_EINVAL;
     *public_key = 0;
+#if PROS_APP_TRUST_KEY_COUNT == 0u
+    /*
+     * The application publisher trust domain is intentionally unprovisioned.
+     * Compile the empty-key case without an unsigned '< 0' loop and fail
+     * closed for every nonzero publisher key ID.
+     */
+    return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+#else
     for (uint32_t i = 0u; i < PROS_APP_TRUST_KEY_COUNT; ++i) {
         if (bytes_equal(key_id, application_trust_keys[i],
                         PROS_APP_MANIFEST_KEY_ID_BYTES)) {
@@ -368,6 +376,7 @@ static int application_trust_key_lookup(
         }
     }
     return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+#endif
 }
 
 int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
