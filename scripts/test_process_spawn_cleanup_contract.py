@@ -3,6 +3,24 @@
 from pathlib import Path
 
 source = Path("kernel/process.c").read_text(encoding="utf-8")
+
+# The VFS boundary must reject truncated and overlong manifest files before
+# reading the fixed-size canonical manifest buffer.
+spawn_start = source.index("int process_spawn_path(")
+manifest_open = source.index("slot->manifest_open = 1u;", spawn_start)
+manifest_read = source.index("while (total < sizeof(slot->manifest_bytes))", manifest_open)
+manifest_guard = source[manifest_open:manifest_read]
+for fragment in (
+    "!slot->manifest_file.vnode",
+    "slot->manifest_file.vnode->type != PROS_VFS_NODE_FILE",
+    "slot->manifest_file.vnode->size != sizeof(slot->manifest_bytes)",
+    "goto spawn_finish;",
+):
+    if fragment not in manifest_guard:
+        raise SystemExit(f"missing canonical manifest VFS guard: {fragment}")
+if not (manifest_guard.index("slot->manifest_file.vnode->size") <
+        manifest_guard.index("goto spawn_finish;")):
+    raise SystemExit("manifest size is not checked before fixed-buffer read")
 start = source.index("if (cleanup_mode == 3u && slot->process_initialized &&")
 end = source.index("\n    rc = process_spawn_close_files(slot);", start)
 body = source[start:end]
