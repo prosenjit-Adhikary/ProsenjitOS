@@ -62,7 +62,11 @@ struct pros_process {
     uint8_t quarantine_previous_state;
     /* Single atomic execution lifecycle state; EMPTY is the zero-init state. */
     _Atomic uint8_t exec_state;
-    uint8_t security_reserved[5];
+    _Atomic uint8_t execution_authority_valid;
+    uint8_t security_reserved[4];
+    /* Root artifact delegation ceilings are distinct from rights held by init. */
+    uint64_t delegable_capability_policy;
+    uint64_t delegable_syscall_policy;
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -106,6 +110,14 @@ int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
+uint64_t process_allowed_delegable_capabilities(const struct pros_process *process);
+uint64_t process_allowed_delegable_syscalls(const struct pros_process *process);
+/* One-shot kernel policy application for the root /init process only. */
+int process_set_execution_authority(struct pros_process *process,
+                                    uint64_t held_capabilities,
+                                    uint64_t delegable_capabilities,
+                                    uint64_t held_syscalls,
+                                    uint64_t delegable_syscalls);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);
 int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
