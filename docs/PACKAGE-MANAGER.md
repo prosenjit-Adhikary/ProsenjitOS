@@ -37,13 +37,27 @@ Run `make pkg-host-tests`. It executes both:
 1. `scripts/test_pkg.sh`: strict freestanding core compilation, host parser/trust/lifecycle/fault-injection tests and host CLI smoke tests.
 2. `scripts/test_pkg_durability.sh`: package operations on the real ProsenjitFS + VFS + block layer, using the volatile-cache RAM disk model and actual flush callback. The separate multi-extent truncate regression is owned by PR #1047 and is not duplicated in this target.
 
-The supplied v4 durability record reports 10,454 crash runs with no failures across install, upgrade, rollback and remove. It also reports that a lying/no-op flush is detected and that a failed flush returns an operation error. The model enumerates all dirty-sector subsets only up to five dirty sectors; larger sets are sampled. It does not prove torn-sector behavior, all larger dirty-set subsets, concurrent package operations or physical hardware/controller flush guarantees. Its optional no-adapter-sync experiment covered install and rollback only; production continues to require the VFS sync barrier.
+The supplied v4 record originally reported 10,454 crash runs. The checked-in exact-head harness now performs a broader run against the actual ProsenjitFS source, VFS layer and block layer using a deterministic volatile-cache disk model. On exact head `38113321442dbd47986ba569db684c20cbd4c8bc`, package-host CI run [53169922603](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/53169922603) passed:
+
+- Install: 3,774 crash/recovery runs, 0 failures.
+- Upgrade: 3,774 runs, 0 failures.
+- Rollback: 946 runs, 0 failures.
+- Remove: 3,082 runs, 0 failures.
+- All four successful operations survived the success-then-power-loss check with the committed state intact.
+- A lying/no-op flush is detected: the harness observes that successful operation return does not imply durable state. A failing flush returns an I/O error for install, upgrade, rollback and remove.
+- The optional adapter-sync-disabled experiment (install and rollback only) also completed with 0 failures; this tests ProsenjitFS internal ordering only and does not weaken the production VFS sync requirement.
+
+The harness injects selected half-sector and alternating 32-byte stripe tears in addition to lost, whole-sector and older-sector versions. Across the real-flush crash matrix, 4,372 torn-sector variants mounted and passed filesystem/package integrity checks; 62 variants were rejected by ProsenjitFS with `PROSENJITFS_ECORRUPT`. For those rejected cases, the test verifies that the durable-medium checksum is unchanged, the volatile dirty-sector count is unchanged, and no active mount is left behind. The required safety property is therefore **verified recovery to an allowed state or fail-closed rejection without modifying the durable medium**. This is not a guarantee that every torn metadata sector can be reconstructed: some damage leaves the volume unavailable pending external recovery. The test covers selected tear patterns, not every possible byte-level partial write.
+
+Dirty-sector subsets are exhaustive only up to five dirty sectors; larger sets are sampled. The model does not certify physical sector atomicity, controller cache behavior, concurrent package operations, or physical hardware flush guarantees. The QEMU/host model must not be described as physical power-loss certification.
+
+The kernel package service also has a test-boot-only RootFS integration check. Under `PROSENJIT_TEST_BOOT` only, it supplies a deterministic `com.test.*` fixture publisher key (not the `INIT_IMAGE` key), then exercises inspect, install, verify, entry resolution, upgrade, rollback, verify and remove through the kernel-private service on the published native ProsenjitFS RootFS. Build/Boot run [53169922611](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/53169922611) completed successfully and its serial log contains the marker `native package service real-RootFS install/verify/upgrade/rollback/remove passed`. The fixture key is not linked into production builds and does not constitute a production publisher trust anchor.
 
 The package core also has host regressions for full 32-byte digest storage paths, same-sequence divergent slots and sequence-counter overflow. These are corruption/identity hardening checks, not a substitute for the real-filesystem durability suite.
 
 ## Remaining completion gates
 
-- Provision a package-purpose trust anchor and a tested key rotation/revocation policy; keep it separate from INIT_IMAGE trust.
+- The repository's existing Ed25519 public key ID `e2dbb2714f052e6742b8f00f026056e5` is explicitly `INIT_IMAGE`-only. Do not reuse it for package publishers. The production package policy intentionally has zero package-purpose keys and unsigned installs remain disabled. A separately owner-approved PACKAGE-purpose public key, with corresponding private-key custody and tested rotation/revocation policy, is required before production installation can be enabled.
 - Define and implement the public package-manager API with service identity, capability checks and permission mediation.
 - Integrate verified executable resolution with the general process-spawn/CPL3 startup path and DML registration.
 - Test install, upgrade, rollback, remove and interrupted recovery on the exact integrated kernel in QEMU with multiple vCPUs.
