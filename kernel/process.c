@@ -1587,13 +1587,24 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         rc = process_spawn_close_files(slot);
         if (rc == 0)
             rc = process_release_resources(&slot->process);
-        flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (rc == 0) {
-            (void)object_release(&slot->process.object);
+            /*
+             * Object finalization may release nested kernel resources. Keep
+             * the cleanup slot exclusively claimed, but never run it under
+             * process_registry_lock.
+             */
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            rc = object_release(&slot->process.object);
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+        }
+        if (rc == 0 && slot->used && slot->cleanup_busy &&
+            slot->cleanup_token == token && !slot->process_registered) {
             slot->process_initialized = 0u;
             memset(slot, 0, sizeof(*slot));
         } else {
             slot->cleanup_busy = 0u;
+            if (rc == 0)
+                rc = -1;
         }
         pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&parent->object);
