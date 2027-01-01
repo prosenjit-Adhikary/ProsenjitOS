@@ -2042,6 +2042,59 @@ static int process_selftest_run(void)
         process_lookup(1001u) != &parent)
         return -3;
 
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * Partial VFS release is retryable: cwd release succeeds, root release
+     * fails once, and a second wait resumes without losing the remaining root
+     * reference or the address-space root.
+     */
+    memset(&partial_release_mount, 0, sizeof(partial_release_mount));
+    memset(&partial_release_root, 0, sizeof(partial_release_root));
+    memset(&partial_release_cwd, 0, sizeof(partial_release_cwd));
+    partial_release_mount.type = PROS_FS_PROSENJIT;
+    partial_release_mount.active = 1u;
+    partial_release_mount.root = &partial_release_root;
+    partial_release_root.mount = &partial_release_mount;
+    partial_release_root.ops = &process_test_vnode_ops;
+    partial_release_root.type = PROS_VFS_NODE_DIRECTORY;
+    partial_release_root.refcount = 1u;
+    partial_release_root.initialized = 1u;
+    partial_release_cwd.mount = &partial_release_mount;
+    partial_release_cwd.parent = &partial_release_root;
+    partial_release_cwd.ops = &process_test_vnode_ops;
+    partial_release_cwd.type = PROS_VFS_NODE_DIRECTORY;
+    partial_release_cwd.refcount = 1u;
+    partial_release_cwd.initialized = 1u;
+    if (process_create(&parent, &partial_release_child, 1005u,
+                       PROS_SECURITY_LIMITED) != 0)
+        return -75;
+    partial_release_child.root_mount = &partial_release_mount;
+    partial_release_child.root_vnode = &partial_release_root;
+    partial_release_child.cwd_vnode = &partial_release_cwd;
+    if (process_exit(&partial_release_child, 45) != 0)
+        return -76;
+    process_test_fail_next_root_vnode_put();
+    if (process_wait(&parent, partial_release_child.pid, &exit_code) == 0 ||
+        process_state(&partial_release_child) != PROS_PROCESS_ZOMBIE ||
+        partial_release_child.reaping != PROS_PROCESS_REAP_IDLE ||
+        partial_release_child.root_mount != &partial_release_mount ||
+        partial_release_child.root_vnode != &partial_release_root ||
+        partial_release_child.cwd_vnode != 0 ||
+        partial_release_root.refcount != 1u ||
+        partial_release_cwd.initialized != 0u ||
+        partial_release_child.address_space.root == 0)
+        return -77;
+    if (process_wait(&parent, partial_release_child.pid, &exit_code) != 0 ||
+        exit_code != 45 ||
+        partial_release_child.root_mount != 0 ||
+        partial_release_child.root_vnode != 0 ||
+        partial_release_child.cwd_vnode != 0 ||
+        partial_release_child.address_space.root != 0 ||
+        partial_release_root.initialized != 0u ||
+        partial_release_root.refcount != 0u)
+        return -78;
+#endif
+
     /* Staged child is hidden until its first thread has been prepared. */
     if (process_create_staged(&parent, &staged_child, 1003u,
                               PROS_SECURITY_LIMITED) != 0 ||
