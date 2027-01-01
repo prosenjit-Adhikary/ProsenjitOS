@@ -332,6 +332,47 @@ static int path_state(struct pros_prosenjitfs *fs, const char *path,
     return rc == PROS_VFS_OK ? PROS_VFS_OK : PROS_VFS_EIO;
 }
 
+static int ensure_vfs_file_mode(struct pros_prosenjitfs *fs,
+                                  const char *path, uint16_t expected_mode)
+{
+    struct pros_vfs_vnode *vnode = 0;
+    int rc;
+
+    if (!fs || !path || (expected_mode & (uint16_t)~0777u) != 0u)
+        return PROS_VFS_EINVAL;
+    rc = vfs_kernel_path_lookup(&fs->mount, path, &vnode);
+    if (rc != PROS_VFS_OK || !vnode)
+        return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+    if (vnode->type != PROS_VFS_NODE_FILE || !vnode->metadata_valid) {
+        (void)vfs_vnode_put(vnode);
+        return PROS_VFS_EIO;
+    }
+    if (vnode->mode == expected_mode) {
+        rc = vfs_vnode_put(vnode);
+        return rc == PROS_VFS_OK ? PROS_VFS_OK : PROS_VFS_EIO;
+    }
+    rc = vfs_vnode_put(vnode);
+    if (rc != PROS_VFS_OK)
+        return PROS_VFS_EIO;
+
+    rc = vfs_kernel_chmod(&fs->mount, path, expected_mode);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    vnode = 0;
+    rc = vfs_kernel_path_lookup(&fs->mount, path, &vnode);
+    if (rc != PROS_VFS_OK || !vnode)
+        return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+    if (vnode->type != PROS_VFS_NODE_FILE || !vnode->metadata_valid ||
+        vnode->mode != expected_mode)
+        rc = PROS_VFS_EIO;
+    else
+        rc = PROS_VFS_OK;
+    if (vfs_vnode_put(vnode) != PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    return rc;
+}
+
 static int verify_vfs_file(struct pros_prosenjitfs *fs, const char *path,
                            const uint8_t *expected, uint64_t expected_length)
 {
@@ -421,7 +462,8 @@ static int install_files(struct pros_prosenjitfs *fs,
             verify_vfs_file(fs, MANIFEST_PATH, manifest,
                             PROS_INIT_MANIFEST_BYTES) != PROS_VFS_OK)
             return PROS_VFS_EEXIST;
-        return PROS_VFS_OK;
+        rc = ensure_vfs_file_mode(fs, INIT_PATH, 0755u);
+        return rc == PROS_VFS_OK ? PROS_VFS_OK : rc;
     }
 
     rc = path_state(fs, MANIFEST_PATH, &final_manifest, &type);
@@ -466,6 +508,11 @@ static int install_files(struct pros_prosenjitfs *fs,
             return rc;
         temp_manifest = 1;
     }
+
+    /* The kernel's executable authorization path requires execute bits. */
+    rc = ensure_vfs_file_mode(fs, INIT_STAGING_PATH, 0755u);
+    if (rc != PROS_VFS_OK)
+        return rc;
 
     /*
      * The verified manifest is published before /init. The exact /init name
