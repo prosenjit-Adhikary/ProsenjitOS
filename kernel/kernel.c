@@ -106,9 +106,11 @@ static volatile uint8_t *kernel_user_handoff_worker_marker;
 #define KERNEL_SMP_TEARDOWN_TEST_PID 0x534D5001ULL
 #define KERNEL_SMP_TEARDOWN_TEST_TID_BASE 0x534D5100ULL
 #define KERNEL_SMP_TEARDOWN_PROGRESS_MIN 256u
+#ifdef PROSENJIT_TEST_BOOT
 static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
+#endif
 
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
@@ -1937,6 +1939,7 @@ static void kernel_ap_admission_report_failure(
     serial_write("\n");
 }
 
+#ifdef PROSENJIT_TEST_BOOT
 /*
  * Exercise the production address-space reclamation path with a mapping that
  * is installed while only the BSP is resident, then removed after AP ONLINE.
@@ -2514,6 +2517,8 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     serial_write("\n");
     return (int)remote_targets;
 }
+
+#endif /* PROSENJIT_TEST_BOOT: embedded SMP acceptance helpers */
 
 static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 {
