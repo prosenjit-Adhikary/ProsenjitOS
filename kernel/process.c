@@ -2555,6 +2555,8 @@ static int process_selftest_run(void)
         return -20;
     }
     staged_registered = 1;
+    /* Mirror the hidden NEW state used by process_spawn_register_staged(). */
+    atomic_store_explicit(&staged.spawn_staged, 1u, memory_order_release);
     if (process_state(&staged) != PROS_PROCESS_NEW ||
         process_lookup(staged.pid) != 0 ||
         process_lookup_retain(staged.pid) != 0) {
