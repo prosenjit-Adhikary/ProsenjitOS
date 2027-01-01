@@ -2029,27 +2029,28 @@ static int process_selftest_run(void)
             __atomic_load_n(&supervisor.execution_authority_valid,
                             __ATOMIC_ACQUIRE) != 1u)
             return -35;
-        /* Model the already-running /init supervisor for delegation tests. */
-        __atomic_store_n(&supervisor.exec_state, PROS_EXEC_SPENT,
-                         __ATOMIC_RELEASE);
-        if (process_set_execution_authority(
-                &supervisor, 0u, 0u, 0u, 0u) == 0)
-            return -36; /* One-shot policy cannot be widened/replaced. */
+        /*
+         * A pre-execution /init supervisor has artifact ceilings but cannot
+         * delegate them. Keep this assertion before modeling the successful
+         * INIT_IMAGE authorization and first-thread publication below.
+         */
         if (process_create_staged_auto(&supervisor, &delegated_child,
                                        PROS_SECURITY_LIMITED) != 0 ||
             delegated_child.pid == 0u)
             return -41;
-        /*
-         * Artifact authority on a newly created /init supervisor is not
-         * enough to delegate. The supervisor must first consume its own
-         * INIT_IMAGE authorization and complete first-thread publication.
-         */
         if (process_set_child_execution_authority(
                 &supervisor, &delegated_child,
                 delegated_caps, delegated_syscalls) == 0 ||
             __atomic_load_n(&delegated_child.execution_authority_valid,
                             __ATOMIC_ACQUIRE) != 0u)
             return -44; /* N-27: pre-execution supervisor cannot spawn. */
+
+        /* Model the already-running /init supervisor for delegation tests. */
+        __atomic_store_n(&supervisor.exec_state, PROS_EXEC_SPENT,
+                         __ATOMIC_RELEASE);
+        if (process_set_execution_authority(
+                &supervisor, 0u, 0u, 0u, 0u) == 0)
+            return -36; /* One-shot policy cannot be widened/replaced. */
         if (process_exec_load_begin(&supervisor) != 0 ||
             process_exec_load_finish(&supervisor, 1) != 0 ||
             process_exec_user_claim(&supervisor) != 0 ||
