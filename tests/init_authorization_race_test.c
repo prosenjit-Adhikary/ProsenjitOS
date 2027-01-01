@@ -141,8 +141,12 @@ int main(void)
         context.process.delegable_capability_policy = 0x05u;
         context.process.syscall_policy = 0x09u;
         context.process.delegable_syscall_policy = 0x3Du;
-        atomic_store_explicit(&context.process.execution_authority_valid,
-                              1u, memory_order_release);
+        atomic_init(&context.process.execution_authority_valid, 1u);
+        atomic_init(&context.ready, 0u);
+        atomic_init(&context.start, 0u);
+        atomic_init(&context.successes, 0u);
+        atomic_init(&context.failures, 0u);
+        atomic_init(&context.releases, 0u);
         for (uint32_t i = 0u; i < sizeof(context.source); ++i)
             context.source[i] = (uint8_t)(i + round);
         uint8_t *snapshot = (uint8_t *)kmalloc(sizeof(context.source));
