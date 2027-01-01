@@ -1950,6 +1950,7 @@ spawn_finish:
     return 0;
 
 rollback_spawn:
+    pros_app_authorization_clear(&app_authorization);
     if (slot->process_registered) {
         if (process_exit(&slot->process, -1) == 0) {
             int32_t ignored_status = 0;
