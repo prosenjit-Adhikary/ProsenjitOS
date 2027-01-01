@@ -2653,3 +2653,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Wrapped the self-test definition and declaration in #if defined(PROSENJIT_TEST_BOOT). Production trust lookup and artifact-policy code remain compiled; only the test fixture entry point is excluded.
 - Applied the same correction to the parallel PR #1039 trust-store branch so the production-link gate cannot regress there.
 - Exact-head production-link and full Build/Boot reruns are required; the earlier run failed at the production symbol audit and is not a pass.
+
+## 2027-01-01 — Security execution self-test must register its process fixtures
+
+- QEMU boot on the v2 manifest branch reported security-manager stage -10002. The stage mapping identifies pros_security_exec_selftest() returning -2 because its synthetic process was never registered; process_set_state() correctly rejects state changes on unregistered objects.
+- Reworked the self-test to register both synthetic process fixtures, publish their READY/ZOMBIE test states directly (without weakening the production NEW-to-READY thread-publication gate), and destroy/unregister each fixture on success and failure.
+- The zombie case now observes a registered ZOMBIE through process_state(), rather than accidentally testing the unregistered-object DEAD view.
+- Exact-head QEMU and production-link reruns are required; no pass is claimed yet.
