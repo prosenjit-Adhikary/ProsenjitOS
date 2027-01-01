@@ -3856,7 +3856,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t user_test_handle;
     uint64_t smp_ipc_test_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
-        process_grant_handle(&init_process, &user_test_channel.object,
+        process_grant_handle_staged(&init_process, &user_test_channel.object,
                              PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
                              PROSENJIT_CAP_DUPLICATE | PROSENJIT_CAP_TRANSFER,
                              &user_test_handle) != 0) {
@@ -3864,7 +3864,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (ipc_channel_init(&smp_ipc_test_channel) != PROSENJIT_IPC_OK ||
-        process_grant_handle(&init_process, &smp_ipc_test_channel.object,
+        process_grant_handle_staged(&init_process, &smp_ipc_test_channel.object,
                              PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
                              &smp_ipc_test_handle) != 0) {
         serial_write("ProsenjitOS: ERROR SMP IPC runtime channel grant failed\n");
