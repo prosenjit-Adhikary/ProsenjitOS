@@ -479,7 +479,7 @@ image = pathlib.Path(sys.argv[1]).read_bytes()
 kernel = pathlib.Path(sys.argv[2]).read_bytes()
 if len(image) < 0x100 or image[:2] != b"MZ":
     raise SystemExit("UEFI loader is not a DOS/PE image")
-if len(kernel) < 64 or kernel[:4] != b"\\x7fELF" or kernel[4] != 2 or kernel[5] != 1:
+if len(kernel) < 64 or kernel[:4] != b"\x7fELF" or kernel[4] != 2 or kernel[5] != 1:
     raise SystemExit("UEFI kernel input is not a little-endian ELF64 image")
 pe = struct.unpack_from("<I", image, 0x3C)[0]
 if pe > len(image) - 24 or image[pe:pe + 4] != b"PE\0\0":
