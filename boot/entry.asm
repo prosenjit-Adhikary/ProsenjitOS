@@ -223,7 +223,12 @@ uefi_enter_legacy32:
     mov [uefi_info_scratch], esi
     lgdt [gdt64.pointer]
     ; First leave the 64-bit submode while paging/IA-32e are still active.
-    jmp 0x38:.uefi_compat32
+    ; NASM cannot encode an immediate far JMP in 64-bit mode. Build the
+    ; 64-bit far-return frame explicitly: RIP is popped first, then CS.
+    push qword 0x38
+    lea rax, [rel .uefi_compat32]
+    push rax
+    retfq
 BITS 32
 .uefi_compat32:
     ; Disable paging in compatibility mode, then leave IA-32e mode. The next
