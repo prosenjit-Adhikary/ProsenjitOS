@@ -3070,21 +3070,19 @@ static int vfs_vnode_api_selftest(void)
 
         /* The surrounding legacy API regressions test read-only mounts. */
         mount.read_only = 0u;
-        if (process_init(&actor, 1002u, PROS_SECURITY_LIMITED) != 0) {
+        /*
+         * Use the normal registered-child lifecycle: process_exit() and
+         * process_wait() below must exercise the same resource-cleanup ledger
+         * used by production rather than unregistering a partially cleaned
+         * test process.
+         */
+        if (!previous ||
+            process_create(previous, &actor, 1002u,
+                           PROS_SECURITY_LIMITED) != 0) {
             actor_rc = -120;
             goto permission_actor_out;
         }
-        actor.state = PROS_PROCESS_READY;
         actor.fs_gid = 1001u; /* synthetic membership for the group permission case */
-        /*
-         * The CPU-current slot may retain only registered processes.
-         * Register this stack-backed test actor so it exercises the real
-         * current-process ownership contract instead of bypassing admission.
-         */
-        if (process_register(&actor) != 0) {
-            actor_rc = -121;
-            goto permission_actor_restore;
-        }
         process_set_current(&actor);
         if (process_current() != &actor) {
             actor_rc = -1211;
@@ -3284,21 +3282,33 @@ permission_actor_restore:
         }
         if (process_lookup(actor.pid) == &actor) {
             /*
-             * process_unregister releases the registry-owned reference. The
-             * CPU-current pin was already retired by restoring previous.
+             * The v1 process cleanup ledger is completed only by the normal
+             * exit/reap path. Quarantined actors may still exit; process_exit()
+             * retires execution and current-CPU ownership, then process_wait()
+             * releases handles, cwd/root, mount and address-space resources
+             * before the registry node is unlinked.
              */
-            if (address_space_destroy(&actor.address_space) != 0) {
-                if (actor_rc == 0) actor_rc = -129;
-            } else if (process_set_state(&actor, PROS_PROCESS_DEAD) != 0 ||
-                       process_unregister(&actor) != 0) {
-                if (actor_rc == 0) actor_rc = -130;
+            int32_t actor_exit_code = 0;
+            int teardown_rc;
+            uint64_t saved_irq_flags = 0u;
+#ifndef PROSENJIT_HOST_TEST
+            __asm__ volatile ("pushfq; popq %0; cli"
+                              : "=r"(saved_irq_flags) :: "memory");
+#endif
+            teardown_rc = process_exit(&actor, 0);
+            if (teardown_rc == 0)
+                teardown_rc = process_wait(previous, actor.pid,
+                                            &actor_exit_code);
+#ifndef PROSENJIT_HOST_TEST
+            if (saved_irq_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
+#endif
+            if (teardown_rc != 0 || actor_exit_code != 0) {
+                if (actor_rc == 0)
+                    actor_rc = -130;
             }
-        } else {
-            if (address_space_destroy(&actor.address_space) != 0 &&
-                actor_rc == 0)
-                actor_rc = -129;
-            if (object_release(&actor.object) != 0 && actor_rc == 0)
-                actor_rc = -130;
+        } else if (actor_rc == 0) {
+            actor_rc = -130;
         }
 permission_actor_out:
         if (actor_rc != 0)
