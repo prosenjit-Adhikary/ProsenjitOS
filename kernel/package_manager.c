@@ -57,6 +57,18 @@ static int pkg_path_valid(const char *p) {
     }
     return 1;
 }
+static int pkg_path_selftest(void)
+{
+    return
+        pkg_path_valid("/var/lib/prosenjit/packages/db") &&
+        pkg_path_valid("/var/lib/prosenjit/packages/store/com.example.app/payload/bin/app") &&
+        !pkg_path_valid("/etc/passwd") &&
+        !pkg_path_valid("var/lib/prosenjit/packages/db") &&
+        !pkg_path_valid("/var/lib/prosenjit/packages/../etc/passwd") &&
+        !pkg_path_valid("/var/lib/prosenjit/packages//db") &&
+        !pkg_path_valid("/var/lib/prosenjit/packages/db\\\\escape") &&
+        !pkg_path_valid("/var/lib/prosenjit/packages/db\\001bad");
+}
 static int pkg_read(void *ctx,const char *path,uint8_t *buf,uint64_t cap,uint64_t *out) {
     struct pkg_service *s=(struct pkg_service *)ctx;
     struct pros_vfs_file f;
@@ -209,6 +221,11 @@ int pros_pkg_service_init(void) {
         return expected==PKG_SERVICE_INITIALIZING?PROS_PKG_SERVICE_ESTATE:PROS_PKG_SERVICE_EIO;
     }
     pkg_zero(&package_service,sizeof(package_service));
+    if(!pkg_path_selftest()) {
+        __atomic_store_n(&package_service_failure_stage,3u,__ATOMIC_RELEASE);
+        rc=PROS_PKG_SERVICE_EINVAL;
+        goto fail;
+    }
     __atomic_store_n(&package_service_failure_stage,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&package_service_failure_rc,0,__ATOMIC_RELEASE);
     __atomic_store_n(&package_service_failure_detail_stage,0u,__ATOMIC_RELEASE);
