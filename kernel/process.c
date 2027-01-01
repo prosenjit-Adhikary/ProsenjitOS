@@ -598,13 +598,21 @@ static int process_thread_attach_begin_internal(
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     exec_state = process_exec_state(process);
-    if (process_is_registered_locked(process) && process_is_active(process) &&
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
-        (user_publication ? exec_state == PROS_EXEC_PUBLISHING :
-         (exec_state == PROS_EXEC_EMPTY || exec_state == PROS_EXEC_SPENT)) &&
-        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
-        object_retain(&process->object) == 0)
-        rc = 0;
+    {
+        uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+        int staged_user_publication =
+            user_publication && state == PROS_PROCESS_NEW &&
+            __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u;
+        if (process_is_registered_locked(process) && process_is_active(process) &&
+            __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+            (user_publication
+                 ? (exec_state == PROS_EXEC_PUBLISHING &&
+                    (state == PROS_PROCESS_READY || staged_user_publication))
+                 : (exec_state == PROS_EXEC_EMPTY || exec_state == PROS_EXEC_SPENT)) &&
+            __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+            object_retain(&process->object) == 0)
+            rc = 0;
+    }
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
 }
@@ -618,13 +626,21 @@ static int process_thread_attach_lock_internal(
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     exec_state = process_exec_state(process);
-    if (!process_is_registered_locked(process) || !process_is_active(process) ||
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        (user_publication ? exec_state != PROS_EXEC_PUBLISHING :
-         (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT)) ||
-        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
-        pros_ticket_lock_release(&process_registry_lock, flags);
-        return -1;
+    {
+        uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+        int staged_user_publication =
+            user_publication && state == PROS_PROCESS_NEW &&
+            __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u;
+        if (!process_is_registered_locked(process) || !process_is_active(process) ||
+            __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+            (user_publication
+                 ? (exec_state != PROS_EXEC_PUBLISHING ||
+                    (state != PROS_PROCESS_READY && !staged_user_publication))
+                 : (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT)) ||
+            __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -1;
+        }
     }
     *irq_flags_out = flags;
     return 0; /* Caller owns process_registry_lock until attach_unlock(). */
