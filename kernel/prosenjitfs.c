@@ -5843,7 +5843,8 @@ int prosenjitfs_preallocate_blocks(struct pros_prosenjitfs *fs,
 {
     int rc;
 
-    if (!fs)
+    /* Reject malformed on-disk geometry before the consistency walk. */
+    if (!fs || !pfs_block_size_valid(fs->sb.block_size))
         return PROSENJITFS_EINVAL;
     rc = pfs_io_lock(fs);
     if (rc != PROSENJITFS_OK)
