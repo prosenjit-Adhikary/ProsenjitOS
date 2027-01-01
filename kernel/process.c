@@ -1056,7 +1056,7 @@ int process_commit_staged(struct pros_process *child)
         __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) == 1u &&
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
-        thread_process_has_live(child) != 0 &&
+        thread_process_has_live(child) == 1 &&
         !thread_process_is_current(child)) {
         __atomic_store_n(&child->staged, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
