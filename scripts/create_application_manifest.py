@@ -21,6 +21,9 @@ PURPOSE_NATIVE_APP = 2
 PREFIX_BYTES = 128
 MANIFEST_BYTES = 192
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+KNOWN_HELD_CAPABILITIES = 0x3F
+KNOWN_SYSCALLS = sum(1 << (number - 1) for number in
+                     (*range(1, 9), *range(20, 25)))
 DOMAIN = b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
@@ -63,8 +66,12 @@ def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes, major: int,
         raise ValueError("release sequence must be nonzero uint64")
     if not 0 <= held_capabilities <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError("held capabilities must fit uint64")
+    if held_capabilities & ~KNOWN_HELD_CAPABILITIES:
+        raise ValueError("held capability mask contains unknown ABI bits")
     if not 0 <= syscalls <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError("syscall mask must fit uint64")
+    if syscalls & ~KNOWN_SYSCALLS:
+        raise ValueError("syscall mask contains unknown ABI bits")
 
     prefix = bytearray(PREFIX_BYTES)
     prefix[:8] = MAGIC
