@@ -187,6 +187,40 @@ int pros_init_artifact_policy_lookup(
     return PROS_INIT_ARTIFACT_POLICY_OK;
 }
 
+int pros_init_artifact_derive_child_authority(
+    const struct pros_init_artifact_policy *child_policy,
+    uint64_t parent_delegable_capabilities,
+    uint64_t parent_delegable_syscalls,
+    uint64_t requested_held_capabilities,
+    uint64_t requested_syscalls,
+    struct pros_init_child_authority *authority_out)
+{
+    if (!child_policy || !authority_out)
+        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
+    *authority_out = (struct pros_init_child_authority){0};
+    if ((requested_held_capabilities &
+         ~child_policy->held_capability_ceiling) != 0u)
+        return PROS_INIT_ARTIFACT_POLICY_CAPS;
+    if ((requested_syscalls & ~child_policy->held_syscall_ceiling) != 0u)
+        return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
+
+    /*
+     * N-24: the child receives only requested rights that are both allowed by
+     * its own artifact policy and delegated by its parent. N-26: v1 children
+     * never receive onward-delegation authority.
+     */
+    authority_out->held_capabilities =
+        requested_held_capabilities &
+        child_policy->held_capability_ceiling &
+        parent_delegable_capabilities;
+    authority_out->held_syscalls =
+        requested_syscalls & child_policy->held_syscall_ceiling &
+        parent_delegable_syscalls;
+    authority_out->delegable_capabilities = 0u;
+    authority_out->delegable_syscalls = 0u;
+    return PROS_INIT_ARTIFACT_POLICY_OK;
+}
+
 int pros_init_trust_store_selftest(void)
 {
     static const uint8_t unknown_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
@@ -280,6 +314,24 @@ int pros_init_trust_store_selftest(void)
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
             0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
         return -13;
+
+    struct pros_init_artifact_policy child_policy = {
+        .minimum_release_sequence = 1u,
+        .held_capability_ceiling = 0x07u,
+        .delegable_capability_ceiling = 0x07u,
+        .held_syscall_ceiling = 0x0fu,
+        .delegable_syscall_ceiling = 0x0fu,
+        .public_key = project_key
+    };
+    struct pros_init_child_authority child_authority;
+    if (pros_init_artifact_derive_child_authority(
+            &child_policy, 0x03u, 0x05u, 0x07u, 0x0fu,
+            &child_authority) != PROS_INIT_ARTIFACT_POLICY_OK ||
+        child_authority.held_capabilities != 0x03u ||
+        child_authority.held_syscalls != 0x05u ||
+        child_authority.delegable_capabilities != 0u ||
+        child_authority.delegable_syscalls != 0u)
+        return -17;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, unknown_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
