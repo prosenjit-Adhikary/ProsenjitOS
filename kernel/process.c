@@ -1458,7 +1458,7 @@ int process_grant_handle(struct pros_process *process,
                          uint64_t *handle_out) {
     if (!process_registry_cpu_allowed() ||
         !process_is_active(process) || !object || !handle_out || rights == 0 ||
-        (rights & ~process->capability_policy) != 0) return -1;
+        (rights & ~__atomic_load_n(&process->capability_policy, __ATOMIC_ACQUIRE)) != 0) return -1;
     uint64_t handle = handle_alloc(&process->handles, object, rights);
     if (handle == PROSENJIT_HANDLE_INVALID) return -1;
     *handle_out = handle;
@@ -1471,7 +1471,7 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t required_rights,
                          uint16_t expected_type) {
     if (!process_registry_cpu_allowed() || !process_is_active(process) ||
-        (required_rights & ~process->capability_policy) != 0) return -1;
+        (required_rights & ~__atomic_load_n(&process->capability_policy, __ATOMIC_ACQUIRE)) != 0) return -1;
     return handle_check(&process->handles, handle, required_rights,
                         expected_type);
 }
@@ -1487,7 +1487,7 @@ int process_acquire_handle(const struct pros_process *process,
         return -1;
     *object_out = 0;
     if (!process_registry_cpu_allowed() || !process_is_active(process) ||
-        (required_rights & ~process->capability_policy) != 0u)
+        (required_rights & ~__atomic_load_n(&process->capability_policy, __ATOMIC_ACQUIRE)) != 0u)
         return -1;
     object = handle_acquire((struct pros_handle_table *)&process->handles,
                             handle, required_rights, expected_type);
@@ -1520,7 +1520,7 @@ uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t requested_rights) {
     if (!process_registry_cpu_allowed() ||
         !process_is_active(process) || requested_rights == 0 ||
-        (requested_rights & ~process->capability_policy) != 0)
+        (requested_rights & ~__atomic_load_n(&process->capability_policy, __ATOMIC_ACQUIRE)) != 0)
         return PROSENJIT_HANDLE_INVALID;
     return handle_duplicate(&process->handles, source_handle, requested_rights);
 }
@@ -1532,7 +1532,7 @@ uint64_t process_transfer_handle_copy(struct pros_process *source,
     if (!process_registry_cpu_allowed() ||
         !process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
+        (requested_rights & ~__atomic_load_n(&target->capability_policy, __ATOMIC_ACQUIRE)) != 0)
         return PROSENJIT_HANDLE_INVALID;
 
     /*
@@ -1551,7 +1551,7 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
     if (!process_registry_cpu_allowed() ||
         !process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
+        (requested_rights & ~__atomic_load_n(&target->capability_policy, __ATOMIC_ACQUIRE)) != 0)
         return PROSENJIT_HANDLE_INVALID;
 
     /*
