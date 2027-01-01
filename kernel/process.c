@@ -1562,7 +1562,8 @@ int process_set_child_execution_authority(struct pros_process *parent,
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
         parent->pid != PROS_INIT_SUPERVISOR_PID ||
         __atomic_load_n(&parent->execution_authority_valid,
-                        __ATOMIC_ACQUIRE) == 0u) {
+                        __ATOMIC_ACQUIRE) == 0u ||
+        process_exec_state(parent) != PROS_EXEC_SPENT) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
