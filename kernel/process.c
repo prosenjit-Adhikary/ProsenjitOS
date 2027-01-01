@@ -1730,7 +1730,7 @@ static int process_selftest_run(void)
                 &supervisor, 0u, 0u, 0u, 0u) == 0)
             return -36; /* One-shot policy cannot be widened/replaced. */
         struct pros_object delegated_only_object = {0};
-        uint64_t delegated_only_handle = PROSENJIT_HANDLE_INVALID;
+        uint64_t delegated_only_handle = 0u;
         if (process_grant_handle(&supervisor, &delegated_only_object,
                 PROSENJIT_CAP_EXECUTE, &delegated_only_handle) == 0)
             return -40; /* N-25: delegable-only EXECUTE is not held authority. */
