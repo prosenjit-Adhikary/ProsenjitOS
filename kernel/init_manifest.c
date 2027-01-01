@@ -714,6 +714,40 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
         verified_image != 0 || verified_length != 0u)
         return -10;
 
+    /* Effective held/delegable authority is part of the one-shot token. */
+    uint8_t third_source[sizeof(expected_image)];
+    uint8_t *third_snapshot = (uint8_t *)kmalloc(sizeof(third_source));
+    if (!third_snapshot)
+        return -11;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        third_source[i] = expected_image[i];
+        third_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(third_snapshot, sizeof(third_source), digest);
+    if (init_auth_issue(&authorization, target_process, third_source,
+            third_snapshot, sizeof(third_source), digest, 3u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(third_snapshot, sizeof(third_source));
+        return -12;
+    }
+    uint64_t saved_held = target_process->capability_policy;
+    uint64_t saved_delegable = target_process->delegable_capability_policy;
+    target_process->capability_policy ^= PROSENJIT_CAP_READ;
+    target_process->delegable_capability_policy ^= PROSENJIT_CAP_EXECUTE;
+    verified_image = (const uint8_t *)(uintptr_t)1u;
+    verified_length = UINT64_MAX;
+    int authority_rejected = !pros_init_authorization_consume(
+        &authorization, target_process, third_source, sizeof(third_source),
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+        &verified_image, &verified_length) &&
+        verified_image == 0 && verified_length == 0u;
+    target_process->capability_policy = saved_held;
+    target_process->delegable_capability_policy = saved_delegable;
+    if (!authority_rejected)
+        return -13;
+
     return 0;
 }
 #endif
