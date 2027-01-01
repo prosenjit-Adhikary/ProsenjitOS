@@ -93,13 +93,20 @@ int pci_get_interrupt_capabilities(
 int pci_read_bar_assignment(const struct pros_pci_device *device,
                             uint8_t bar_index,
                             struct pros_pci_bar_assignment *assignment);
-/*
- * Destructive sizing transaction. Caller MUST first prove the function is
- * quiesced and exclusively owned; never use during generic enumeration or
- * ATA discovery. Restore failure quarantines the BDF for the rest of boot.
- */
-int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
-                struct pros_pci_bar *bar);
+/* Explicit proof required before the destructive BAR sizing transaction. */
+struct pros_pci_quiesce_proof {
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint8_t ownership_claimed;
+    uint8_t bus_master_disabled;
+    uint8_t device_halted;
+};
+/* Restore failure quarantines the BDF for the remainder of boot. */
+int pci_get_bar_quiesced(const struct pros_pci_device *device,
+                         uint8_t bar_index,
+                         const struct pros_pci_quiesce_proof *proof,
+                         struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
 int pci_enable_memory_space(const struct pros_pci_device *device);
 /* Map an already validated BAR resource snapshot; does not re-size the BAR. */
@@ -111,13 +118,6 @@ int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
     const struct pros_pci_bar_assignment *assignment,
     struct pros_pci_mmio_bar *mapped);
-/*
- * Compatibility helper: performs destructive sizing before mapping. Caller
- * must prove the function is quiesced/exclusively owned. Prefer a read-only
- * assignment plus an independently bounded bootstrap mapping where possible.
- */
-int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
-                     struct pros_pci_mmio_bar *mapped);
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped);
 /* Toggle bus-master DMA permission while preserving other PCI command bits. */
 int pci_enable_bus_master(const struct pros_pci_device *device);
