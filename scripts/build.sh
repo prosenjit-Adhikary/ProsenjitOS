@@ -490,8 +490,9 @@ if struct.unpack_from("<H", image, optional + 68)[0] != 10:
     raise SystemExit("UEFI loader subsystem is not EFI application")
 entry_rva = struct.unpack_from("<I", image, optional + 16)[0]
 image_base = struct.unpack_from("<Q", image, optional + 24)[0]
-if entry_rva == 0 or entry_rva >= len(image):
-    raise SystemExit("UEFI loader entry RVA is missing or outside the image")
+image_size = struct.unpack_from("<I", image, optional + 56)[0]
+if entry_rva == 0 or image_size == 0 or entry_rva >= image_size:
+    raise SystemExit("UEFI loader entry RVA is missing or outside SizeOfImage")
 section_table = optional + optional_size
 entry_is_executable = False
 for index in range(sections):
