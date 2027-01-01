@@ -151,13 +151,13 @@ int pros_init_manifest_signature_message(
     uint32_t *output_length)
 {
     static const uint8_t init_image_domain[] =
-        "ProsenjitOS:execution-manifest:v2:INIT_IMAGE";
+        "ProsenjitOS:execution-manifest:v3:INIT_IMAGE";
     static const uint8_t native_app_domain[] =
-        "ProsenjitOS:execution-manifest:v2:NATIVE_APP";
+        "ProsenjitOS:execution-manifest:v3:NATIVE_APP";
     static const uint8_t driver_domain[] =
-        "ProsenjitOS:execution-manifest:v2:DRIVER";
+        "ProsenjitOS:execution-manifest:v3:DRIVER";
     static const uint8_t package_domain[] =
-        "ProsenjitOS:execution-manifest:v2:PACKAGE";
+        "ProsenjitOS:execution-manifest:v3:PACKAGE";
     const uint8_t *domain = 0;
     uint32_t domain_length = 0u;
 

@@ -168,7 +168,7 @@ int main(void)
         return 5;
     {
         static const uint8_t expected_domain[] =
-            "ProsenjitOS:execution-manifest:v2:INIT_IMAGE";
+            "ProsenjitOS:execution-manifest:v3:INIT_IMAGE";
         const uint32_t domain_length = (uint32_t)sizeof(expected_domain);
         if (message_length != PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX ||
             message_length != domain_length +

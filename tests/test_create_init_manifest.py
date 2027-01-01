@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "create_init_manifest.py"
-DOMAIN = b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0"
+DOMAIN = b"ProsenjitOS:execution-manifest:v3:INIT_IMAGE\0"
 ARTIFACT_ID = "50524f53454e4a49544f53494e495401"
 
 
@@ -79,7 +79,7 @@ class ManifestToolTests(unittest.TestCase):
         self.assertEqual(manifest[124:128], b"\0" * 4)
         self.assertEqual(len(manifest[128:]), 64)
         self.assertIn("locally verified", result.stdout)
-        self.assertIn("192-byte v2", result.stdout)
+        self.assertIn("192-byte v3", result.stdout)
 
         message = self.root / "message"
         signature = self.root / "signature"
@@ -105,7 +105,7 @@ class ManifestToolTests(unittest.TestCase):
         signature = self.root / "native-app-signature"
         public = self.root / "native-app-public.pem"
         message.write_bytes(
-            b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0" +
+            b"ProsenjitOS:execution-manifest:v3:NATIVE_APP\0" +
             manifest[:128]
         )
         signature.write_bytes(manifest[128:])
