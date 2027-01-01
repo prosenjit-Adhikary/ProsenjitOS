@@ -5,6 +5,13 @@
 #include "process.h"
 #include "heap.h"
 #include "memory.h"
+#include "abi/capability.h"
+#include "abi/syscall.h"
+
+_Static_assert(PROSENJIT_CAP_ADMIN < (1ULL << 32),
+               "manifest capability request field is 32-bit");
+_Static_assert(PROSENJIT_SYS_INPUT_READ < 32,
+               "manifest syscall request field is 32-bit");
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -87,8 +94,25 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
     uint16_t purpose = read_le16(bytes + 18u);
     if (!init_manifest_purpose_known(purpose))
         return PROS_INIT_MANIFEST_EPURPOSE;
-    if (!bytes_are_zero(bytes + 92u, 4u))
+    if (bytes_are_zero(bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET,
+                        PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES))
+        return PROS_INIT_MANIFEST_EIDENTITY;
+    if (!bytes_are_zero(bytes + PROS_INIT_MANIFEST_RESERVED_OFFSET, 8u))
         return PROS_INIT_MANIFEST_ERESERVED;
+
+    uint32_t requested_held_capabilities =
+        read_le32(bytes + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET);
+    uint32_t requested_delegable_capabilities =
+        read_le32(bytes + PROS_INIT_MANIFEST_DELEGABLE_CAPS_OFFSET);
+    uint32_t requested_syscalls =
+        read_le32(bytes + PROS_INIT_MANIFEST_SYSCALLS_OFFSET);
+    if ((requested_held_capabilities &
+         ~(uint32_t)PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_delegable_capabilities &
+         ~(uint32_t)PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_syscalls &
+         ~(uint32_t)PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return PROS_INIT_MANIFEST_EIDENTITY;
 
     uint64_t image_bytes = read_le64(bytes + 20u);
     uint32_t abi_major = read_le32(bytes + 28u);
@@ -112,6 +136,10 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
     manifest->release_sequence = release_sequence;
     manifest->key_id = bytes + 44u;
     manifest->image_sha256 = bytes + 60u;
+    manifest->artifact_id = bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET;
+    manifest->requested_held_capabilities = requested_held_capabilities;
+    manifest->requested_delegable_capabilities = requested_delegable_capabilities;
+    manifest->requested_syscalls = requested_syscalls;
     manifest->signature = bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
     manifest->canonical_bytes = bytes;
     manifest->canonical_length = PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
