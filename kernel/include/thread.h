@@ -131,6 +131,10 @@ struct pros_thread *thread_current(void);
 int thread_current_user_return_allowed(void);
 /* Park instead of falling through to an ineligible CPL3 frame after a failed switch. */
 void thread_park_current_if_user_return_denied(void);
+#if defined(PROSENJIT_TEST_BOOT)
+/* One-shot N-17 fault injection: fail after a remote TLB generation is published. */
+void thread_test_fail_next_stack_tlb_wait(void);
+#endif
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
