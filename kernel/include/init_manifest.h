@@ -126,10 +126,11 @@ int pros_init_manifest_authorize(
 void pros_init_authorization_clear(
     struct pros_init_authorization *authorization);
 /*
- * Consume the one-shot authorization and transfer both the retained process
- * reference and the private verified-image snapshot to the caller. The caller
- * maps only verified_image_out, then frees that buffer and releases the
- * process object after loading has completely returned.
+ * Consume the one-shot authorization for the exact expected artifact
+ * purpose (INIT_IMAGE or NATIVE_APP) and transfer both the retained process
+ * reference and private verified-image snapshot to the caller. Purpose
+ * mismatch is rejected. The caller maps only verified_image_out, then frees
+ * that buffer and releases the process object after loading has returned.
  */
 int pros_init_authorization_consume(
     struct pros_init_authorization *authorization,
