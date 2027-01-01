@@ -664,8 +664,13 @@ int pros_elf_selftest(void)
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
         return -101;
     ph[0].memsz = ELF_MAX_SEGMENT_MEMORY;
+    /* Keep the image beyond the fixed stack before checking aggregate pages. */
+    ph[0].vaddr = PROSENJIT_USER_STACK_TOP;
+    eh->entry = ph[0].vaddr;
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
         return -104; /* image pages plus the initial stack must fit the total cap */
+    ph[0].vaddr = ELF_TEST_CODE_VA;
+    eh->entry = ELF_TEST_CODE_VA;
     ph[0].memsz = ELF_PAGE;
     ph[0].vaddr = PROSENJIT_USER_STACK_GUARD_VA;
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ECONFLICT)
