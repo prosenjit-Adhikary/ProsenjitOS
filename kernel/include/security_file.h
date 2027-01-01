@@ -52,6 +52,9 @@ struct pros_file_security_metadata {
     uint32_t local_trusted;
     uint32_t local_denied;
     enum pros_file_reputation reputation;
+    /* Reputation was queried for this exact content digest. Prevents a second
+     * provider lookup against a different payload or manifest digest. */
+    uint32_t reputation_checked;
     uint32_t provenance_known;
 };
 
