@@ -141,6 +141,14 @@ int address_space_can_destroy(const struct pros_address_space *space)
     return (space && space->root) ? 0 : -1;
 }
 
+int address_space_teardown_preflight(const struct pros_address_space *space)
+{
+    return (space && space->root &&
+            !space->destroying &&
+            !space->user_range_pins &&
+            !space->active_cpu_mask) ? 0 : -1;
+}
+
 int thread_process_has_live(const struct pros_process *process)
 {
     (void)process;
