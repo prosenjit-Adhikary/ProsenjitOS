@@ -1789,6 +1789,9 @@ static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process staged_child;
+    struct pros_process aborted_child;
+    struct pros_thread staged_thread;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
@@ -1862,6 +1865,36 @@ static int process_selftest_run(void)
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
+
+    /* Staged child is hidden until its first thread has been prepared. */
+    if (process_create_staged(&parent, &staged_child, 1003u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_state(&staged_child) != PROS_PROCESS_NEW ||
+        process_lookup(1003u) != 0 ||
+        process_lookup_retain(1003u) != 0)
+        return -71;
+    if (thread_init(&staged_thread, &staged_child, 0x1003u, 1u) != 0 ||
+        process_commit_staged(&staged_child) != 0 ||
+        process_state(&staged_child) != PROS_PROCESS_READY ||
+        process_lookup(1003u) != &staged_child)
+        return -72;
+    if (thread_terminate_process(&staged_child) != 0 ||
+        thread_reap_process(&staged_child) != 0 ||
+        process_exit(&staged_child, 33) != 0 ||
+        process_wait(&parent, 1003u, &exit_code) != 0 || exit_code != 33)
+        return -73;
+
+    /* Abort releases a hidden PID and its owned resources for safe reuse. */
+    if (process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_lookup(1004u) != 0 ||
+        process_abort_staged(&aborted_child) != 0 ||
+        process_lookup(1004u) != 0 ||
+        aborted_child.address_space.root != 0 ||
+        process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_abort_staged(&aborted_child) != 0)
+        return -74;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||
