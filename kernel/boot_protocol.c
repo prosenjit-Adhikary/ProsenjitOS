@@ -440,6 +440,54 @@ int pros_boot_v1_decode_bios_edd_locator(
     return 0;
 }
 
+
+/* Validate a copied UEFI device path. This checks only the wire-format
+ * framing; matching a path to an enumerated controller/device is a separate
+ * kernel operation and must yield exactly one candidate. */
+int pros_boot_v1_decode_uefi_path_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_uefi_path_locator **out)
+{
+    const struct pros_boot_v1_uefi_path_locator *locator =
+        (const struct pros_boot_v1_uefi_path_locator *)payload;
+    size_t offset = 0u;
+    int found_end = 0;
+
+    if (!payload || !out ||
+        payload_size < sizeof(*locator) + 4u ||
+        payload_size > sizeof(*locator) + PROSENJIT_BOOT_UEFI_PATH_MAX)
+        return -1;
+    if (locator->magic != PROSENJIT_BOOT_UEFI_PATH_MAGIC ||
+        locator->size != payload_size || locator->version != 1u ||
+        locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_UEFI ||
+        locator->path_size != payload_size - sizeof(*locator) ||
+        locator->reserved != 0u || locator->flags != 0u)
+        return -2;
+
+    while (offset < locator->path_size) {
+        const uint8_t *node = locator->path_bytes + offset;
+        uint16_t node_length;
+        if (locator->path_size - offset < 4u) return -3;
+        node_length = (uint16_t)node[2] | ((uint16_t)node[3] << 8);
+        if (node_length < 4u || node_length > locator->path_size - offset)
+            return -3;
+        if (node[0] == 0x7fu) {
+            /* Only End Entire is valid here. End Instance would make the
+             * payload multi-instance and ambiguous for single-device match. */
+            if (node[1] != 0xffu || node_length != 4u ||
+                offset + node_length != locator->path_size)
+                return -4;
+            found_end = 1;
+            offset += node_length;
+            break;
+        }
+        offset += node_length;
+    }
+    if (!found_end || offset != locator->path_size) return -5;
+    *out = locator;
+    return 0;
+}
+
 /* Decode the EDD 3.0 path block; it is not an authorization token. */
 int pros_boot_v1_decode_bios_edd_path_locator(
     const void *payload, size_t payload_size,
@@ -519,54 +567,6 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         if (all_zero(locator->device_path, 8u)) return -9;
     }
     /* EDD 3.0 leaves USB device-path encoding undefined: never match it. */
-    *out = locator;
-    return 0;
-}
-
-
-/* Validate a copied UEFI device path. This checks only the wire-format
- * framing; matching a path to an enumerated controller/device is a separate
- * kernel operation and must yield exactly one candidate. */
-int pros_boot_v1_decode_uefi_path_locator(
-    const void *payload, size_t payload_size,
-    const struct pros_boot_v1_uefi_path_locator **out)
-{
-    const struct pros_boot_v1_uefi_path_locator *locator =
-        (const struct pros_boot_v1_uefi_path_locator *)payload;
-    size_t offset = 0u;
-    int found_end = 0;
-
-    if (!payload || !out ||
-        payload_size < sizeof(*locator) + 4u ||
-        payload_size > sizeof(*locator) + PROSENJIT_BOOT_UEFI_PATH_MAX)
-        return -1;
-    if (locator->magic != PROSENJIT_BOOT_UEFI_PATH_MAGIC ||
-        locator->size != payload_size || locator->version != 1u ||
-        locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_UEFI ||
-        locator->path_size != payload_size - sizeof(*locator) ||
-        locator->reserved != 0u || locator->flags != 0u)
-        return -2;
-
-    while (offset < locator->path_size) {
-        const uint8_t *node = locator->path_bytes + offset;
-        uint16_t node_length;
-        if (locator->path_size - offset < 4u) return -3;
-        node_length = (uint16_t)node[2] | ((uint16_t)node[3] << 8);
-        if (node_length < 4u || node_length > locator->path_size - offset)
-            return -3;
-        if (node[0] == 0x7fu) {
-            /* Only End Entire is valid here. End Instance would make the
-             * payload multi-instance and ambiguous for single-device match. */
-            if (node[1] != 0xffu || node_length != 4u ||
-                offset + node_length != locator->path_size)
-                return -4;
-            found_end = 1;
-            offset += node_length;
-            break;
-        }
-        offset += node_length;
-    }
-    if (!found_end || offset != locator->path_size) return -5;
     *out = locator;
     return 0;
 }
