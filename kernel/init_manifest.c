@@ -5,8 +5,8 @@
 #include "process.h"
 #include "heap.h"
 #include "memory.h"
-#include "abi/capability.h"
-#include "abi/syscall.h"
+#include "../../include/abi/capability.h"
+#include "../../include/abi/syscall.h"
 
 _Static_assert(PROSENJIT_CAP_ADMIN < (1ULL << 32),
                "manifest capability request field is 32-bit");
