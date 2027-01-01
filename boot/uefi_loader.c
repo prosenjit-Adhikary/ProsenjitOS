@@ -559,10 +559,13 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
     /* The ELF-declared entry and the private EFI transition symbol are
      * separate control-flow boundaries. Both must land in executable,
      * identity-addressed PT_LOAD memory before any page is allocated. */
-    if (!elf_entry_is_executable(h, ph, h->phnum) ||
-        !elf_load_ranges_avoid_image(ph, h->phnum,
-                                     loader_image_base, loader_image_size))
+    if (!elf_entry_is_executable(h, ph, h->phnum))
         return EFI_LOAD_ERROR;
+    if (!elf_load_ranges_avoid_image(ph, h->phnum,
+                                     loader_image_base, loader_image_size)) {
+        uefi_debug_serial("UEFI: kernel PT_LOAD overlaps EFI image or image range is invalid");
+        return EFI_LOAD_ERROR;
+    }
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
         if (ph[i].type!=1u)
