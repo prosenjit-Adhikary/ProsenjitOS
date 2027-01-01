@@ -51,14 +51,25 @@ The loader, first-thread publication, and production boot handoff are implemente
 - Mount lifecycle pins are not substitutes for the external storage lifetime of the mount object; callers must keep the mount allocation alive through completion of unmount.
 - Process root/cwd references are owned and reaped. The native BIOS production path attaches the initial process after native-root publication. This does not change the completed SMP v1 status.
 
+## UEFI native RootFS discovery and storage
+
+PR #1046 adds a native PE32+ UEFI application and the first UEFI-to-ProsenjitFS root integration candidate. The implementation is deliberately fail-closed and is not yet accepted until the exact-head OVMF/QEMU root-boot gate passes.
+
+- The EFI application is installed as `EFI/BOOT/BOOTX64.EFI`, reads the kernel image from the EFI System Partition, validates and loads the ELF64 kernel, independently validates the image-declared executable entry, and resolves the private UEFI-to-kernel transition symbol.
+- Before `ExitBootServices()`, the loader copies the UEFI Device Path into the bounded Boot Protocol v1 `UEP1` payload, captures ACPI RSDP/GOP metadata, normalizes the firmware memory map, and allocates the retained handoff state. The bounded map-key retry path obtains a fresh map before retrying; no Boot Services are called after a successful exit.
+- The kernel retains the copied locator, matches its direct-root PCI IDE BDF against the live PCI inventory, and re-reads vendor/device/class/programming-interface identity from PCI configuration space. It accepts only a unique bus-0 legacy-compatibility IDE controller and an ATAPI Device Path node for a supported primary/secondary master/slave target (LUN 0). An optional Hard Drive media node is accepted, but partition selection remains a separate kernel operation.
+- After the device match, native ATA PIO probes the resolved controller/drive. The bounded MBR/GPT selector scans for exactly one valid ProsenjitFS candidate, rejects absent/corrupt/ambiguous candidates and I/O failures, mounts it, and publishes the owned VFS root. FAT32/exFAT are never root candidates or fallback filesystems.
+- The OVMF/PIIX compatibility-path fixture uses the firmware-observed `PciRoot(0)/Pci(1,1)/Ata(Primary,Master,0)` topology. Host regression coverage checks exact live-BDF matching and fail-closed rejection of a mismatched BDF.
+
+**Supported transport boundary:** this UEFI path currently supports direct PCI IDE in legacy compatibility mode through ATA PIO. SATA/AHCI, NVMe, USB/SCSI, PCI IDE native mode, PCI bridges, nonzero PCI-root UIDs and ambiguous paths remain unsupported and fail closed. The repository does not yet contain native AHCI or NVMe block drivers. GRUB/Multiboot2 boot-device-to-native-root discovery remains a separate integration path.
+
+**Acceptance status:** the exact-head Build/Boot workflow must show the native UEFI loader, kernel PCI IDE match, ATA PIO probe, unique ProsenjitFS partition selection, mount, and root-publication markers on OVMF. A green host test or successful EFI application link alone is not a runtime root-boot pass. The latest source head and exact-head CI state are recorded in PR #1046.
+
 ## Remaining boot integration
 
-The native BIOS legacy-ATA path now resolves and mounts the root, then attaches the initial process. A complete cross-firmware native root boot still requires:
-
-1. Enumerate supported storage controllers for UEFI/GRUB boots and retain immutable device/port identity. The current EDD3 path is a native BIOS locator; unsupported PCI-native IDE, AHCI and NVMe paths must continue to fail closed.
-2. Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, BSP-pinned first CPL3 thread publication, and production scheduler handoff are implemented; a real release manifest and positive signed-init boot acceptance remain required.
-3. Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
-4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
+- Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, BSP-pinned first CPL3 thread publication, and production scheduler handoff are implemented; a real release manifest and positive signed-init boot acceptance remain required.
+- Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
+- Validate failure rollback, storage I/O faults, SMP lifetime races, and concurrent persistent-root I/O on APs on the final integrated revision.
 
 No FAT/exFAT boot-root fallback is permitted.
 
