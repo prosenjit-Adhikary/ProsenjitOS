@@ -114,6 +114,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 bash "$ROOT/scripts/test_native_stage2_edd.sh"
+bash "$ROOT/scripts/test_xhci_probe_order.sh"
 
 # Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper
 # is reached when a normal userspace caller has interrupts enabled.
