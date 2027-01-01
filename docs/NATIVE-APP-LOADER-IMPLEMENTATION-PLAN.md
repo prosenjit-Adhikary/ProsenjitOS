@@ -33,12 +33,14 @@ This plan is the implementation tracker. It does not claim that the frozen desig
 ### 3.1 Manifest, signer, and artifact policy
 
 1. Production execution requires a valid signed execution manifest. Unsigned executables are denied. A `local_trusted` classification is not executable authorization.
-2. Production accepts the frozen v2 manifest format: 192 bytes total, with the signature beginning at offset 128. The signed message is domain-separated with the purpose-specific tag `ProsenjitOS:execution-manifest:v2:<PURPOSE>\0`; the maximum signed-message size is 173 bytes. The purpose encoded in the manifest must match both the signing key's permitted purpose and the purpose expected by the loader.
-3. Verification keys come only from the kernel trust store. No caller-supplied public key, trust record, or externally supplied verified-image context may mint execution authority.
-4. The manifest carries a nonzero, immutable artifact identity. The initial v1 artifact policy is a kernel-compiled table. Each artifact entry independently defines permitted signing key identities, a held-permission ceiling, a delegable-permission ceiling, and a minimum release sequence. Adding an artifact or raising a floor requires a kernel rebuild in this first policy version; a later signed policy format is a separate design.
-5. Unknown artifacts, unsupported schema versions, unknown capability/syscall bits, unauthorized or unknown keys, disabled/revoked keys, wrong purpose, invalid signatures, and rollback below the artifact's floor are denied. A request exceeding its own artifact ceiling is denied.
-6. Capability rights and syscall rights are evaluated separately. Effective rights must never exceed the applicable artifact and system policy.
+2. Production accepts the frozen v2 manifest format: exactly 160 bytes, with the Ed25519 signature beginning at offset 96. The canonical signed prefix is bytes 0–95; bytes 92–95 are reserved zeroes. The signed message is domain-separated with the exact purpose-specific tag `ProsenjitOS:execution-manifest:v2:<PURPOSE>\0`; the maximum signed-message size is 141 bytes. The purpose encoded in the manifest must match both the signing key's permitted purpose and the purpose expected by the loader.
+3. Verification keys come only from the immutable kernel trust store, selected internally by key ID and purpose. No caller-supplied public key, trust record, or externally supplied verified-image context may mint execution authority.
+4. The v2 manifest contains only the common fixed envelope: purpose, image size, ABI, release sequence, key ID, image digest, reserved bytes, and signature. It does not contain an artifact ID or requested capability/syscall masks. The kernel policy selected by trusted signer and purpose supplies the minimum release sequence and the independent held/delegable capability and syscall ceilings.
+5. Unknown purposes, unsupported schema versions, unknown or unauthorized keys, disabled/revoked keys, wrong purpose, invalid signatures, image mismatch, ABI incompatibility, malformed reserved bytes, and rollback below the enabled purpose's floor are denied. Unsupported purposes remain disabled until their loader and policy are complete.
+6. Capability rights and syscall rights are evaluated independently. Effective held/delegable authority must remain within the corresponding kernel execution-policy and system-policy ceilings; no manifest field can widen either domain.
 7. Development signing keys are not present in the production trust store or production kernel image. A development-signed image must be denied by production. Development validation must use an explicit test/development build path, not an unsigned production bypass. Manifest v1 is denied in production.
+
+**Frozen-format boundary:** R-RB-3 in `docs/EXECUTION-TRUST-SPEC.md` reserves signed artifact identity and per-artifact release floors for a later manifest version. Do not add those fields to v2 or implement N-19/N-20/N-21/N-23 by overloading the v2 envelope. The current v2 gate is purpose/signer policy plus a compile-time minimum release sequence for each enabled purpose.
 
 ### 3.2 Verified-image context and one-shot execution authorization
 
@@ -59,10 +61,12 @@ This plan is the implementation tracker. It does not claim that the frozen desig
 
 ### 3.4 Held and delegable authority — A-3.1
 
-Artifact policy contains two separate kernel-controlled ceilings:
+The kernel execution policy selected by the authorized signer and purpose contains two separate ceilings:
 
-- **Held ceiling:** the maximum permissions that the artifact itself may use.
+- **Held ceiling:** the maximum permissions that the process itself may use.
 - **Delegable ceiling:** the maximum permissions it may grant to a child.
+
+For the current v2 format, these ceilings are kernel-owned policy and are never supplied by the manifest.
 
 These ceilings are independent; the delegable ceiling is not required to be a subset of the held ceiling. Both remain within system policy. Delegable-only authority cannot be used by the parent for its own operations.
 
@@ -84,7 +88,7 @@ For a child:
 ```text
 Child Held =
     Child Requested Held
-    ∩ Child Held Ceiling
+    ∩ Child Held Ceiling (kernel-selected by trusted signer/purpose)
     ∩ Parent Delegable
     ∩ System Grant Policy
 
@@ -95,7 +99,7 @@ Child Delegable = empty set  (v1)
 
 Additional rules:
 
-- A child request beyond its own artifact held ceiling is denied.
+- A child request beyond its own kernel-selected held ceiling is denied.
 - A child permission not present in the parent's delegable set is not granted (N-24); attempting to use it is denied.
 - A delegable-only permission is denied when the parent attempts to use it directly (N-25).
 - A v1 child cannot delegate further (N-26).
@@ -103,7 +107,7 @@ Additional rules:
 
 ### 3.5 Anti-rollback boundary
 
-The first implementation uses a per-artifact minimum release sequence in the trusted kernel policy. This protects against rollback while that trusted kernel is running. It does **not** by itself prevent booting an older, still-valid signed kernel that contains an older floor. Preventing that downgrade requires a separate platform trust mechanism such as Secure Boot revocation/dbx or a TPM-backed monotonic policy. This limitation must remain explicit in the specification and release notes.
+The current v2 implementation uses a compile-time minimum release sequence for each enabled execution purpose in the trusted kernel policy. This protects against rollback while that trusted kernel is running. It does **not** by itself prevent booting an older, still-valid signed kernel that contains an older floor. Preventing that downgrade requires a separate platform trust mechanism such as Secure Boot revocation/dbx or a TPM-backed monotonic policy. Per-artifact floors require the later signed artifact-identity manifest extension defined by R-RB-3 and must not be simulated by caller-controlled v2 fields. This limitation must remain explicit in the specification and release notes.
 
 ## 4. Current implementation risks to verify
 
@@ -141,9 +145,9 @@ Implement complete rollback of mapped pages, stack, permissions, and owned resou
 
 ### Step 3 — Manifest v2, A-3/A-3.1, verified context, and `/init` re-sign
 
-Implement purpose-bound manifest verification, kernel trust-store key lookup, artifact policy, signer and purpose checks, per-artifact rollback floors, separate held/delegable ceilings, private verified-image context, and token minting only from that context. Re-sign `/init` using an authorized production key. Keep development signing isolated from production.
+Implement purpose-bound 160-byte v2 manifest verification, kernel trust-store lookup by key ID and purpose, signer/purpose checks, per-purpose rollback floors, separate held/delegable ceilings from kernel policy, private verified-image context, and token minting only from that context. Re-sign `/init` using an authorized production key. Keep development signing isolated from production. Do not introduce an artifact ID or permission request masks into v2; per-artifact identity/floors are a later R-RB-3 extension.
 
-**Exit tests:** N-01 through N-09, N-13, N-15, and N-19 through N-23.
+**Exit tests for v2:** N-01 through N-09, N-13, N-15, and N-22. N-19, N-20, N-21, and N-23 are deferred until a separately approved artifact-identity manifest version exists; do not count them as v2 implementation requirements.
 
 ### Step 4 — PID allocator and transactional process lifecycle
 
@@ -203,11 +207,11 @@ All required tests must have explicit results on the exact tested commit. A requ
 | N-16 | Thread validation/initialization fails, then retry is attempted | Authorization remains consumed; retry DENY |
 | N-17 | Injected unmap/rollback failure | Process POISONED and unrunnable; error reported; ownership retained |
 | N-18a/b/c | Concurrent attempts to consume one token on separate CPUs under the defined race interleavings | At most one succeeds |
-| N-19 | Unknown artifact identity | DENY |
-| N-20 | Key not authorized for this artifact | DENY |
-| N-21 | Requested permission exceeds the artifact's applicable ceiling | DENY |
-| N-22 | Unknown manifest schema or unknown permission bit | DENY |
-| N-23 | Artifact release sequence below that artifact's floor | DENY |
+| N-19 | Unknown artifact identity | Deferred: requires the later R-RB-3 manifest extension; v2 must not carry an artifact ID. |
+| N-20 | Key not authorized for this artifact | Deferred: v2 authorizes by key ID and purpose, not artifact identity. |
+| N-21 | Requested permission exceeds an artifact-specific ceiling | Deferred: v2 has no caller-requested authority fields; v2 authority is kernel-policy-derived. |
+| N-22 | Unknown manifest schema or malformed/unknown reserved-field encoding | DENY |
+| N-23 | Artifact release sequence below that artifact's floor | Deferred: v2 enforces the compile-time per-purpose floor. |
 | N-24 | Child requests a bit absent from parent's delegable authority | Child does not receive the bit |
 | N-25 | Parent attempts to use delegable-only authority itself | DENY |
 | N-26 | A v1 child attempts to delegate onward | DENY |
@@ -249,7 +253,7 @@ The native application-loader work is not complete merely because the kernel bui
 Completion requires, at minimum:
 
 - All steps and their exit criteria completed in dependency order.
-- All required N-01–N-26 tests executed and passing on exact identified commits, with no silent skips.
+- All v2-applicable tests (N-01–N-18, N-22, and N-24–N-26 when the child-spawn phase is enabled) executed and passing on exact identified commits, with no silent skips. Deferred N-19–N-21 and N-23 become mandatory only with the separately approved R-RB-3 artifact-identity extension.
 - A real production-linked, authorized, signed native image entering CPL3 with verified bytes and correct initial process state.
 - Correct process-rooted executable access and immutable image snapshot behavior.
 - Transactional process publication and leak-free abort/exit/wait behavior.
