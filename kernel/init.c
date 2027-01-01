@@ -29,8 +29,11 @@ static int init_read_open_file(struct pros_vfs_file *file,
     return PROS_INIT_OK;
 }
 
-int pros_init_load(struct pros_process *process,
-                   struct pros_elf_load_result *result)
+static int pros_native_load(struct pros_process *process,
+                             const char *image_path,
+                             const char *manifest_path,
+                             uint16_t expected_purpose,
+                             struct pros_elf_load_result *result)
 {
     struct pros_vfs_mount *mount = 0;
     struct pros_vfs_vnode *root = 0;
@@ -48,8 +51,23 @@ int pros_init_load(struct pros_process *process,
     int manifest_open = 0;
     int rc = PROS_INIT_EINVAL;
 
-    if (!process || !result || process_state(process) != PROS_PROCESS_READY)
+    if (!process || !result || !image_path || !manifest_path ||
+        image_path[0] == '\0' || manifest_path[0] == '\0' ||
+        (expected_purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE &&
+         expected_purpose != PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP))
         return PROS_INIT_EINVAL;
+    uint32_t initial_state = process_state(process);
+    if (expected_purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE) {
+        if (initial_state != PROS_PROCESS_READY)
+            return PROS_INIT_EINVAL;
+    } else if (initial_state != PROS_PROCESS_NEW ||
+               __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) != 1u ||
+               !process->parent ||
+               process->parent->pid != PROS_INIT_SUPERVISOR_PID ||
+               __atomic_load_n(&process->parent->execution_authority_valid,
+                               __ATOMIC_ACQUIRE) == 0u) {
+        return PROS_INIT_EINVAL;
+    }
 
     if (process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
         return PROS_INIT_ENOENT;
@@ -66,7 +84,7 @@ int pros_init_load(struct pros_process *process,
      * filesystem identity. The provider snapshot serializes the complete read
      * against writes/truncates; these exact bytes are then verified and loaded.
      */
-    if (vfs_process_exec_open_for_process(process, mount, root, cwd, "/init",
+    if (vfs_process_exec_open_for_process(process, mount, root, cwd, image_path,
                                           &image_file) != PROS_VFS_OK) {
         rc = PROS_INIT_ENOENT;
         goto out;
@@ -78,15 +96,16 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
     image_length = image_file.vnode->size;
-    if (image_length == 0u || image_length > PROS_INIT_IMAGE_MAX ||
-        image_length > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES ||
+    uint64_t image_maximum = expected_purpose ==
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE
+        ? PROS_INIT_IMAGE_MAX : PROS_INIT_MANIFEST_MAX_IMAGE_BYTES;
+    if (image_length == 0u || image_length > image_maximum ||
         image_length > UINT32_MAX) {
-        rc = image_length > PROS_INIT_IMAGE_MAX ? PROS_INIT_EOVERFLOW
-                                                : PROS_INIT_EFORMAT;
+        rc = image_length > image_maximum ? PROS_INIT_EOVERFLOW
+                                          : PROS_INIT_EFORMAT;
         goto out;
     }
-    if (vfs_file_exec_snapshot(&image_file, PROS_INIT_IMAGE_MAX,
-                               &image_snapshot) != PROS_VFS_OK ||
+    if (vfs_file_exec_snapshot(&image_file, image_maximum, &image_snapshot) != PROS_VFS_OK ||
         !image_snapshot.data || image_snapshot.size != image_length) {
         rc = PROS_INIT_EIO;
         goto out;
@@ -99,8 +118,9 @@ int pros_init_load(struct pros_process *process,
     }
     image_open = 0;
 
-    if (vfs_kernel_file_open(mount, "/init.manifest", PROS_VFS_O_READ,
-                             &manifest_file) != PROS_VFS_OK) {
+    if (vfs_process_read_open_for_process(process, mount, root, cwd,
+                                           manifest_path, &manifest_file) !=
+        PROS_VFS_OK) {
         rc = PROS_INIT_ESECURITY;
         goto out;
     }
@@ -129,6 +149,10 @@ int pros_init_load(struct pros_process *process,
         rc = PROS_INIT_ESECURITY;
         goto out;
     }
+    if (manifest.purpose != expected_purpose) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
     if (pros_elf_validate(image, image_length) != PROS_ELF_OK) {
         rc = PROS_INIT_EFORMAT;
         goto out;
@@ -141,8 +165,9 @@ int pros_init_load(struct pros_process *process,
 
     /* The manifest token is one-shot and pins this exact process during load. */
     {
-        int load_rc = pros_elf_load_init_authorized(
-            process, image, image_length, &authorization, result);
+        int load_rc = pros_elf_load_authorized(
+            process, image, image_length, expected_purpose,
+            &authorization, result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
                                            PROS_INIT_ESECURITY);
@@ -159,6 +184,13 @@ out:
     if (root)
         (void)vfs_vnode_put(root);
     return rc;
+}
+
+int pros_init_load(struct pros_process *process,
+                   struct pros_elf_load_result *result)
+{
+    return pros_native_load(process, "/init", "/init.manifest",
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, result);
 }
 
 /*
@@ -211,6 +243,68 @@ int pros_init_start(struct pros_process *process,
     if (thread_enqueue_first(thread) != 0)
         return pros_init_start_rollback(process, result, PROS_INIT_EIO);
 
+    return PROS_INIT_OK;
+}
+
+/*
+ * Kernel-internal v1 spawn transaction. The only permitted caller is the
+ * authenticated /init supervisor. Artifact verification and parent-delegated
+ * authority are completed before the first user thread is published.
+ */
+int pros_native_spawn(struct pros_process *parent,
+                      struct pros_process *child,
+                      const char *image_path,
+                      const char *manifest_path,
+                      struct pros_elf_load_result *result,
+                      struct pros_thread *thread,
+                      uint64_t tid,
+                      uint64_t cpu_affinity_mask)
+{
+    if (!parent || !child || !image_path || !manifest_path || !result ||
+        !thread || tid == 0u || cpu_affinity_mask == 0u ||
+        parent->pid != PROS_INIT_SUPERVISOR_PID ||
+        __atomic_load_n(&parent->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) == 0u ||
+        (process_state(parent) != PROS_PROCESS_READY &&
+         process_state(parent) != PROS_PROCESS_RUNNING))
+        return PROS_INIT_EINVAL;
+
+    if (process_create_staged_auto(parent, child, PROS_SECURITY_LIMITED) != 0)
+        return PROS_INIT_EIO;
+
+    int rc = pros_native_load(child, image_path, manifest_path,
+                              PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP, result);
+    if (rc != PROS_INIT_OK) {
+        if (process_exec_state(child) == PROS_EXEC_POISONED)
+            return PROS_INIT_EROLLBACK; /* Keep hidden ownership quarantined. */
+        return process_abort_staged(child) == 0 ? rc : PROS_INIT_EROLLBACK;
+    }
+
+    if (thread_init_user(thread, child, tid) != 0) {
+        rc = pros_init_start_rollback(child, result, PROS_INIT_EIO);
+        if (process_exec_state(child) != PROS_EXEC_POISONED &&
+            process_abort_staged(child) != 0)
+            return PROS_INIT_EROLLBACK;
+        return rc;
+    }
+    thread->cpu_affinity_mask = cpu_affinity_mask;
+
+    if (process_commit_staged(child) != 0) {
+        rc = pros_init_start_rollback(child, result, PROS_INIT_EIO);
+        if (process_exec_state(child) != PROS_EXEC_POISONED &&
+            process_abort_staged(child) != 0)
+            return PROS_INIT_EROLLBACK;
+        return rc;
+    }
+
+    if (thread_enqueue_first(thread) != 0) {
+        rc = pros_init_start_rollback(child, result, PROS_INIT_EIO);
+        if (process_exec_state(child) == PROS_EXEC_POISONED)
+            return PROS_INIT_EROLLBACK;
+        if (process_exit(child, (int32_t)PROS_INIT_EIO) != 0)
+            return PROS_INIT_EROLLBACK;
+        return rc;
+    }
     return PROS_INIT_OK;
 }
 
