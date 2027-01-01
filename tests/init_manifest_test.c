@@ -47,8 +47,8 @@ static void make_manifest(uint8_t bytes[PROS_INIT_MANIFEST_BYTES],
     bytes[44] = 0x01u;
     pros_sha256(image, image_length, bytes + 60u);
     static const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
-        0x00u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u,
-        0x88u, 0x99u, 0xaau, 0xbbu, 0xccu, 0xddu, 0xeeu, 0xffu
+        0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
+        0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
     };
     for (uint32_t i = 0u; i < sizeof(artifact_id); ++i)
         bytes[PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET + i] = artifact_id[i];
@@ -87,7 +87,7 @@ int main(void)
     if (pros_init_manifest_matches_image(&parsed, image, sizeof(image) - 1u))
         return 4;
 
-    if (pros_init_manifest_verify(&parsed, image, sizeof(image)) != PROS_INIT_MANIFEST_EKEY_UNKNOWN) return 25;
+    if (pros_init_manifest_verify(&parsed, image, sizeof(image)) != PROS_INIT_MANIFEST_EKEY_POLICY) return 25;
     {
         static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
             0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
