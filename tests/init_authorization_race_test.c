@@ -215,7 +215,7 @@ int main(void)
         }
     }
 
-    printf("N-18a/b/c one-shot token race passed: %u rounds on CPUs %u and %u\n",
+    printf("One-shot authorization consume race passed: %u rounds on CPUs %u and %u\n",
            RACE_ROUNDS, cpu0, cpu1);
     return 0;
 }
