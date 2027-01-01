@@ -1921,8 +1921,9 @@ static int process_selftest_run(void)
         if (process_set_execution_authority(
                 &supervisor, 0u, 0u, 0u, 0u) == 0)
             return -36; /* One-shot policy cannot be widened/replaced. */
-        if (process_create_staged(&supervisor, &delegated_child,
-                                  0x1A170001u, PROS_SECURITY_LIMITED) != 0 ||
+        if (process_create_staged_auto(&supervisor, &delegated_child,
+                                       PROS_SECURITY_LIMITED) != 0 ||
+            delegated_child.pid == 0u ||
             process_set_child_execution_authority(
                 &supervisor, &delegated_child, PROSENJIT_CAP_WRITE, 0u) == 0 ||
             __atomic_load_n(&delegated_child.execution_authority_valid,
