@@ -2238,6 +2238,8 @@ static int kernel_smp_runtime_process_teardown_verify(
         int gate_state_valid = 0;
         struct pros_thread *ticket_owner = 0;
         uint64_t held_generation = 0u;
+        uint64_t held_virtual_address = 0u;
+        uint64_t held_physical_page = 0u;
 
         if (pros_cpu_local_test_hold_next_tlb_ack(held_cpu_id) == 0) {
             first_wait_rc = process_wait(
@@ -2264,6 +2266,23 @@ static int kernel_smp_runtime_process_teardown_verify(
                     ticket_owner = thread;
                     held_generation =
                         thread->kernel_stack_tlb_ticket.generation[held_cpu_id];
+                    held_virtual_address =
+                        thread->kernel_stack_tlb_ticket.virtual_address;
+                    if (held_virtual_address >=
+                            (uint64_t)(uintptr_t)thread->kernel_stack_base &&
+                        held_virtual_address <
+                            (uint64_t)(uintptr_t)thread->kernel_stack_base +
+                                thread->kernel_stack_size &&
+                        ((held_virtual_address -
+                          (uint64_t)(uintptr_t)thread->kernel_stack_base) &
+                         (PROSENJIT_PAGE_SIZE - 1u)) == 0u) {
+                        uint64_t page_index =
+                            (held_virtual_address -
+                             (uint64_t)(uintptr_t)thread->kernel_stack_base) /
+                            PROSENJIT_PAGE_SIZE;
+                        if (page_index < 4u)
+                            held_physical_page = thread->kernel_stack_pages[page_index];
+                    }
                     retained_ticket = 1;
                     break;
                 }
@@ -2284,10 +2303,14 @@ static int kernel_smp_runtime_process_teardown_verify(
                 first_wait_rc != 0 &&
                 process_state(&kernel_smp_teardown_process) ==
                     PROS_PROCESS_ZOMBIE &&
-                gate_entered && retained_ticket && held_generation != 0u &&
+                gate_entered && retained_ticket && ticket_owner != 0 &&
+                held_generation != 0u && held_physical_page != 0u &&
+                held_virtual_address != 0u &&
                 request > request_before && request == held_generation &&
                 acknowledged == ack_before && acknowledged != request &&
-                abandoned == request && busy == 3u && eois > eoi_before;
+                abandoned == request && busy == 3u && eois > eoi_before &&
+                paging_translate(held_virtual_address) == 0u &&
+                physical_page_is_allocated(held_physical_page) != 0;
 
             /* Always release a held AP before taking any failure path. */
             pros_cpu_local_test_release_tlb_ack();
@@ -2313,7 +2336,8 @@ static int kernel_smp_runtime_process_teardown_verify(
                     __atomic_load_n(&held_cpu->tlb_ipi_invalidation_count,
                                     __ATOMIC_ACQUIRE) > invalidations_before &&
                     __atomic_load_n(&held_cpu->smp_ipi_eoi_count,
-                                    __ATOMIC_ACQUIRE) > eoi_before;
+                                    __ATOMIC_ACQUIRE) > eoi_before &&
+                    physical_page_is_allocated(held_physical_page) != 0;
             }
         }
 
@@ -2323,6 +2347,16 @@ static int kernel_smp_runtime_process_teardown_verify(
         } else {
             wait_rc = process_wait(
                 parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+            if (wait_rc == 0 &&
+                (ticket_owner->kernel_stack_base != 0 ||
+                 ticket_owner->kernel_stack_tlb_ticket.magic != 0u ||
+                 physical_page_is_allocated(held_physical_page) != 0))
+                wait_rc = -21;
+            if (wait_rc == 0) {
+                serial_write("ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU=");
+                serial_hex64(held_cpu_id);
+                serial_write("\n");
+            }
         }
 #else
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);

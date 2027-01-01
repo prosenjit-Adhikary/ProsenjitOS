@@ -698,6 +698,7 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log || true
@@ -807,6 +808,7 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets="
+          require_uefi_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
@@ -920,6 +922,7 @@ jobs:
           PY
           require_uefi_8cpu_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_8cpu_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000007"
+          require_uefi_8cpu_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           require_uefi_8cpu_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log; then
             echo "::error::Eight-vCPU UEFI SMP runtime emitted a kernel error or CPU exception."
