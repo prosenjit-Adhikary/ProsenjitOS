@@ -2336,14 +2336,19 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
-     * The bootstrap init process is deliberately still NEW while its
-     * scheduler tasks are being constructed. A process-owned user thread
-     * must therefore remain blocked: wake must not publish it to the run
-     * queue or rewrite its syscall continuation before READY admission.
+     * READY publication now precedes this self-test. Keep the NEW-process
+     * wake-admission regression independent of the live init process: an
+     * isolated state fixture verifies that a blocked user thread cannot be
+     * queued or have its syscall frame rewritten before READY admission.
      */
+    static struct pros_process staged_probe_process;
     static struct pros_interrupt_frame wake_frame;
+    __atomic_store_n(&staged_probe_process.state, PROS_PROCESS_NEW,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&staged_probe_process.reaping, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&staged_probe_process.quarantined, 0u, __ATOMIC_RELEASE);
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
-    probe.process = saved_process;
+    probe.process = &staged_probe_process;
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -2356,7 +2361,7 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    if (process_state(saved_process) != PROS_PROCESS_NEW ||
+    if (process_state(&staged_probe_process) != PROS_PROCESS_NEW ||
         thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
