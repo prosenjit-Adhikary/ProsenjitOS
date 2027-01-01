@@ -4817,15 +4817,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             native_storage_fail("ATA PIO protocol self-test", native_rc);
         serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
 
-        if (!boot_edd3_locator)
-            native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
+        if (boot_edd3_locator) {
+            native_rc = pros_ata_pio_resolve_edd3_legacy(
+                boot_edd3_locator, pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                &native_io_base, &native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+            serial_write("ProsenjitOS: BIOS EDD3 ATA device identity matched\\n");
+        } else if (boot_uefi_locator) {
+            native_rc = pros_ata_pio_resolve_uefi_atapi(
+                boot_uefi_locator, pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                &native_io_base, &native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("UEFI PCI IDE/ATAPI device-path match", native_rc);
+            serial_write("ProsenjitOS: UEFI PCI IDE/ATAPI device identity matched\\n");
+        } else {
+            native_storage_fail("native boot-device identity unavailable",
                                 PROS_ATA_ENOTSUP);
-        native_rc = pros_ata_pio_resolve_edd3_legacy(
-            boot_edd3_locator, pci_inventory, pci_count,
-            ata_edd3_pci_read_config32, 0,
-            &native_io_base, &native_drive);
-        if (native_rc != PROS_ATA_OK)
-            native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+        }
         native_rc = pros_ata_pio_probe_legacy(&native_root_ata, native_io_base,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
