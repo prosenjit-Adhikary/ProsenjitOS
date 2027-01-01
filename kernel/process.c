@@ -1086,8 +1086,11 @@ int process_abort_staged(struct pros_process *child)
     if (!child || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    uint32_t state = __atomic_load_n(&child->state, __ATOMIC_ACQUIRE);
-    if (!process_is_registered_locked(child) ||
+    int registered = process_is_registered_locked(child);
+    uint32_t state = registered
+        ? __atomic_load_n(&child->state, __ATOMIC_ACQUIRE)
+        : PROS_PROCESS_DEAD;
+    if (!registered ||
         (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
         process_exec_state(child) != PROS_EXEC_EMPTY ||
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
