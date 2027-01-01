@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALLER="\${1:?installer executable required}"
-SOURCE_DISK="\${2:?formatted source disk required}"
-WORK="\${3:?work directory required}"
+INSTALLER="${1:?installer executable required}"
+SOURCE_DISK="${2:?formatted source disk required}"
+WORK="${3:?work directory required}"
 TEST_DIR="$WORK/init-installer-negative-tests"
 mkdir -p "$TEST_DIR"
 
 command -v python3 >/dev/null 2>&1
 command -v sha256sum >/dev/null 2>&1
-[[ -x "$INSTALLER" && -f "$SOURCE_DISK" ]]
+[[ -x "$INSTALLER" ]] || { echo "missing installer executable: $INSTALLER" >&2; exit 1; }
+[[ -f "$SOURCE_DISK" ]] || { echo "missing formatted source disk: $SOURCE_DISK" >&2; exit 1; }
 
 python3 - "$TEST_DIR/init.elf" "$TEST_DIR/init.manifest" <<'PY'
 import hashlib
