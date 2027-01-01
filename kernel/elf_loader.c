@@ -447,7 +447,8 @@ int pros_elf_load_authorized_with_args(
         rc = build_initial_stack(process, argv, argc, envp, envc);
 
     if (rc != PROS_ELF_OK && rc != PROS_ELF_EROLLBACK &&
-        result->image_start < result->image_end) {        int rollback_failed =
+        result->image_start < result->image_end) {
+        int rollback_failed =
             rollback_user_pages(process, result->image_start,
                                 result->image_end) != 0;
         uint64_t stack_physical = 0u;
@@ -896,7 +897,8 @@ int pros_elf_selftest(void)
     }
 
 #if defined(PROSENJIT_TEST_BOOT)
-    /*     * N-14 regression: fail the stack-page allocation after the PT_LOAD page
+    /*
+     * N-14 regression: fail the stack-page allocation after the PT_LOAD page
      * is mapped. A successful rollback must return ENOMEM and leave no image
      * mapping behind.
      */
