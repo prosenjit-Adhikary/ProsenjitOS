@@ -192,6 +192,12 @@ static int process_register_locked(struct pros_process *process)
     for (struct pros_process *it = process_list; it; it = it->next)
         if (it->pid == process->pid)
             return -1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        struct pros_process_spawn_slot *slot = &process_spawn_slots[i];
+        if (slot->used && slot->pid == process->pid &&
+            &slot->process != process)
+            return -1;
+    }
 
     process->next = process_list;
     process_list = process;
@@ -1361,19 +1367,20 @@ static int process_spawn_slot_reserve(struct pros_process *parent,
     }
     for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
         if (!process_spawn_slots[i].used) { slot = &process_spawn_slots[i]; break; }
-    if (!slot || next_pid == 0u || next_pid == UINT64_MAX) {
+    if (!slot || next_pid == 0u ||
+        next_pid >= 0x8000000000000000ULL) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
     uint64_t pid = next_pid;
     while (process_spawn_pid_in_use_locked(pid)) {
-        if (pid >= UINT64_MAX - 1u) {
+        if (pid >= 0x7FFFFFFFFFFFFFFFULL) {
             pros_ticket_lock_release(&process_registry_lock, flags);
             return -1;
         }
         ++pid;
     }
-    if (pid >= UINT64_MAX - 1u) {
+    if (pid >= 0x7FFFFFFFFFFFFFFFULL) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
