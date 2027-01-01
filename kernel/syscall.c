@@ -12,6 +12,7 @@
 #include "usercopy.h"
 #include "input.h"
 #include "heap.h"
+#include "vfs.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/process.h"
 #include <string.h>
@@ -145,6 +146,8 @@ static int syscall_spawn_request(struct pros_process *process,
     total = header.size;
     if (header.version != PROSENJIT_PROCESS_SPAWN_VERSION ||
         total < sizeof(header) || total > PROSENJIT_PROCESS_SPAWN_REQUEST_MAX ||
+        header.image_path_length > PROS_VFS_PATH_MAX ||
+        header.manifest_path_length > PROS_VFS_PATH_MAX ||
         header.flags != 0u || header.reserved != 0u ||
         header.argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
         header.envc > PROSENJIT_PROCESS_SPAWN_MAX_ENVS)
@@ -683,6 +686,94 @@ ipc_receive_retry:
             (void)object_release(&process->object);
             registers[0] = rc == PROS_INPUT_OK
                 ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN: {
+            struct pros_process *process = process_current_retain();
+            uint64_t pid = 0u, cleanup_token = 0u;
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = syscall_spawn_request(process, registers[5],
+                                           &pid, &cleanup_token);
+            (void)object_release(&process->object);
+            registers[7] = cleanup_token; /* R8: retry token only on EAGAIN. */
+            if (rc == 0) registers[0] = pid;
+            else if (cleanup_token != 0u || rc == -2 || rc == -5 || rc == -11 || rc == -13)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (rc == -1)
+                registers[0] = PROSENJIT_SYSCALL_EACCES;
+            else
+                registers[0] = PROSENJIT_SYSCALL_ENOEXEC;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            struct pros_process *process = process_current_retain();
+            struct pros_thread *current = thread_current();
+            int32_t exit_code = 0;
+            uint8_t blocked = 0u;
+            if ((cpu_frame[1] & 3u) != 3u || !process || !current) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_wait_block_current(process, registers[5], current,
+                                                &exit_code, &blocked);
+            (void)object_release(&process->object);
+            if (rc != 0) {
+                registers[0] = rc == -2 || rc == -3
+                    ? PROSENJIT_SYSCALL_EAGAIN : PROSENJIT_SYSCALL_ECHILD;
+                return;
+            }
+            if (blocked) {
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            registers[3] = (uint64_t)(int64_t)exit_code; /* RDX: child status. */
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_TERMINATE: {
+            struct pros_process *process = process_current_retain();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_terminate_child(process, registers[5],
+                                              (int32_t)registers[4]);
+            (void)object_release(&process->object);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_OK :
+                (rc == -1 ? PROSENJIT_SYSCALL_ECHILD : PROSENJIT_SYSCALL_EAGAIN);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_spawn_cleanup_retry(process, registers[5]);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_OK :
+                (rc == -1 ? PROSENJIT_SYSCALL_EBADF : PROSENJIT_SYSCALL_EAGAIN);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_EXIT: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_request_user_exit(process, (int32_t)registers[5]);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_INTERNAL_BLOCK :
+                (rc == -2 ? PROSENJIT_SYSCALL_EAGAIN : PROSENJIT_SYSCALL_EBUSY);
             return;
         }
 
