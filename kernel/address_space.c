@@ -1081,9 +1081,9 @@ int address_space_can_destroy(const struct pros_address_space *space)
 
 /*
  * Non-mutating admission check for the start of a teardown transaction.
- * Unlike address_space_can_destroy(), this deliberately permits pending
- * unmaps: address_space_destroy() owns draining that queue and may return a
- * retryable error while remote TLB acknowledgements are outstanding.
+ * Unlike the strict full-quiescence check, this deliberately permits
+ * pending unmaps: the destruction routine owns draining that queue and may
+ * return a retryable error while remote TLB acknowledgements are outstanding.
  */
 int address_space_teardown_preflight(const struct pros_address_space *space)
 {
