@@ -111,11 +111,16 @@ int pros_init_trust_key_lookup(
     const uint8_t **public_key)
 {
     if (!key_id || !public_key ||
-        purpose != PROS_INIT_KEY_PURPOSE_INIT_IMAGE ||
         bytes_are_zero(key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES))
         return PROS_INIT_TRUST_KEY_EINVAL;
 
+    /* Always clear the output before any purpose or lookup rejection. */
     *public_key = 0;
+    if (purpose != PROS_INIT_KEY_PURPOSE_INIT_IMAGE &&
+        purpose != PROS_INIT_KEY_PURPOSE_NATIVE_APP &&
+        purpose != PROS_INIT_KEY_PURPOSE_DRIVER &&
+        purpose != PROS_INIT_KEY_PURPOSE_PACKAGE)
+        return PROS_INIT_TRUST_KEY_EINVAL;
 
     for (uint32_t i = 0u; i != PROS_INIT_TRUST_KEY_COUNT; ++i) {
         const struct pros_init_trust_key *entry = &kernel_trust_keys[i];
@@ -314,6 +319,19 @@ int pros_init_trust_store_selftest(void)
         policy.delegable_syscall_ceiling != INIT_POLICY_DELEGABLE_SYSCALLS ||
         policy.public_key != project_key)
         return -10;
+
+    /* The immutable init signer must never authenticate native applications. */
+    const uint8_t *app_purpose_key = (const uint8_t *)1;
+    if (pros_init_trust_key_lookup(
+            project_key_id, PROS_INIT_KEY_PURPOSE_NATIVE_APP,
+            &app_purpose_key) != PROS_INIT_TRUST_KEY_WRONG_PURPOSE ||
+        app_purpose_key != 0)
+        return -19;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP, 1u,
+            0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_PURPOSE)
+        return -20;
     if (pros_init_artifact_policy_lookup(
             unknown_key_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
