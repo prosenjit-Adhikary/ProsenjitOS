@@ -1105,11 +1105,12 @@ static void process_exit_worker_entry(void)
         struct pros_process_exit_job job = {0};
         uint64_t flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
         if (process_exit_queue_count == 0u) {
-            if (thread_block(&process_exit_queue) != 0) {
-                pros_ticket_lock_release(&process_exit_queue_lock, flags);
-                __asm__ volatile ("sti; hlt; cli" ::: "memory");
-                continue;
-            }
+            /*
+             * Keep the kernel worker as the current RUNNING kernel thread
+             * while idle. The interrupt scheduler, not cooperative C context
+             * switching, is the only path that may select a CPL3 thread.
+             * Enqueuers publish the job before sending a reschedule IPI.
+             */
             pros_ticket_lock_release(&process_exit_queue_lock, flags);
             __asm__ volatile ("sti; hlt; cli" ::: "memory");
             continue;
@@ -1147,7 +1148,6 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
 {
     struct pros_thread *current;
     uint64_t registry_flags, queue_flags;
-    uint8_t wake_worker = 0u;
     if (!process || !process_exit_worker_initialized ||
         !process_registry_cpu_allowed())
         return -1;
@@ -1193,12 +1193,11 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     process_exit_queue_tail =
         (process_exit_queue_tail + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
     ++process_exit_queue_count;
-    wake_worker = 1u;
     pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
     pros_ticket_lock_release(&process_registry_lock, registry_flags);
-
-    if (wake_worker)
-        (void)thread_wake(&process_exit_worker_thread);
+#ifndef PROSENJIT_HOST_TEST
+    (void)pros_smp_ipi_kick_online_cpus();
+#endif
     return 0;
 }
 
