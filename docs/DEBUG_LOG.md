@@ -2646,3 +2646,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a TEST_BOOT self-test that issues a NATIVE_APP-purpose snapshot, verifies that consuming it as INIT_IMAGE is rejected and retires its token/pin, then issues and successfully consumes a fresh NATIVE_APP token through the same pin/snapshot transfer path. It uses the test-only token primitive and does not add or provision any production application signing key.
 - Production trust remains fail-closed: the current trust-policy table has no NATIVE_APP artifact/key policy, and the INIT_IMAGE public key remains purpose-restricted. This change does not enable application launch or reuse the /init key.
 - Changes: kernel/init_manifest.c, kernel/include/init_manifest.h. Exact-head Build/Boot and Security Architecture validation required; no pass is claimed before completion.
+
+## 2027-01-01 — Production trust-store self-test symbol leak
+
+- Exact production-link validation found the test-only symbol pros_init_trust_store_selftest in the production ELF. The function body and public declaration were not guarded by PROSENJIT_TEST_BOOT, even though the only call site was guarded.
+- Wrapped the self-test definition and declaration in #if defined(PROSENJIT_TEST_BOOT). Production trust lookup and artifact-policy code remain compiled; only the test fixture entry point is excluded.
+- Applied the same correction to the parallel PR #1039 trust-store branch so the production-link gate cannot regress there.
+- Exact-head production-link and full Build/Boot reruns are required; the earlier run failed at the production symbol audit and is not a pass.
