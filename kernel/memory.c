@@ -484,11 +484,13 @@ static int physical_page_is_user_mappable_impl(uint64_t physical_address) {
     return (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))) != 0;
 }
 
-static void physical_page_free_impl(uint64_t physical_address) {
-    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0) return;
+static int physical_page_free_impl(uint64_t physical_address) {
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
+        return -1;
 
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page)) return;
+    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page))
+        return -1;
 
     user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
     bitmap_set(page);
@@ -497,6 +499,7 @@ static void physical_page_free_impl(uint64_t physical_address) {
          page >= BOOTSTRAP_MAX_PAGES))
         allocation_hint_page = page;
     ++free_pages;
+    return 0;
 }
 
 static int physical_memory_extent_managed_pages_impl(uint64_t physical_base,
@@ -648,11 +651,17 @@ int physical_page_is_user_mappable(uint64_t physical_address)
     return result;
 }
 
-void physical_page_free(uint64_t physical_address)
+int physical_page_free_checked(uint64_t physical_address)
 {
     uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
-    physical_page_free_impl(physical_address);
+    int rc = physical_page_free_impl(physical_address);
     pros_ticket_lock_release(&pmm_lock, irq);
+    return rc;
+}
+
+void physical_page_free(uint64_t physical_address)
+{
+    (void)physical_page_free_checked(physical_address);
 }
 
 uint64_t physical_memory_total_pages(void)
