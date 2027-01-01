@@ -32,7 +32,7 @@ pem_key = der[len(SPKI_PREFIX):]
 
 source = SOURCE_PATH.read_text(encoding="utf-8")
 match = re.search(
-    r"kernel_trust_keys\[\]\s*=\s*\{\s*\{\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}",
+    r"kernel_trust_keys\[\]\s*=\s*\{\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}",
     source,
     re.DOTALL,
 )
