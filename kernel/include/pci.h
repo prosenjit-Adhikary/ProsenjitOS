@@ -102,6 +102,11 @@ int pci_enable_memory_space(const struct pros_pci_device *device);
 int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
                               const struct pros_pci_bar *bar,
                               struct pros_pci_mmio_bar *mapped);
+/* Map only the first xHCI bootstrap page from a read-only assigned BAR snapshot. */
+int pci_map_mmio_bar_bootstrap_page(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped);
 /* Map a memory BAR uncached; this does not enable bus mastering or DMA. */
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped);
