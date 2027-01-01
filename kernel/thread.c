@@ -2561,6 +2561,54 @@ int thread_kernel_selftest(void) {
         !thread_kernel_stack_valid(&probe))
         return -3;
 
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * N-17 regression: a stack-page unmap failure after one page has already
+     * been safely invalidated/freed must retain the thread record and every
+     * remaining frame. A later retry must finish without double-free.
+     */
+    {
+        static struct pros_thread partial_probe;
+        uint64_t stack_base, first_page, second_page;
+        int registered = 0;
+        uint64_t registry_flags;
+        if (partial_probe.registry_next || partial_probe.kernel_stack_base ||
+            thread_init_kernel(&partial_probe, UINT64_MAX - 12u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -15;
+        stack_base = (uint64_t)(uintptr_t)partial_probe.kernel_stack_base;
+        first_page = partial_probe.kernel_stack_pages[0];
+        second_page = partial_probe.kernel_stack_pages[1];
+        partial_probe.state = PROS_THREAD_DEAD;
+        thread_test_fail_stack_unmap_once(1u);
+        if (thread_reap_kernel(&partial_probe) == 0)
+            return -16;
+        registry_flags = thread_registry_lock_acquire();
+        for (struct pros_thread *it = thread_registry; it;
+             it = it->registry_next)
+            if (it == &partial_probe) {
+                registered = 1;
+                break;
+            }
+        thread_registry_lock_release(registry_flags);
+        if (!registered || !partial_probe.kernel_stack_base ||
+            partial_probe.kernel_stack_pages[0] != 0u ||
+            partial_probe.kernel_stack_pages[1] != second_page ||
+            paging_translate(stack_base) != 0u ||
+            paging_translate(stack_base + PROSENJIT_PAGE_SIZE) != second_page ||
+            physical_page_is_allocated(first_page) ||
+            !physical_page_is_allocated(second_page) ||
+            partial_probe.kernel_stack_unmapped_mask != 0u ||
+            partial_probe.kernel_stack_tlb_ticket.magic != 0u)
+            return -17;
+        if (thread_reap_kernel(&partial_probe) != 0 ||
+            partial_probe.kernel_stack_base ||
+            partial_probe.kernel_stack_size ||
+            partial_probe.registry_next)
+            return -18;
+    }
+#endif
+
     /*
      * The trusted native init path must win the BSP's first dequeue even when
      * ordinary bootstrap work is already queued. Exercise head insertion and
