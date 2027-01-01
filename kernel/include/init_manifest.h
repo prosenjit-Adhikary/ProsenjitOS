@@ -119,6 +119,13 @@ int pros_init_manifest_authorize(
     uint8_t *image, uint64_t image_length,
     struct pros_init_authorization *authorization);
 /*
+ * Retire an authorization that was issued but not consumed by the loader.
+ * This releases its immutable image snapshot and retained process reference.
+ * It is safe to call with an empty or already-consumed handle.
+ */
+void pros_init_authorization_clear(
+    struct pros_init_authorization *authorization);
+/*
  * Consume the one-shot authorization and transfer both the retained process
  * reference and the private verified-image snapshot to the caller. The caller
  * maps only verified_image_out, then frees that buffer and releases the
