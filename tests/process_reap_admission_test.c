@@ -201,6 +201,19 @@ struct pros_thread *thread_current(void)
     return 0;
 }
 
+int thread_wake(struct pros_thread *thread)
+{
+    /* No synthetic child installs a waiter thread in this host test. */
+    return thread ? -1 : 0;
+}
+
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *snapshot)
+{
+    /* Spawn-slot snapshots are never created by this direct process API test. */
+    if (snapshot && (snapshot->data || snapshot->size))
+        __builtin_trap();
+}
+
 int thread_process_has_live(const struct pros_process *process)
 {
     (void)process;
