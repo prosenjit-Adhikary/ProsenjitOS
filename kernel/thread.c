@@ -2343,6 +2343,12 @@ int thread_kernel_selftest(void) {
      */
     static struct pros_process staged_probe_process;
     static struct pros_interrupt_frame wake_frame;
+    /*
+     * process_state() deliberately reports unregistered objects as DEAD.
+     * Keep this fixture outside the process registry and verify that an
+     * unregistered owner cannot be woken or have its saved syscall frame
+     * modified. NEW-process admission is covered by process registry tests.
+     */
     __atomic_store_n(&staged_probe_process.state, PROS_PROCESS_NEW,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&staged_probe_process.reaping, 0u, __ATOMIC_RELEASE);
@@ -2361,7 +2367,7 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    if (process_state(&staged_probe_process) != PROS_PROCESS_NEW ||
+    if (process_state(&staged_probe_process) != PROS_PROCESS_DEAD ||
         thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
