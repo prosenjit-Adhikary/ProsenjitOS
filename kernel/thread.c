@@ -2284,44 +2284,56 @@ int thread_kernel_selftest(void) {
      * new enum value cannot become runnable by default.
      */
     {
+        static struct pros_process runnable_probe_process;
         static const uint8_t denied_exec_states[] = {
             PROS_EXEC_LOADING, PROS_EXEC_AUTHORIZED, PROS_EXEC_PUBLISHING,
             PROS_EXEC_UNLOADING, PROS_EXEC_POISONED, UINT8_MAX
         };
-        uint8_t saved_exec_state = process_exec_state(saved_process);
-        probe.process = saved_process;
+
+        /*
+         * The real bootstrap init process is intentionally NEW at this point.
+         * Use a separate READY fixture to test the execution-state predicate
+         * without weakening the production NEW-process admission rule.
+         */
+        atomic_store_explicit(&runnable_probe_process.state,
+                              PROS_PROCESS_READY, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.reaping, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        probe.process = &runnable_probe_process;
         probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
 
         for (uint32_t i = 0u;
              i < sizeof(denied_exec_states) / sizeof(denied_exec_states[0]);
              ++i) {
-            atomic_store_explicit(&saved_process->exec_state,
+            atomic_store_explicit(&runnable_probe_process.exec_state,
                                   denied_exec_states[i], memory_order_release);
             if (thread_process_runnable(&probe) ||
                 thread_ineligible_state(&probe) != PROS_THREAD_DEAD) {
-                atomic_store_explicit(&saved_process->exec_state,
-                                      saved_exec_state, memory_order_release);
+                atomic_store_explicit(&runnable_probe_process.exec_state,
+                                      PROS_EXEC_EMPTY, memory_order_release);
                 return -11;
             }
         }
 
-        atomic_store_explicit(&saved_process->exec_state, PROS_EXEC_EMPTY,
-                              memory_order_release);
-        if (!thread_process_runnable(&probe)) {
-            atomic_store_explicit(&saved_process->exec_state,
-                                  saved_exec_state, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        if (!thread_process_runnable(&probe))
             return -12;
-        }
-        atomic_store_explicit(&saved_process->exec_state, PROS_EXEC_SPENT,
-                              memory_order_release);
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_SPENT, memory_order_release);
         if (!thread_process_runnable(&probe)) {
-            atomic_store_explicit(&saved_process->exec_state,
-                                  saved_exec_state, memory_order_release);
+            atomic_store_explicit(&runnable_probe_process.exec_state,
+                                  PROS_EXEC_EMPTY, memory_order_release);
             return -13;
         }
 
-        atomic_store_explicit(&saved_process->exec_state, saved_exec_state,
-                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
         probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     }
 
