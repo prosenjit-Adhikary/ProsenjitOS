@@ -1785,6 +1785,18 @@ int process_spawn_path(struct pros_process *parent,
     if (rc != PROS_VFS_OK)
         goto spawn_finish;
     slot->manifest_open = 1u;
+    /*
+     * The detached application manifest is a canonical fixed-size object.
+     * Reject both truncation and trailing bytes at the VFS boundary rather
+     * than reading only the prefix and accidentally authenticating a
+     * non-canonical file whose suffix was ignored.
+     */
+    if (!slot->manifest_file.vnode ||
+        slot->manifest_file.vnode->type != PROS_VFS_NODE_FILE ||
+        slot->manifest_file.vnode->size != sizeof(slot->manifest_bytes)) {
+        rc = PROS_VFS_EIO;
+        goto spawn_finish;
+    }
     {
         uint32_t total = 0u;
         while (total < sizeof(slot->manifest_bytes)) {
