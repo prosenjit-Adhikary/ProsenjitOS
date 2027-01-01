@@ -2687,3 +2687,7 @@ leaking the snapshot or retaining stale manifest bytes across slot reuse.
 - The offline manifest generator and host tests now produce and verify the v2 NATIVE_APP domain, require a nonzero artifact ID, and cover capability-mask bounds and INIT_IMAGE-domain rejection.
 - Removed the test-only publisher key fixture from the host build. This keeps the application publisher keyring empty even in the host manifest test binary; the signing utility's generated ephemeral test key is not installed into the kernel.
 - This is source integration only. Exact-head host tests, kernel build, boot, BIOS/UEFI, and SMP checks must pass before the migration is accepted. Production NATIVE_APP remains fail-closed.
+
+- Added a process-bound, one-shot NATIVE_APP authorization registry. Issuance verifies the manifest and retains an immutable kernel-owned image snapshot; consume validates the exact staged process and source-image digest, transfers the snapshot/reference once, and wipes/releases on failure or clear.
+- Routed staged application spawn through the one-shot authorization and an authorized ELF entry point. The loader maps only the consumed snapshot; rollback clears any token not consumed.
+- Production publisher trust and artifact policy remain empty/fail-closed. These new launch-path APIs cannot authorize an application until independent policy provisioning is reviewed.
