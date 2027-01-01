@@ -95,6 +95,7 @@ int process_wait_block_current(struct pros_process *parent, uint64_t pid,
                                struct pros_thread *thread,
                                int32_t *exit_code, uint8_t *blocked_out);
 void process_cancel_child_wait(struct pros_thread *thread);
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token);
 int process_spawn_path(struct pros_process *parent,
                        const char *image_path,
                        const char *manifest_path,
