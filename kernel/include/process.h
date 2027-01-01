@@ -127,6 +127,11 @@ int process_set_execution_authority(struct pros_process *process,
                                     uint64_t delegable_capabilities,
                                     uint64_t held_syscalls,
                                     uint64_t delegable_syscalls);
+/* Apply a parent-delegated, non-delegable v1 child authority. */
+int process_set_child_execution_authority(struct pros_process *parent,
+                                          struct pros_process *child,
+                                          uint64_t held_capabilities,
+                                          uint64_t held_syscalls);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);
 int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
