@@ -23,10 +23,26 @@ on:
   pull_request:
     paths:
       - "user/pkg/**"
+      - "kernel/package_manager.c"
+      - "kernel/include/package_manager.h"
+      - "kernel/pkg_selftest.c"
+      - "kernel/include/pkg_fixtures.h"
+      - "kernel/include/pkg_selftest.h"
+      - "kernel/kernel.c"
+      - "kernel/prosenjitfs.c"
+      - "kernel/vfs.c"
+      - "kernel/block.c"
+      - "kernel/rootfs.c"
+      - "kernel/include/rootfs.h"
+      - "Makefile"
       - "tools/pxpkg.c"
       - "tests/pkg_test.c"
+      - "tests/pkg_durability_test.c"
+      - "tests/pkg_durability_stubs.c"
       - "scripts/pxpkg_build.py"
       - "scripts/test_pkg.sh"
+      - "scripts/test_pkg_durability.sh"
+      - "scripts/gen_pkg_fixtures.sh"
       - ".github/workflows/pkg.yml"
   workflow_dispatch:
 
