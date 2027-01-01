@@ -24,18 +24,16 @@
  * v2 canonical prefix layout:
  *   0..91   common identity, image digest, ABI, release sequence and signer
  *   92..107 immutable 16-byte artifact identity
- *   108..111 requested held capability bits (u32)
- *   112..115 requested delegable capability bits (u32)
- *   116..119 requested syscall bits (u32; bit N-1 names syscall N)
- *   120..127 reserved and required zero
+ *   108..115 requested held capability bits (u64)
+ *   116..123 requested syscall bits (u64; bit N-1 names syscall N)
+ *   124..127 reserved and required zero
  *   128..191 Ed25519 signature over domain-tag || bytes[0..127]
  */
 #define PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES 16u
 #define PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET 92u
 #define PROS_INIT_MANIFEST_HELD_CAPS_OFFSET 108u
-#define PROS_INIT_MANIFEST_DELEGABLE_CAPS_OFFSET 112u
 #define PROS_INIT_MANIFEST_SYSCALLS_OFFSET 116u
-#define PROS_INIT_MANIFEST_RESERVED_OFFSET 120u
+#define PROS_INIT_MANIFEST_RESERVED_OFFSET 124u
 #define PROS_INIT_MANIFEST_SIGNATURE_OFFSET 128u
 #define PROS_INIT_MANIFEST_BYTES 192u
 #define PROS_INIT_MANIFEST_MAX_IMAGE_BYTES (64u * 1024u * 1024u)
@@ -82,9 +80,8 @@ struct pros_init_manifest {
     const uint8_t *key_id;
     const uint8_t *image_sha256;
     const uint8_t *artifact_id;
-    uint32_t requested_held_capabilities;
-    uint32_t requested_delegable_capabilities;
-    uint32_t requested_syscalls;
+    uint64_t requested_held_capabilities;
+    uint64_t requested_syscalls;
     const uint8_t *signature;
     const uint8_t *canonical_bytes;
     uint32_t canonical_length;
