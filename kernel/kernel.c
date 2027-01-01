@@ -2292,7 +2292,7 @@ static uint32_t kernel_exec_race_submit_worker_request(void)
                         __ATOMIC_RELAXED) + 1u;
     if (sequence == 0u)
         return 0u;
-    __atomic_store_n(&kernel_exec_race_worker_result, INT32_MIN,
+    __atomic_store_n(&kernel_exec_race_worker_result, (-2147483647 - 1),
                      __ATOMIC_RELAXED);
     __atomic_store_n(&kernel_exec_race_request_sequence, sequence,
                      __ATOMIC_RELEASE);
@@ -2333,8 +2333,10 @@ void kernel_exec_race_after_user_claim(struct pros_process *process)
     if (!process || process != kernel_exec_race_target_process)
         return;
     mode = __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE);
-    if (mode != KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD &&
-        mode != KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT)
+    if ((mode != KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD &&
+         mode != KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT) ||
+        __atomic_load_n(&kernel_exec_race_pause_user_claim,
+                        __ATOMIC_ACQUIRE) == 0u)
         return;
     __atomic_store_n(&kernel_exec_race_user_claim_paused, 1u,
                      __ATOMIC_RELEASE);
@@ -2473,7 +2475,7 @@ static int kernel_exec_race_reap_child(
     uint64_t pid, int32_t exit_code)
 {
     uint64_t irq_flags;
-    int32_t observed = INT32_MIN;
+    int32_t observed = (-2147483647 - 1);
     int rc = 0;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
     if (process_state(child) != PROS_PROCESS_ZOMBIE &&
@@ -2551,6 +2553,7 @@ static int kernel_smp_runtime_exec_trust_race_verify(
     struct pros_thread *user_thread = &kernel_exec_race_user_threads[0];
     struct pros_elf_load_result loaded = {0};
     uint64_t sequence = 0u;
+    uint32_t previous_sequence = 0u, dispatch_sequence = 0u;
     int rc = kernel_exec_race_prepare_child(
         parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 1u,
         image, image_size, &loaded);
@@ -2638,11 +2641,16 @@ static int kernel_smp_runtime_exec_trust_race_verify(
             child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 3u,
             KERNEL_EXEC_RACE_MODE_UNLOAD_WINS, 0) != 0)
         return -20;
+    previous_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
     unload_rc = pros_elf_unload(child, &loaded);
+    dispatch_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
     if (unload_rc != PROS_ELF_OK ||
-        kernel_exec_race_wait_worker(
-            __atomic_load_n(&kernel_exec_race_request_sequence,
-                            __ATOMIC_ACQUIRE)) != 0 ||
+        dispatch_sequence != previous_sequence + 1u ||
+        __atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != dispatch_sequence ||
+        kernel_exec_race_wait_worker(dispatch_sequence) != 0 ||
         __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
         process_exec_state(child) != PROS_EXEC_EMPTY ||
         child->user_entry != 0u || child->user_stack_top != 0u ||
@@ -2666,11 +2674,17 @@ static int kernel_smp_runtime_exec_trust_race_verify(
             child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 4u,
             KERNEL_EXEC_RACE_MODE_EXIT_WINS, 0) != 0)
         return -23;
+    previous_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
     if (kernel_exec_race_reap_child(parent, child,
-            KERNEL_EXEC_RACE_TEST_PID_BASE + 4u, 204) != 0 ||
-        kernel_exec_race_wait_worker(
-            __atomic_load_n(&kernel_exec_race_request_sequence,
-                            __ATOMIC_ACQUIRE)) != 0 ||
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 4u, 204) != 0)
+        return -24;
+    dispatch_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    if (dispatch_sequence != previous_sequence + 1u ||
+        __atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != dispatch_sequence ||
+        kernel_exec_race_wait_worker(dispatch_sequence) != 0 ||
         __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
         user_thread->registry_next || user_thread->kernel_stack_base ||
         __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
@@ -2695,8 +2709,7 @@ static int kernel_smp_runtime_exec_trust_race_verify(
 
     serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU=");
     serial_hex64(target_id);
-    serial_write("
-");
+    serial_write("\n");
     return (int)target_id + 1;
 }
 
