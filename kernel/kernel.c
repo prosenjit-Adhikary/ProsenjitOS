@@ -3797,11 +3797,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: /init filesystem-boundary negative self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     if (pros_init_trust_store_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR immutable init trust-store self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: immutable init trust-store self-test passed\n");
+#endif
 
     if (block_device_selftest() != PROS_BLOCK_OK) {
         serial_write("ProsenjitOS: ERROR block storage health self-test failed\n");
