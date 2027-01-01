@@ -105,6 +105,54 @@ static int test_elf_entry_admission(void)
     CHECK(!elf_entry_is_executable(&header, ph, 129u));
     return 0;
 }
+static int test_find_uefi_transition_symbol(void)
+{
+    static uint8_t elf_bytes[512] __attribute__((aligned(8)));
+    static const char strings[] = "\\0uefi_enter_legacy32";
+    struct elf64_header *header = (struct elf64_header *)(void *)elf_bytes;
+    struct elf64_shdr *sections =
+        (struct elf64_shdr *)(void *)(elf_bytes + 64u);
+    struct elf64_sym *symbols =
+        (struct elf64_sym *)(void *)(elf_bytes + 256u);
+    uint64_t entry = UINT64_MAX;
+
+    memset(elf_bytes, 0, sizeof(elf_bytes));
+    header->shoff = 64u;
+    header->shentsize = sizeof(*sections);
+    header->shnum = 3u;
+    header->shstrndx = 0u;
+
+    sections[1].type = 2u; /* SHT_SYMTAB */
+    sections[1].offset = 256u;
+    sections[1].size = 2u * sizeof(*symbols);
+    sections[1].link = 2u;
+    sections[1].entsize = sizeof(*symbols);
+    sections[2].type = 3u; /* SHT_STRTAB */
+    sections[2].offset = 384u;
+    sections[2].size = sizeof(strings);
+    memcpy(elf_bytes + sections[2].offset, strings, sizeof(strings));
+
+    symbols[1].name = 1u;
+    symbols[1].info = 2u; /* STT_FUNC */
+    symbols[1].shndx = 1u;
+    symbols[1].value = 0x00101234u;
+    CHECK(find_uefi_entry(elf_bytes, sizeof(elf_bytes), header, &entry));
+    CHECK(entry == 0x00101234u);
+
+    /* A data object with the same spelling is never a handoff entry. */
+    entry = UINT64_MAX;
+    symbols[1].info = 1u; /* STT_OBJECT */
+    CHECK(!find_uefi_entry(elf_bytes, sizeof(elf_bytes), header, &entry));
+    CHECK(entry == UINT64_MAX);
+
+    /* Undefined symbols are not valid transition targets. */
+    symbols[1].info = 2u;
+    symbols[1].shndx = 0u;
+    CHECK(!find_uefi_entry(elf_bytes, sizeof(elf_bytes), header, &entry));
+    CHECK(entry == UINT64_MAX);
+    return 0;
+}
+
 static int test_elf_loader_image_overlap(void)
 {
     struct elf64_phdr ph[2] = {0};
@@ -377,6 +425,7 @@ static int test_device_path_copy(void)
 int main(void)
 {
     CHECK(test_elf_entry_admission() == 0);
+    CHECK(test_find_uefi_transition_symbol() == 0);
     CHECK(test_elf_loader_image_overlap() == 0);
     CHECK(test_descriptor_classification() == 0);
     CHECK(test_boot_v1_normalization() == 0);
