@@ -25,11 +25,14 @@
 #define PROS_VFS_ENOSPC -14
 #define PROS_VFS_ECORRUPT -15
 #define PROS_VFS_ESTALE  -16
+#define PROS_VFS_ENOMEM  -17
 #define PROS_VFS_O_READ  (1u << 0)
 #define PROS_VFS_O_WRITE (1u << 1)
 #define PROS_VFS_O_DIRECTORY (1u << 2)
 #define PROS_VFS_O_CREATE    (1u << 3)
 #define PROS_VFS_O_APPEND    (1u << 4)
+/* Require execute permission at open; pair with O_READ when staging image bytes. */
+#define PROS_VFS_O_EXEC      (1u << 5)
 
 enum pros_filesystem_type {
     PROS_FS_UNKNOWN = 0,
@@ -106,6 +109,9 @@ struct pros_vfs_vnode_ops {
     /* Persist a validated metadata update; unsupported providers leave it NULL. */
     int (*set_metadata)(struct pros_vfs_vnode *, const struct pros_vfs_metadata *,
                         uint8_t fields);
+    /* Return nonzero when two live vnodes identify the same provider object. */
+    int (*same_node)(const struct pros_vfs_vnode *,
+                     const struct pros_vfs_vnode *);
 };
 
 struct pros_vfs_file_ops {
@@ -215,6 +221,42 @@ int vfs_process_path_lookup(struct pros_vfs_mount *,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,
                             const char *, struct pros_vfs_vnode **);
+/*
+ * Resolve a process-root/cwd chdir target and keep the mount namespace gate
+ * held on success until the caller commits cwd and calls lookup_end().
+ */
+int vfs_process_chdir_lookup(struct pros_vfs_mount *,
+                             struct pros_vfs_vnode *process_root,
+                             struct pros_vfs_vnode *process_cwd,
+                             const char *, struct pros_vfs_vnode **);
+void vfs_process_chdir_lookup_end(struct pros_vfs_mount *);
+/* Open a directory through a process-root/cwd view; caller owns dir storage. */
+int vfs_process_dir_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, struct pros_vfs_dir *);
+/* Open a regular file relative to process root/cwd; O_CREATE is confined to that view. */
+int vfs_process_file_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, uint32_t, struct pros_vfs_file *);
+/* Process-root-confined namespace mutations; paths are absolute to root or relative to cwd. */
+int vfs_process_mkdir(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                      struct pros_vfs_vnode *, const char *);
+int vfs_process_unlink(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                       struct pros_vfs_vnode *, const char *);
+int vfs_process_rmdir(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                      struct pros_vfs_vnode *, const char *);
+/*
+ * Kernel-internal process open with identity copied from a validated process
+ * object. Never pass credentials originating in user memory.
+ */
+int vfs_process_file_open_as(struct pros_vfs_mount *,
+                             struct pros_vfs_vnode *process_root,
+                             struct pros_vfs_vnode *process_cwd,
+                             const char *, uint32_t,
+                             const struct pros_vfs_credentials *,
+                             struct pros_vfs_file *);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
@@ -262,6 +304,9 @@ struct pros_vfs_dir {
 int vfs_file_init(struct pros_vfs_file *, struct pros_vfs_mount *,
                   const struct pros_vfs_file_ops *, void *, uint32_t);
 int vfs_file_read(struct pros_vfs_file *, void *, uint32_t, uint32_t *);
+/* Trusted kernel read for a handle opened with the same captured identity. */
+int vfs_file_read_as(struct pros_vfs_file *, void *, uint32_t, uint32_t *,
+                     const struct pros_vfs_credentials *);
 int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);

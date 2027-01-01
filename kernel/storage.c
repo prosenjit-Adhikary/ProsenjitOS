@@ -113,6 +113,7 @@ int pros_storage_discover(struct pros_block_device *device,
 struct storage_test_disk {
     uint8_t sectors[STORAGE_TEST_SECTORS * 512u];
     uint64_t fail_read_lba;
+    uint32_t fail_read_lba_skip;
 };
 
 static int storage_test_read(struct pros_block_device *device,
@@ -125,8 +126,12 @@ static int storage_test_read(struct pros_block_device *device,
         count > STORAGE_TEST_SECTORS - lba)
         return PROS_BLOCK_EINVAL;
     if (disk->fail_read_lba >= lba &&
-        disk->fail_read_lba - lba < count)
-        return PROS_BLOCK_EIO;
+        disk->fail_read_lba - lba < count) {
+        if (disk->fail_read_lba_skip != 0u)
+            --disk->fail_read_lba_skip;
+        else
+            return PROS_BLOCK_EIO;
+    }
 
     for (uint32_t i = 0u; i < count * 512u; ++i)
         ((uint8_t *)buffer)[i] = disk->sectors[lba * 512u + i];
@@ -595,6 +600,24 @@ int pros_storage_selftest(void)
             selected.first_lba != 1u ||
             selected.sector_count != 512u)
             return -20;
+
+        /*
+         * Fail the second read of the selected partition's primary
+         * superblock: selection has already succeeded, so this exercises
+         * the mount-failure rollback path rather than selector rejection.
+         * A failed mount must leave no globally published root and must
+         * release the storage mount state so a clean retry can succeed.
+         */
+        disk.fail_read_lba = 1u;
+        disk.fail_read_lba_skip = 1u;
+        if (pros_storage_mount_native_root(&device) != PROS_STORAGE_EIO)
+            return -21;
+        if (pros_rootfs_snapshot_acquire(&held_snapshot) !=
+            PROS_ROOTFS_ENOENT)
+            return -22;
+        disk.fail_read_lba = UINT64_MAX;
+        disk.fail_read_lba_skip = 0u;
+
         if (pros_storage_mount_native_root(&device) != PROS_STORAGE_OK)
             return -13;
         if (pros_storage_mount_native_root(&device) != PROS_STORAGE_EBUSY)

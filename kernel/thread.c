@@ -543,9 +543,9 @@ static uint64_t thread_active_kernel_stack_top(void)
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
-#define PROS_THREAD_STACK_SLOT_PAGES 6ULL
+#define PROS_THREAD_STACK_SLOT_PAGES 10ULL
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
-#define PROS_THREAD_STACK_PAGE_COUNT 4u
+#define PROS_THREAD_STACK_PAGE_COUNT 8u
 
 /* Stack-slot reservation is serialized; paging and PMM work stay unlocked. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
@@ -636,7 +636,7 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
     uint64_t expected_base = slot_base + PROSENJIT_PAGE_SIZE;
     if ((uint64_t)(uintptr_t)thread->kernel_stack_base != expected_base ||
         paging_translate(slot_base) != 0u ||
-        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
+        paging_translate(slot_base + 9u * PROSENJIT_PAGE_SIZE) != 0u)
         return 0;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {

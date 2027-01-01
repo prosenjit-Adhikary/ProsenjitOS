@@ -170,6 +170,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
+python3 "$ROOT/tests/test_init_trust_anchor.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
 bash "$ROOT/scripts/test_rootfs_architecture_contract.sh"
@@ -317,6 +318,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     "$ROOT/kernel/object.c" "$ROOT/tests/object_lifetime_test.c" \
     -o "$BUILD/object_lifetime_test"
 "$BUILD/object_lifetime_test"
+bash "$ROOT/scripts/test_file_object_lifetime.sh"
+bash "$ROOT/scripts/test_directory_object_lifetime.sh"
 
 # Process registry/reap admission gate: retained lookup, current-process
 # ownership, thread-attach exclusion and deterministic claim-vs-lookup order.
@@ -387,15 +390,17 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_spac
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/elf_loader.c" -o "$BUILD/obj/elf_loader.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/syscall.c" -o "$BUILD/obj/syscall.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/object.c" -o "$BUILD/obj/object.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/file_object.c" -o "$BUILD/obj/file_object.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/directory_object.c" -o "$BUILD/obj/directory_object.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usercopy.c" -o "$BUILD/obj/usercopy.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ipc.c" -o "$BUILD/obj/ipc.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/process.c" -o "$BUILD/obj/process.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init.c" -o "$BUILD/obj/init.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init_manifest.c" -o "$BUILD/obj/init_manifest.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init_trust_store.c" -o "$BUILD/obj/init_trust_store.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/user/pkg/pkg_format.c" -o "$BUILD/obj/pkg_format.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/user/pkg/pkg_store.c" -o "$BUILD/obj/pkg_store.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/package_manager.c" -o "$BUILD/obj/package_manager.o"
+gcc "${CFLAGS[@]}" -I"$ROOT/user/pkg" -c "$ROOT/user/pkg/pkg_format.c" -o "$BUILD/obj/pkg_format.o"
+gcc "${CFLAGS[@]}" -I"$ROOT/user/pkg" -c "$ROOT/user/pkg/pkg_store.c" -o "$BUILD/obj/pkg_store.o"
+gcc "${CFLAGS[@]}" -I"$ROOT/user/pkg" -c "$ROOT/kernel/package_manager.c" -o "$BUILD/obj/package_manager.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/service_manager.c" -o "$BUILD/obj/service_manager.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/thread.c" -o "$BUILD/obj/thread.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/timer.c" -o "$BUILD/obj/timer.o"
@@ -460,7 +465,7 @@ if [[ "$TEST_BOOT" == "1" ]]; then
     PKG_TEST_OBJS+=("$BUILD/obj/pkg_selftest.o")
 fi
 
-ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_long_mode_transition.o" "$BUILD/obj/ap_trampoline_blob.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/dma.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/smp_ipi.o" "$BUILD/obj/tlb_shootdown.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o" "$BUILD/obj/ap_cpu_prepare.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/init_manifest.o" "$BUILD/obj/init_trust_store.o" "$BUILD/obj/pkg_format.o" "$BUILD/obj/pkg_store.o" "$BUILD/obj/package_manager.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o" "$BUILD/obj/usb_hid.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/rootfs.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o" "${PKG_TEST_OBJS[@]}"
+ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_long_mode_transition.o" "$BUILD/obj/ap_trampoline_blob.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/dma.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/smp_ipi.o" "$BUILD/obj/tlb_shootdown.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o" "$BUILD/obj/ap_cpu_prepare.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/file_object.o" "$BUILD/obj/directory_object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/init_manifest.o" "$BUILD/obj/init_trust_store.o" "$BUILD/obj/pkg_format.o" "$BUILD/obj/pkg_store.o" "$BUILD/obj/package_manager.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o" "$BUILD/obj/usb_hid.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/rootfs.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o" "${PKG_TEST_OBJS[@]}"
 
 # Keep a narrow diagnostic for the last known ISO #GP address. This does not
 # affect the image; it makes the exact faulting symbol/instruction visible in

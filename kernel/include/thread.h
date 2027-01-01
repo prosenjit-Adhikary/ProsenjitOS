@@ -75,7 +75,7 @@ struct pros_thread {
     /* Owned supervisor-only kernel stack; released by process wait/reap. */
     void *kernel_stack_base;
     uint64_t kernel_stack_size;
-    uint64_t kernel_stack_pages[4];
+    uint64_t kernel_stack_pages[8];
     uint32_t kernel_stack_slot;
     /* User FS_BASE/GS_BASE state is saved/restored with scheduler switches. */
     struct pros_user_segment_state user_segments;
@@ -92,7 +92,7 @@ _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 336,
 _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
                "thread_start_trampoline kernel stack size ABI offset changed");
 
-#define PROS_THREAD_KERNEL_STACK_SIZE 16384u
+#define PROS_THREAD_KERNEL_STACK_SIZE 32768u
 
 int thread_manager_init(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
