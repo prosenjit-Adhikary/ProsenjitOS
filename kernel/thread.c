@@ -1742,8 +1742,7 @@ int thread_reap_process(struct pros_process *process)
             }
             uint64_t stack_top = stack_base + thread->kernel_stack_size;
             if (active_tss_stack == stack_top ||
-                (rsp >= stack_base && rsp < stack_top) ||
-                !thread_kernel_stack_valid(thread)) {
+                (rsp >= stack_base && rsp < stack_top)) {
                 valid = 0;
                 break;
             }
@@ -1837,8 +1836,7 @@ int thread_reap_kernel(struct pros_thread *thread)
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         thread_is_queued_locked(thread) ||
-        thread_stack_active_on_any_cpu(thread) ||
-        !thread_kernel_stack_valid(thread)) {
+        thread_stack_active_on_any_cpu(thread)) {
         thread_runq_lock_release(runq_flags);
         thread_registry_lock_release(registry_flags);
         return -1;
