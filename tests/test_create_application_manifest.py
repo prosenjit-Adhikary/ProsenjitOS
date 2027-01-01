@@ -119,6 +119,15 @@ class ApplicationManifestToolTests(unittest.TestCase):
         self.assertIn("key ID must equal", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_rejects_unknown_abi_capability_and_syscall_bits(self):
+        for option, value in (("--held-capabilities", "0x40"),
+                              ("--syscalls", "0x8000000000000000")):
+            with self.subTest(option=option, value=value):
+                result = self.run_tool(option, value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unknown ABI bits", result.stderr)
+                self.assertFalse(self.output.exists())
+
     def test_rejects_out_of_range_capability_masks(self):
         for option, value in (("--held-capabilities", "-1"),
                               ("--held-capabilities", "0x10000000000000000"),
