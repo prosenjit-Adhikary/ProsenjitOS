@@ -1644,19 +1644,38 @@ int thread_terminate_process(struct pros_process *process) {
     return 0;
 }
 
-int thread_reap_process(struct pros_process *process) {
+static void thread_reinsert_reap_list(struct pros_thread *list)
+{
+    uint64_t registry_flags = thread_registry_lock_acquire();
+    while (list) {
+        struct pros_thread *next = list->registry_next;
+        list->registry_next = thread_registry;
+        thread_registry = list;
+        list = next;
+    }
+    thread_registry_lock_release(registry_flags);
+}
+
+int thread_reap_process(struct pros_process *process)
+{
+    struct pros_thread *reap_list = 0;
     uint64_t registry_flags;
     uint64_t runq_flags;
     int valid = 1;
-    if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    if (!thread_process_reapable(process)) return -1;
+    if (!thread_scheduler_cpu_execution_allowed() || !process ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+            PROS_PROCESS_REAP_IDLE)
+        return -1;
+    if (!thread_process_reapable(process))
+        return -1;
+
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = thread_active_kernel_stack_top();
 
     registry_flags = thread_registry_lock_acquire();
     runq_flags = thread_runq_lock_acquire();
-    /* Revalidate under both locks before changing any registry membership. */
+    /* Revalidate under both admission locks before detaching registry nodes. */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process)
@@ -1681,6 +1700,16 @@ int thread_reap_process(struct pros_process *process) {
                 valid = 0;
                 break;
             }
+        } else if (thread->kernel_stack_size != 0u ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_unmapped_mask != 0u ||
+                   thread->kernel_stack_tlb_ticket.magic != 0u ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            valid = 0;
+            break;
         }
     }
     thread_runq_lock_release(runq_flags);
@@ -1689,6 +1718,12 @@ int thread_reap_process(struct pros_process *process) {
         return -1;
     }
 
+    /*
+     * Detach the dead records while holding only the registry lock. The
+     * process reaping claim has closed new attach/publication; reclaim the
+     * kernel stacks after dropping both registry locks, with ownership
+     * retained in each detached record until every TLB ACK and PMM free passes.
+     */
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -1696,12 +1731,24 @@ int thread_reap_process(struct pros_process *process) {
             link = &thread->registry_next;
             continue;
         }
+        *link = thread->registry_next;
+        thread->registry_next = reap_list;
+        reap_list = thread;
+    }
+    thread_registry_lock_release(registry_flags);
+
+    for (struct pros_thread *thread = reap_list; thread;
+         thread = thread->registry_next) {
         if (thread->kernel_stack_base &&
             thread_kernel_stack_release(thread) != 0) {
-            thread_registry_lock_release(registry_flags);
+            thread_reinsert_reap_list(reap_list);
             return -1;
         }
-        *link = thread->registry_next;
+    }
+
+    while (reap_list) {
+        struct pros_thread *thread = reap_list;
+        reap_list = thread->registry_next;
         thread->registry_next = 0;
         thread->process = 0;
         thread->interrupt_frame = 0;
@@ -1710,21 +1757,24 @@ int thread_reap_process(struct pros_process *process) {
         thread->blocked_object = 0;
         thread->blocked_syscall = 0;
     }
-    thread_registry_lock_release(registry_flags);
     return 0;
 }
-int thread_reap_kernel(struct pros_thread *thread) {
+
+int thread_reap_kernel(struct pros_thread *thread)
+{
     uint64_t registry_flags;
     uint64_t runq_flags;
-    if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    if (!thread)
+    uint64_t rsp;
+    struct pros_thread **link;
+    if (!thread_scheduler_cpu_execution_allowed() || !thread)
         return -1;
 
-    uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
-    if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+    if (!thread->kernel_stack_base ||
+        (uint64_t)(uintptr_t)thread->kernel_stack_base >
+            UINT64_MAX - thread->kernel_stack_size)
         return -1;
+    uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
     uint64_t stack_top = stack_base + thread->kernel_stack_size;
     if (thread_active_kernel_stack_top() == stack_top ||
         (rsp >= stack_base && rsp < stack_top))
@@ -1744,26 +1794,30 @@ int thread_reap_kernel(struct pros_thread *thread) {
         return -1;
     }
 
-    struct pros_thread **link = &thread_registry;
-    while (*link && *link != thread) link = &(*link)->registry_next;
+    link = &thread_registry;
+    while (*link && *link != thread)
+        link = &(*link)->registry_next;
     if (!*link) {
         thread_runq_lock_release(runq_flags);
         thread_registry_lock_release(registry_flags);
         return -1;
     }
-    thread_runq_lock_release(runq_flags);
-    if (thread_kernel_stack_release(thread) != 0) {
-        thread_registry_lock_release(registry_flags);
-        return -1;
-    }
     *link = thread->registry_next;
     thread->registry_next = 0;
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
+
+    /* No registry lock is held while paging, remote TLB, or PMM work runs. */
+    if (thread_kernel_stack_release(thread) != 0) {
+        thread_reinsert_reap_list(thread);
+        return -1;
+    }
+
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
-    thread_registry_lock_release(registry_flags);
     return 0;
 }
 
