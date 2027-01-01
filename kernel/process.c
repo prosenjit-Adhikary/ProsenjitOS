@@ -1721,6 +1721,7 @@ int process_spawn_path(struct pros_process *parent,
     struct pros_vfs_mount *mount = 0;
     struct pros_vfs_vnode *root = 0, *cwd = 0;
     struct pros_app_manifest manifest;
+    struct pros_app_authorization app_authorization = {0};
     struct pros_elf_load_result load_result;
     uint32_t image_path_length, manifest_path_length;
     uint64_t aggregate;
@@ -1876,10 +1877,18 @@ spawn_finish:
         (void)object_release(&parent->object);
         return -6;
     }
-    if (pros_elf_load_with_args(&slot->process, slot->image_snapshot.data,
-            slot->image_snapshot.size, argv, argc, envp, envc,
-            &load_result) != PROS_ELF_OK) {
+    rc = pros_app_manifest_authorize(&manifest, &slot->process,
+        slot->image_snapshot.data, slot->image_snapshot.size,
+        &app_authorization);
+    if (rc != PROS_APP_MANIFEST_OK) {
         rc = -7;
+        goto rollback_spawn;
+    }
+    if (pros_elf_load_app_authorized_with_args(&slot->process,
+            slot->image_snapshot.data, slot->image_snapshot.size,
+            &app_authorization, argv, argc, envp, envc,
+            &load_result) != PROS_ELF_OK) {
+        rc = -8;
         goto rollback_spawn;
     }
     if (thread_init_user(&slot->thread, &slot->process,
@@ -1935,6 +1944,7 @@ spawn_finish:
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     *pid_out = slot->pid;
+    pros_app_authorization_clear(&app_authorization);
     vfs_exec_snapshot_release(&slot->image_snapshot);
     (void)object_release(&parent->object);
     return 0;
