@@ -396,6 +396,22 @@ static int application_trust_key_lookup(
 #endif
 }
 
+/*
+ * Publisher-key presence alone must never authorize arbitrary artifacts or
+ * rights. No reviewed NATIVE_APP artifact-policy records are provisioned yet.
+ * Keep this gate closed until a policy binds artifact ID, release floor, and
+ * held-capability/syscall ceilings to a dedicated publisher key.
+ */
+static int application_artifact_policy_check(
+    const struct pros_app_manifest *manifest)
+{
+    if (!manifest || !manifest->artifact_id ||
+        bytes_are_zero(manifest->artifact_id,
+                       PROS_APP_MANIFEST_ARTIFACT_ID_BYTES))
+        return PROS_APP_MANIFEST_EARTIFACT;
+    return PROS_APP_MANIFEST_EKEY_POLICY;
+}
+
 int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
                             struct pros_app_manifest *manifest)
 {
@@ -486,6 +502,9 @@ int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
         return PROS_APP_MANIFEST_EKEY_UNKNOWN;
     if (trust_rc != PROS_APP_MANIFEST_OK || !public_key)
         return PROS_APP_MANIFEST_EKEY_POLICY;
+    int policy_rc = application_artifact_policy_check(&parsed);
+    if (policy_rc != PROS_APP_MANIFEST_OK)
+        return policy_rc;
 
     uint32_t message_length = (uint32_t)sizeof(domain) +
                               PROS_APP_MANIFEST_SIGNATURE_OFFSET;
