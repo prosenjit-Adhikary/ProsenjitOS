@@ -1314,6 +1314,41 @@ static int pci_bar_transaction_selftest(void)
         pci_config_unlock(flags);
     }
 
+    /* Reject a missing/mismatched quiescence proof before touching config space. */
+    {
+        uint8_t *proof_bits[] = {
+            &proof.ownership_claimed,
+            &proof.bus_master_disabled,
+            &proof.device_halted
+        };
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            uint8_t saved = *proof_bits[i];
+            pci_test_config_init(&model, 0u, 0u, 0u);
+            *proof_bits[i] = 0u;
+            bar.base = 0x12345000u;
+            bar.size = 0x1000u;
+            if (pci_get_bar_quiesced(&device, 0u, &proof, &bar) !=
+                    PROS_PCI_EINVAL ||
+                bar.base != 0u || bar.size != 0u ||
+                model.operation_count != 0u) {
+                result = -43;
+                goto out;
+            }
+            *proof_bits[i] = saved;
+        }
+        {
+            uint8_t saved_bus = proof.bus;
+            pci_test_config_init(&model, 0u, 0u, 0u);
+            proof.bus ^= 1u;
+            if (pci_get_bar_quiesced(&device, 0u, &proof, &bar) !=
+                    PROS_PCI_EINVAL || model.operation_count != 0u) {
+                result = -44;
+                goto out;
+            }
+            proof.bus = saved_bus;
+        }
+    }
+
     /* Read-only 32-bit assignment lookup: identity, header, BAR and command. */
     {
         struct pros_pci_bar_assignment assignment = {0};
