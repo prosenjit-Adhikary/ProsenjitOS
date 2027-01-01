@@ -227,6 +227,13 @@ static int add64(uint64_t a, uint64_t b, uint64_t *out)
     *out = a + b;
     return 1;
 }
+static int ranges_overlap(uint64_t a, uint64_t alen,
+                          uint64_t b, uint64_t blen)
+{
+    uint64_t aend, bend;
+    return alen && blen && add64(a, alen, &aend) &&
+           add64(b, blen, &bend) && a < bend && b < aend;
+}
 static int align_up64(uint64_t v, uint64_t a, uint64_t *out)
 {
     uint64_t t;
@@ -274,6 +281,7 @@ static EFI_STATUS init_context(EFI_HANDLE image, struct efi_system_table *st,
     const uint64_t need = sizeof(struct efi_table_header) + 44u*sizeof(void *);
     if (!st || !c || st->header.signature != 0x5453595320494249ULL ||
         st->header.revision < 0x00020000u || st->header.header_size < sizeof(st->header) ||
+        st->config_count > 4096u ||
         (st->config_count && !st->configuration_table) || !st->boot_services)
         return EFI_LOAD_ERROR;
     c->image=image; c->st=st; c->bs=(struct efi_boot_services *)st->boot_services;
@@ -592,8 +600,31 @@ static int build_v1(struct efi_context *c,EFI_UINTN map_size,
         !reserved_range(e,n,c->boot_info_phys,(uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
         (c->rsdp_size && !reserved_range(e,n,c->rsdp_phys,c->rsdp_size)))
         return 0;
-    for (uint32_t i=0;i<c->segment_count;i++)
-        if (!reserved_range(e,n,c->segment_start[i],c->segment_size[i])) return 0;
+    for (uint32_t i=0;i<c->segment_count;i++) {
+        if (!reserved_range(e,n,c->segment_start[i],c->segment_size[i]) ||
+            ranges_overlap(c->segment_start[i],c->segment_size[i],
+                           c->boot_info_phys,
+                           (uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
+            (c->rsdp_size &&
+             ranges_overlap(c->segment_start[i],c->segment_size[i],
+                            c->rsdp_phys,c->rsdp_size)))
+            return 0;
+    }
+    if (c->fb_size) {
+        if (ranges_overlap(c->fb_phys,c->fb_size,c->boot_info_phys,
+                           (uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
+            (c->rsdp_size &&
+             ranges_overlap(c->fb_phys,c->fb_size,c->rsdp_phys,c->rsdp_size)))
+            return 0;
+        for (uint32_t i=0;i<n;i++)
+            if (e[i].type==PROSENJIT_BOOT_MEMORY_USABLE &&
+                ranges_overlap(c->fb_phys,c->fb_size,e[i].base,e[i].length))
+                return 0;
+        for (uint32_t i=0;i<c->segment_count;i++)
+            if (ranges_overlap(c->fb_phys,c->fb_size,
+                               c->segment_start[i],c->segment_size[i]))
+                return 0;
+    }
 
     h->magic=PROSENJIT_BOOT_V1_MAGIC; h->version=PROSENJIT_BOOT_V1_VERSION;
     h->header_size=PROSENJIT_BOOT_V1_HEADER_SIZE; h->total_size=(uint32_t)total;
