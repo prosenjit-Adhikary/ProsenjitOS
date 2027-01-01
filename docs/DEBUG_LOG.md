@@ -2653,3 +2653,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The test verifies that send leaves the waiter at the FIFO head, retains its channel object pin, and does not prematurely mark the receiver READY; a later retry then removes the waiter exactly once while preserving the pin until receive.
 - Simplified cancellation's pin-release path by removing an unreachable condition: release_waiter_pin was always set after the matching blocked-object check.
 - Commits: 90b2fe2 (regression), bf16848 (cancellation cleanup). Exact-head host and full Build/Boot checks are required; no pass is claimed yet.
+
+## 2027-01-01 — Production trust-store selector call-site guard
+
+- The production-link step compiled kernel.c with PROSENJIT_TEST_BOOT undefined and caught an unconditional call to the test-only pros_init_trust_store_selftest() declaration.
+- Guarded both the self-test invocation and its PASS log with PROSENJIT_TEST_BOOT. Production trust lookup remains present; the test fixture is excluded from production objects.
+- The same run confirmed the host IPC lifetime suite, including the new deferred-wake test, passed before the production-link failure.
+- Fix commit: d5cbebc. Exact-head Build/Boot and production-link reruns are required.
