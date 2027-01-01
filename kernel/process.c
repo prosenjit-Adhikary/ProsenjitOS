@@ -1076,15 +1076,15 @@ int process_terminate_child(struct pros_process *parent,
         }
     }
     if (!child || child == parent ||
-        process_spawn_staged(child) ||
-        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
-        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        process_spawn_staged(child) || !process_is_active(child) ||
+        process_has_children(child) ||
+        __atomic_load_n(&child->termination_requested, __ATOMIC_ACQUIRE) > 1u ||
         (__atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
              PROS_PROCESS_REAP_IDLE &&
          __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
              PROS_PROCESS_REAP_RETRYABLE)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
-        return -1;
+        return -2;
     }
     __atomic_store_n(&child->termination_requested, 1u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
