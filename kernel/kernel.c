@@ -4052,12 +4052,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (process_loader_selftest() != 0 ||
-        process_loader_worker_init() != 0) {
-        serial_write("ProsenjitOS: ERROR native application loader worker/self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: native application loader/reaper worker initialized; app publisher trust remains fail-closed\n");
     int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry);
     if (init_thread_rc != 0) {
@@ -5715,6 +5709,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR could not create native init process\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        if (process_loader_selftest() != 0 ||
+            process_loader_worker_init() != 0) {
+            serial_write("ProsenjitOS: ERROR native application loader/reaper worker initialization failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: native application loader/reaper worker initialized; app publisher trust remains fail-closed\n");
         init_rc = pros_init_start(&native_init_process,
                                   &native_init_result,
                                   &native_init_thread,
