@@ -2614,3 +2614,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Extended the test-boot real-RootFS service selftest to verify re-entrant rejection. This proves the busy gate's fail-fast behavior only; it is not a claim of a concurrent AP/multi-vCPU package workload test.
 - Changed: `kernel/package_manager.c`, `kernel/include/package_manager.h`, `docs/PACKAGE-MANAGER.md`, and this log. The code candidate is based on parent `67aed939f6b6d51ac411a7c5577dc4872cfbd576` on `feature/native-pkgmgr-vfs-bridge-20270101`.
 - **Verification:** exact-head host tests, Build/Boot, Security Architecture, and the RootFS test-boot acceptance must be re-run on the new commit. No new-head PASS is claimed in this entry.
+
+## 2027-01-01 — Exercise package-service admission under pthread contention
+
+- Factored the production non-blocking API-admission guard into `kernel/include/package_service_gate.h`; `kernel/package_manager.c` now uses that exact shared implementation for all service entry points.
+- Added `tests/pkg_service_gate_concurrency_test.c` and `scripts/test_pkg_gate_concurrency.sh`. Sixteen host threads perform 64,000 simultaneous try-admission attempts and assert that at most one caller is inside the critical section, with both successful and busy outcomes observed.
+- Wired the test into `scripts/test_pkg.sh` and the package workflow path/syntax checks.
+- Local strict GCC pthread stress: 10 consecutive executions passed; all reported `max_active=1`, with non-zero admitted and busy callers. This is gate-level host contention evidence, not a concurrent ProsenjitFS package transaction or real multi-vCPU runtime acceptance.
+- Exact integrated-kernel package host, Security, and Build/Boot workflows must run on the resulting commit before it is accepted.

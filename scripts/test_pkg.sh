@@ -63,3 +63,4 @@ test "$(px list)" = "com.test.app 1.0.0"
 px remove com.test.app
 test -z "$(find "$out/root/store" -mindepth 1)"
 echo "CLI smoke ok"
+bash scripts/test_pkg_gate_concurrency.sh

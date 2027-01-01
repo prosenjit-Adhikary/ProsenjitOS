@@ -24,7 +24,7 @@ The package core does **not** rely on rename. Immutable version directories are 
 
 ### Kernel-service workspace ownership
 
-The kernel service owns one shared package manager/workspace, including manifest buffers, database snapshots and file scratch storage. Every public service entry point (inspect, install, remove, rollback, verify and entry resolution) now takes a separate atomic API-admission guard before touching that state. The guard is non-blocking: a concurrent or re-entrant call returns `PROS_PKG_SERVICE_EBUSY`; it does not spin or assume scheduler-aware mutex support. The core filesystem transaction lock remains separate and continues to protect the package transaction contract. The test-boot RootFS selftest checks re-entrant busy rejection. This is not a multi-vCPU concurrent workload test; that acceptance gate remains open.
+The kernel service owns one shared package manager/workspace, including manifest buffers, database snapshots and file scratch storage. Every public service entry point (inspect, install, remove, rollback, verify and entry resolution) now takes a separate atomic API-admission guard before touching that state. The guard is non-blocking: a concurrent or re-entrant call returns `PROS_PKG_SERVICE_EBUSY`; it does not spin or assume scheduler-aware mutex support. The core filesystem transaction lock remains separate and continues to protect the package transaction contract. The test-boot RootFS selftest checks re-entrant busy rejection. A host pthread stress test now exercises this exact shared gate implementation with 16 threads and 64,000 admission attempts, asserting that the observed critical-section concurrency never exceeds one. This validates the admission primitive under host-thread contention only; it is not an end-to-end multi-vCPU package-operation test, which remains an open acceptance gate.
 
 ## Security gates
 
@@ -38,7 +38,7 @@ The kernel service owns one shared package manager/workspace, including manifest
 
 Run `make pkg-host-tests`. It executes both:
 
-1. `scripts/test_pkg.sh`: strict freestanding core compilation, host parser/trust/lifecycle/fault-injection tests and host CLI smoke tests.
+1. `scripts/test_pkg.sh`: strict freestanding core compilation, host parser/trust/lifecycle/fault-injection tests, host CLI smoke tests and pthread stress of the same package-service admission gate.
 2. `scripts/test_pkg_durability.sh`: package operations on the real ProsenjitFS + VFS + block layer, using the volatile-cache RAM disk model and actual flush callback. The separate multi-extent truncate regression is owned by PR #1047 and is not duplicated in this target.
 
 The supplied v4 record originally reported 10,454 crash runs. The checked-in exact-head harness now performs a broader run against the actual ProsenjitFS source, VFS layer and block layer using a deterministic volatile-cache disk model. On exact head `38113321442dbd47986ba569db684c20cbd4c8bc`, package-host CI run [53169922603](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/53169922603) passed:

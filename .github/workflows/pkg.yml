@@ -18,6 +18,8 @@ on:
       - "tests/pkg_durability_stubs.c"
       - "scripts/pxpkg_build.py"
       - "scripts/test_pkg.sh"
+      - "scripts/test_pkg_gate_concurrency.sh"
+      - "tests/pkg_service_gate_concurrency_test.c"
       - "scripts/test_pkg_durability.sh"
       - "scripts/gen_pkg_fixtures.sh"
       - ".github/workflows/pkg.yml"
@@ -26,6 +28,7 @@ on:
       - "user/pkg/**"
       - "kernel/package_manager.c"
       - "kernel/include/package_manager.h"
+      - "kernel/include/package_service_gate.h"
       - "kernel/pkg_selftest.c"
       - "kernel/include/pkg_fixtures.h"
       - "kernel/include/pkg_selftest.h"
@@ -42,6 +45,8 @@ on:
       - "tests/pkg_durability_stubs.c"
       - "scripts/pxpkg_build.py"
       - "scripts/test_pkg.sh"
+      - "scripts/test_pkg_gate_concurrency.sh"
+      - "tests/pkg_service_gate_concurrency_test.c"
       - "scripts/test_pkg_durability.sh"
       - "scripts/gen_pkg_fixtures.sh"
       - ".github/workflows/pkg.yml"
@@ -61,6 +66,7 @@ jobs:
           set -euo pipefail
           python3 -m py_compile scripts/pxpkg_build.py
           bash -n scripts/test_pkg.sh
+          bash -n scripts/test_pkg_gate_concurrency.sh
           bash -n scripts/test_pkg_durability.sh
       - name: Run package core and real-ProsenjitFS durability tests
         run: make pkg-host-tests
