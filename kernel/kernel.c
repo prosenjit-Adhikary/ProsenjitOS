@@ -3871,13 +3871,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     syscall_smp_ipc_test_configure(&smp_ipc_test_channel);
+    /* A NEW process must not become the CPU's current process. */
     process_set_current(&init_process);
-    /* Thread admission self-tests require the published active init owner. */
-    int scheduler_selftest_rc = thread_kernel_selftest();
-    if (scheduler_selftest_rc != 0) {
-        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
-        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
-        serial_write("\n");
+    if (process_current() != 0) {
+        serial_write("ProsenjitOS: ERROR unpublished init became current\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
@@ -3934,6 +3931,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     /* The syscall policy self-test requires an active READY process. */
     process_set_current(&init_process);
+    /* The scheduler self-test needs a published READY process as its owner. */
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (process_current() != &init_process || syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
