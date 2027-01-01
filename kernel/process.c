@@ -1524,7 +1524,9 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
     }
     if (cleanup_mode == 3u && slot->process_initialized &&
         !slot->process_registered) {
-        rc = process_release_resources(&slot->process);
+        rc = process_spawn_close_files(slot);
+        if (rc == 0)
+            rc = process_release_resources(&slot->process);
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (rc == 0) {
             (void)object_release(&slot->process.object);
@@ -1556,6 +1558,7 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
 {
     struct pros_process *child;
     struct pros_vfs_vnode *undo_root = 0;
+    struct pros_vfs_vnode *undo_cwd = 0;
     uint64_t flags;
     int rc = -1;
     if (!slot || !parent || !slot->used || !slot->pid) return -1;
@@ -1571,6 +1574,7 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     child->parent_pid = parent->pid;
     atomic_store_explicit(&child->spawn_staged, 1u, memory_order_release);
     child->application_exec_authorized = 1u;
+
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
         __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
@@ -1590,19 +1594,38 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
         child->root_vnode = parent->root_vnode;
         child->cwd_vnode = parent->cwd_vnode;
         rc = process_register_locked(child);
-        if (rc == 0) slot->process_registered = 1u;
-        else {
+        if (rc == 0) {
+            slot->process_registered = 1u;
+        } else {
             child->root_mount = 0;
             child->root_vnode = 0;
             child->cwd_vnode = 0;
             undo_root = parent->root_vnode;
-            (void)vfs_vnode_put(parent->cwd_vnode);
+            undo_cwd = parent->cwd_vnode;
         }
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
-    if (undo_root) (void)vfs_vnode_put(undo_root);
+
+    /*
+     * A failed registration must return both inherited references. If either
+     * put fails, keep the exact reference in the slot so cleanup retry owns it.
+     */
+    if (undo_cwd) {
+        if (vfs_vnode_put(undo_cwd) == PROS_VFS_OK)
+            undo_cwd = 0;
+        else
+            slot->context_cwd = undo_cwd;
+    }
+    if (undo_root) {
+        if (vfs_vnode_put(undo_root) == PROS_VFS_OK)
+            undo_root = 0;
+        else
+            slot->context_root = undo_root;
+    }
+
     if (rc != 0) {
-        if (process_release_resources(child) == 0) {
+        if (process_spawn_close_files(slot) == 0 &&
+            process_release_resources(child) == 0) {
             (void)object_release(&child->object);
             slot->process_initialized = 0u;
         }
