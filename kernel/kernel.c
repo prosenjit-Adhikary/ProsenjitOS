@@ -3907,6 +3907,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * PID 1 uses the same two-phase thread-attachment gate as native child
+     * processes: registered + spawn_staged while its initial threads are
+     * constructed, then READY/public only after construction succeeds.
+     */
+    __atomic_store_n(&init_process.spawn_staged, 1u, __ATOMIC_RELEASE);
     int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry);
     if (init_thread_rc != 0) {
@@ -3924,8 +3930,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
-        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
-        process_lookup(init_process.pid) != &init_process) {
+        process_set_state(&init_process, PROS_PROCESS_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR staged init state transition failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __atomic_store_n(&init_process.spawn_staged, 0u, __ATOMIC_RELEASE);
+    if (process_lookup(init_process.pid) != &init_process) {
         serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
