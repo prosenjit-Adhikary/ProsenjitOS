@@ -372,6 +372,22 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Native UEFI loader/kernel handoff is a separate hardware boot path.
+  # Always run host contracts, native/ISO builds and OVMF + native-disk QEMU
+  # when its loader, entry transition, device-path resolver or fixture changes.
+  case "$path" in
+    boot/uefi_loader.c|boot/entry.asm|kernel/ata_pio.c|kernel/include/ata_pio.h|kernel/kernel.c|tests/ata_edd_match_test.c|tests/uefi_loader_contract_test.c|scripts/build.sh|scripts/classify_ci_changes.sh)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
   # Native BIOS QEMU also verifies the real-disk, partition, VFS and filesystem
   # contracts. These are dependencies of the native persistent-mount path.
   case "$path" in
