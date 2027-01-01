@@ -5709,7 +5709,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR BSP logical CPU identity unavailable for native init admission\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
+        if (process_create(&init_process, &native_init_process, PROS_INIT_SUPERVISOR_PID,
                            PROS_SECURITY_LIMITED) != 0) {
             serial_write("ProsenjitOS: ERROR could not create native init process\n");
             for (;;) __asm__ volatile ("cli; hlt");
