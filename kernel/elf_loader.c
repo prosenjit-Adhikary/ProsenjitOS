@@ -541,6 +541,19 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
         ((const uint8_t *)(uintptr_t)physical)[0] == image[ELF_PAGE])
         return -6;
 
+    /*
+     * N-16: a first-user-thread construction failure after the one-shot claim
+     * consumes AUTHORIZED; a later retry must not publish another thread.
+     */
+    struct pros_thread failed_user_thread = {0};
+    if (thread_init_user(&failed_user_thread, process, 0u) == 0 ||
+        process_exec_state(process) != PROS_EXEC_SPENT)
+        return -17;
+    struct pros_thread retry_user_thread = {0};
+    if (thread_init_user(&retry_user_thread, process, 0xE1F7u) == 0 ||
+        process_exec_state(process) != PROS_EXEC_SPENT)
+        return -18;
+
     rc = pros_elf_unload(process, &loaded);
     if (rc != PROS_ELF_OK ||
         process_exec_state(process) != PROS_EXEC_EMPTY ||
