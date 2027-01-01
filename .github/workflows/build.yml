@@ -606,6 +606,7 @@ jobs:
           fi
 
       - name: Boot-test native UEFI loader, Boot Protocol v1 and ProsenjitFS root
+        id: native_uefi_boot
         if: ${{ !cancelled() && steps.changes.outputs.kernel_build == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -euo pipefail
@@ -696,6 +697,17 @@ jobs:
             exit 1
           fi
           echo "Native UEFI PE32+ loader -> Boot Protocol v1 -> PCI IDE/ATA -> ProsenjitFS root acceptance passed."
+
+      - name: Archive native UEFI failure trace
+        if: ${{ always() && steps.native_uefi_boot.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-uefi-failure-trace-${{ github.sha }}
+          path: |
+            build/qemu-native-uefi-serial.log
+            build/qemu-native-uefi-debug.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
         if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
