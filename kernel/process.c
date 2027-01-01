@@ -402,6 +402,58 @@ static void process_reap_unclaim(struct pros_process *child)
 }
 
 /*
+ * Thread stack cleanup may be requested by process_wait/unregister as well as
+ * by the early /init rollback path. Claim a separate one-shot owner under the
+ * same registry lock that serializes process attach/scheduler admission.
+ */
+int process_thread_reap_begin(struct pros_process *process,
+                              uint32_t *previous_reap_state)
+{
+    uint64_t flags;
+    uint32_t reap_state;
+    uint32_t expected = 0u;
+    if (!process || !previous_reap_state || !process_registry_cpu_allowed())
+        return -1;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    reap_state = __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE);
+    if (!process_is_registered_locked(process) ||
+        !process_is_live(process) ||
+        (reap_state != PROS_PROCESS_REAP_IDLE &&
+         reap_state != PROS_PROCESS_REAP_ACTIVE &&
+         reap_state != PROS_PROCESS_REAP_RETRYABLE) ||
+        !__atomic_compare_exchange_n(&process->thread_reap_claim,
+            &expected, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    *previous_reap_state = reap_state;
+    if (reap_state != PROS_PROCESS_REAP_ACTIVE)
+        __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_ACTIVE,
+                         __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
+void process_thread_reap_end(struct pros_process *process,
+                             uint32_t previous_reap_state)
+{
+    if (!process || !process_registry_cpu_allowed())
+        return;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (__atomic_load_n(&process->thread_reap_claim, __ATOMIC_ACQUIRE) == 1u) {
+        if (process_is_registered_locked(process) &&
+            __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE &&
+            previous_reap_state <= PROS_PROCESS_REAP_RETRYABLE)
+            __atomic_store_n(&process->reaping, previous_reap_state,
+                             __ATOMIC_RELEASE);
+        __atomic_store_n(&process->thread_reap_claim, 0u, __ATOMIC_RELEASE);
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
+/*
  * The registry owns the initial object reference. A wait caller temporarily
  * owns a second reference; only that exact pair may claim an exclusive reap.
  * Retained lookups and current-process pins are serialized by this same gate.
@@ -809,6 +861,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[2] = 0u;
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
+    atomic_init(&process->thread_reap_claim, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
