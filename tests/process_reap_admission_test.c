@@ -840,9 +840,10 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
+    /* Includes one extra staged-root process unregister/address-space teardown. */
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 12u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 9u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
