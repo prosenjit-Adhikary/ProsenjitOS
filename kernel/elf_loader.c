@@ -220,6 +220,9 @@ int pros_elf_validate(const uint8_t *image, uint64_t size)
 static int pros_elf_load_unchecked(struct pros_process *process,
                                    const uint8_t *image, uint64_t size,
                                    struct pros_elf_load_result *result);
+static int build_initial_stack(struct pros_process *process,
+                               const char *const *argv, uint32_t argc,
+                               const char *const *envp, uint32_t envc);
 
 static int page_mapped(const struct pros_address_space *space, uint64_t va)
 {
@@ -403,16 +406,19 @@ static void pros_elf_verified_snapshot_release(
     kfree(owned);
 }
 
-int pros_elf_load_authorized(
+int pros_elf_load_authorized_with_args(
     struct pros_process *process, const uint8_t *image, uint64_t size,
     uint16_t expected_purpose,
     struct pros_init_authorization *authorization,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
     struct pros_elf_load_result *result)
 {
     const uint8_t *verified_image = 0;
     uint64_t verified_size = 0u;
 
-    if (!process ||
+    if (!process || !result || argc > 64u || envc > 64u ||
+        (argc != 0u && !argv) || (envc != 0u && !envp) ||
         !pros_init_authorization_consume(
             authorization, process, image, size, expected_purpose,
             &verified_image, &verified_size))
@@ -433,8 +439,33 @@ int pros_elf_load_authorized(
         (void)object_release(&process->object);
         return PROS_ELF_EPERM;
     }
+
     int rc = pros_elf_load_unchecked(process, verified_image,
                                      verified_size, result);
+    if (rc == PROS_ELF_OK)
+        rc = build_initial_stack(process, argv, argc, envp, envc);
+
+    if (rc != PROS_ELF_OK && rc != PROS_ELF_EROLLBACK &&
+        result->image_start < result->image_end) {
+        int rollback_failed =
+            rollback_user_pages(process, result->image_start,
+                                result->image_end) != 0;
+        uint64_t stack_physical = 0u;
+        if (address_space_unmap_user_page(&process->address_space,
+                PROSENJIT_USER_STACK_VA, &stack_physical) == 0) {
+            physical_page_free(stack_physical);
+        } else {
+            rollback_failed = 1;
+        }
+        if (rollback_failed)
+            rc = PROS_ELF_EROLLBACK;
+        else {
+            process->user_entry = 0u;
+            process->user_stack_top = 0u;
+            *result = (struct pros_elf_load_result){0};
+        }
+    }
+
     if (rc == PROS_ELF_EROLLBACK) {
         if (process_exec_load_poison(process) != 0)
             rc = PROS_ELF_EPERM;
@@ -444,6 +475,16 @@ int pros_elf_load_authorized(
     pros_elf_verified_snapshot_release(verified_image, verified_size);
     (void)object_release(&process->object);
     return rc;
+}
+
+int pros_elf_load_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    uint16_t expected_purpose,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result)
+{
+    return pros_elf_load_authorized_with_args(process, image, size,
+        expected_purpose, authorization, 0, 0u, 0, 0u, result);
 }
 
 int pros_elf_load_init_authorized(
@@ -975,7 +1016,6 @@ int pros_elf_selftest(void)
 }
 #endif
 
-#if defined(PROSENJIT_TEST_BOOT)
 static int build_initial_stack(struct pros_process *process,
                                   const char *const *argv, uint32_t argc,
                                   const char *const *envp, uint32_t envc) {
@@ -1070,7 +1110,6 @@ static int build_initial_stack(struct pros_process *process,
     process->user_stack_top = sp;
     return PROS_ELF_OK;
 }
-#endif
 
 #if defined(PROSENJIT_TEST_BOOT)
 int pros_elf_load_with_args(struct pros_process *process,
