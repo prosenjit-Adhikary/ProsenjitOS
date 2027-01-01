@@ -546,3 +546,240 @@ static int build_boot_v1(
     (void)path_bytes;
     return -1;
 }
+
+static int build_boot_v1(
+    uint8_t *allocation, EFI_PHYSICAL_ADDRESS handoff_phys,
+    EFI_PHYSICAL_ADDRESS map_phys, UINTN map_bytes, UINTN descriptor_size,
+    uint32_t descriptor_version,
+    const struct pros_efi_reserved_range *kernel_ranges,
+    size_t kernel_range_count, size_t path_bytes, size_t rsdp_bytes,
+    uint64_t physical_limit)
+{
+    struct pros_boot_v1_header *header = (struct pros_boot_v1_header *)allocation;
+    struct pros_boot_v1_mmap_entry *mmap =
+        (struct pros_boot_v1_mmap_entry *)(allocation +
+            sizeof(struct pros_boot_v1_header));
+    const size_t path_offset =
+        sizeof(struct pros_boot_v1_header) +
+        UEFI_HANDOFF_MMAP_CAP * sizeof(struct pros_boot_v1_mmap_entry);
+    const size_t acpi_offset =
+        path_offset + 16u + PROSENJIT_BOOT_UEFI_PATH_MAX;
+    struct pros_efi_reserved_range reserved[PROS_EFI_RESERVED_RANGE_MAX_COUNT];
+    size_t reserved_count = kernel_range_count;
+    size_t mmap_count = 0u;
+    uint64_t handoff_length = pages_for_bytes(
+        sizeof(struct pros_boot_v1_header) +
+        UEFI_HANDOFF_MMAP_CAP * sizeof(struct pros_boot_v1_mmap_entry) +
+        16u + PROSENJIT_BOOT_UEFI_PATH_MAX + UEFI_ACPI_COPY_MAX + 16u) *
+        PROS_EFI_PAGE_SIZE;
+    uint64_t map_length = pages_for_bytes(UEFI_MAP_SCRATCH_BYTES) *
+                          PROS_EFI_PAGE_SIZE;
+    uint64_t path_end, total_size;
+
+    if (!allocation || kernel_range_count + 2u >
+            PROS_EFI_RESERVED_RANGE_MAX_COUNT ||
+        path_bytes < 16u ||
+        path_bytes > 16u + PROSENJIT_BOOT_UEFI_PATH_MAX ||
+        rsdp_bytes > UEFI_ACPI_COPY_MAX ||
+        map_bytes == 0u || map_bytes > map_length)
+        return -1;
+    path_end = path_offset + path_bytes;
+    total_size = rsdp_bytes != 0u ? acpi_offset + rsdp_bytes : path_end;
+    total_size = (total_size + 7u) & ~7ULL;
+    if (total_size > PROSENJIT_BOOT_V1_MAX_SIZE ||
+        total_size > handoff_length)
+        return -1;
+
+    for (size_t i = 0u; i < kernel_range_count; ++i)
+        reserved[i] = kernel_ranges[i];
+    reserved[reserved_count++] = (struct pros_efi_reserved_range){
+        handoff_phys, handoff_length
+    };
+    reserved[reserved_count++] = (struct pros_efi_reserved_range){
+        map_phys, map_length
+    };
+
+    if (pros_efi_memory_map_normalize(
+            (const void *)(uintptr_t)map_phys, (size_t)map_bytes,
+            descriptor_size, descriptor_version, physical_limit,
+            reserved, reserved_count, mmap, UEFI_HANDOFF_MMAP_CAP,
+            &mmap_count) != 0 ||
+        mmap_count == 0u || mmap_count > UEFI_HANDOFF_MMAP_CAP)
+        return -1;
+
+    header->magic = PROSENJIT_BOOT_V1_MAGIC;
+    header->version = PROSENJIT_BOOT_V1_VERSION;
+    header->header_size = PROSENJIT_BOOT_V1_HEADER_SIZE;
+    header->total_size = (uint32_t)total_size;
+    header->flags = 0u;
+    header->self_phys = handoff_phys;
+    header->mmap_offset = sizeof(*header);
+    header->mmap_count = (uint32_t)mmap_count;
+    header->mmap_entry_size = sizeof(struct pros_boot_v1_mmap_entry);
+    header->modules_offset = 0u;
+    header->modules_count = 0u;
+    header->module_entry_size = 0u;
+    header->acpi_rsdp_phys = rsdp_bytes != 0u
+        ? handoff_phys + acpi_offset : 0u;
+    header->acpi_rsdp_size = (uint32_t)rsdp_bytes;
+    header->boot_device_offset = (uint32_t)path_offset;
+    header->boot_device_size = (uint32_t)path_bytes;
+    header->boot_device_kind = PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1;
+    for (size_t i = 0u; i < sizeof(header->reserved); ++i)
+        header->reserved[i] = 0u;
+    return 0;
+}
+
+static uint64_t efi_physical_limit(void)
+{
+    uint32_t max_leaf = 0u, eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+    __asm__ volatile ("cpuid" : "=a"(max_leaf), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0x80000000u), "c"(0u));
+    if (max_leaf >= 0x80000008u) {
+        __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(0x80000008u), "c"(0u));
+        uint32_t bits = eax & 0xFFu;
+        if (bits >= 32u && bits <= 52u)
+            return 1ULL << bits;
+    }
+    return 1ULL << 36;
+}
+
+static EFI_STATUS efi_fail(struct EFI_SYSTEM_TABLE *st, EFI_STATUS status,
+                           const char *message)
+{
+    efi_log(st, "ProsenjitOS UEFI loader: ");
+    efi_log(st, message);
+    efi_log(st, "\r\n");
+    return status;
+}
+
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
+                           struct EFI_SYSTEM_TABLE *system_table)
+{
+    struct EFI_BOOT_SERVICES *bs;
+    struct EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
+    EFI_PHYSICAL_ADDRESS handoff_phys = 0u, map_phys = 0u;
+    UINTN handoff_pages = 0u, map_pages = 0u;
+    EFI_PHYSICAL_ADDRESS file_phys = 0u;
+    UINTN file_pages = 0u, file_size = 0u;
+    void *file_buffer = 0;
+    struct loaded_segment segments[128];
+    struct pros_efi_reserved_range kernel_ranges[128];
+    size_t segment_count = 0u, reserved_count = 0u;
+    uint64_t kernel_entry = 0u;
+    uint8_t *handoff;
+    const size_t path_offset =
+        sizeof(struct pros_boot_v1_header) +
+        UEFI_HANDOFF_MMAP_CAP * sizeof(struct pros_boot_v1_mmap_entry);
+    const size_t acpi_offset =
+        path_offset + 16u + PROSENJIT_BOOT_UEFI_PATH_MAX;
+    size_t path_bytes = 0u, rsdp_bytes;
+    uint64_t physical_limit;
+    int exit_attempted = 0;
+
+    if (!system_table ||
+        system_table->header.signature != 0x5453595320494249ULL ||
+        system_table->header.header_size < sizeof(*system_table) ||
+        system_table->header.revision < 0x00020000u ||
+        !system_table->boot_services)
+        return EFI_INVALID_PARAMETER;
+    bs = system_table->boot_services;
+    if (bs->header.signature != 0x56524553544F4F42ULL ||
+        !bs->allocate_pages || !bs->free_pages || !bs->get_memory_map ||
+        !bs->handle_protocol || !bs->allocate_pool || !bs->free_pool ||
+        !bs->exit_boot_services)
+        return efi_fail(system_table, EFI_UNSUPPORTED,
+                        "required Boot Services are unavailable");
+
+    EFI_STATUS status = bs->handle_protocol(
+        image_handle, (struct EFI_GUID *)&g_loaded_image_guid,
+        (void **)&loaded);
+    if (EFI_ERROR(status) || !loaded || !loaded->device_handle)
+        return efi_fail(system_table, EFI_NOT_FOUND,
+                        "loaded-image device handle unavailable");
+
+    status = allocate_boot_buffers(bs, &handoff_phys, &handoff_pages,
+                                   &map_phys, &map_pages);
+    if (EFI_ERROR(status))
+        return efi_fail(system_table, status,
+                        "could not allocate low-memory boot handoff buffers");
+    handoff = (uint8_t *)(uintptr_t)handoff_phys;
+
+    if (device_path_copy(bs, loaded->device_handle,
+                         handoff + path_offset,
+                         16u + PROSENJIT_BOOT_UEFI_PATH_MAX,
+                         &path_bytes) != 0)
+        return efi_fail(system_table, EFI_DEVICE_ERROR,
+                        "loaded-image device path is malformed or oversized");
+    rsdp_bytes = capture_acpi_rsdp(system_table,
+                                   handoff + acpi_offset,
+                                   UEFI_ACPI_COPY_MAX);
+    struct pros_boot_v1_header *header =
+        (struct pros_boot_v1_header *)(uintptr_t)handoff_phys;
+    efi_zero(header, sizeof(*header));
+    (void)uefi_gop_capture(bs, header);
+
+    status = read_kernel_file(image_handle, system_table,
+                              &file_buffer, &file_size,
+                              &file_phys, &file_pages);
+    if (EFI_ERROR(status))
+        return efi_fail(system_table, status,
+                        "cannot read EFI/PROSENJIT/prosenjit-uefi.elf");
+    if (load_kernel_elf(bs, file_buffer, file_size, segments,
+                        sizeof(segments) / sizeof(segments[0]),
+                        &segment_count, &kernel_entry,
+                        kernel_ranges,
+                        sizeof(kernel_ranges) / sizeof(kernel_ranges[0]),
+                        &reserved_count) != 0) {
+        (void)bs->free_pages(file_phys, file_pages);
+        return efi_fail(system_table, EFI_LOAD_ERROR,
+                        "kernel ELF segments are invalid or cannot be allocated");
+    }
+    status = bs->free_pages(file_phys, file_pages);
+    if (EFI_ERROR(status))
+        return efi_fail(system_table, status,
+                        "could not release the temporary kernel file buffer");
+    file_buffer = 0;
+    file_phys = 0u;
+    file_pages = 0u;
+    physical_limit = efi_physical_limit();
+
+    for (uint32_t attempt = 0u; attempt < UEFI_EXIT_RETRY_MAX; ++attempt) {
+        UINTN map_bytes = map_pages * PROS_EFI_PAGE_SIZE;
+        UINTN map_key = 0u, descriptor_size = 0u;
+        uint32_t descriptor_version = 0u;
+        status = bs->get_memory_map(
+            &map_bytes, (struct EFI_MEMORY_DESCRIPTOR *)(uintptr_t)map_phys,
+            &map_key, &descriptor_size, &descriptor_version);
+        if (EFI_ERROR(status)) {
+            if (exit_attempted)
+                break;
+            return efi_fail(system_table, status,
+                            "GetMemoryMap failed or descriptor buffer exhausted");
+        }
+
+        if (build_boot_v1(handoff, handoff_phys, map_phys, map_bytes,
+                          descriptor_size, descriptor_version,
+                          kernel_ranges, segment_count,
+                          path_bytes, rsdp_bytes, physical_limit) != 0) {
+            if (exit_attempted)
+                break;
+            return efi_fail(system_table, EFI_LOAD_ERROR,
+                            "firmware map cannot be normalized into Boot Protocol v1");
+        }
+
+        status = bs->exit_boot_services(image_handle, map_key);
+        if (status == EFI_SUCCESS) {
+            efi_kernel_entry_t entry = (efi_kernel_entry_t)(uintptr_t)kernel_entry;
+            entry(PROSENJIT_BOOT_V1_MAGIC, (uint32_t)handoff_phys);
+        }
+        exit_attempted = 1;
+        if (status != EFI_INVALID_PARAMETER)
+            break;
+    }
+
+    /* No console or firmware service is touched after the first failed exit. */
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+}
