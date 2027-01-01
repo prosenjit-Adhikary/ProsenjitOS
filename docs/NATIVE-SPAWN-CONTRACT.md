@@ -59,27 +59,22 @@ Any failure before publication must leave no externally visible child and no run
 
 Do not call final process unregister while the address-space root exists, a thread is live/current, or object references remain. Do not publish a PID/exit result before the corresponding lifecycle transition succeeds. A rollback error must be surfaced and diagnosed; it must not be hidden by returning a generic success.
 
-## Additional current-main lifecycle hardening gate
+## Current execution-trust branch lifecycle status — 2027-01-01
 
-`process_wait()` currently performs a read-only `thread_process_reapable()` check, releases the process handles/address space, then reaches `thread_reap_process()` through `process_unregister()`. The latter performs additional kernel-stack/TSS/RSP validation not included in the earlier read-only check. Move the complete stack/TSS validation into a non-mutating preflight before irreversible address-space teardown, and test that a failed preflight leaves a retryable ZOMBIE with all resources intact.
+PR #1015 updates the wait/reap ordering and kernel-stack reclamation protocol. These changes are on the execution-trust feature branch and remain subject to exact-head Build/Boot, Security Architecture, and real multi-vCPU acceptance; they are not yet a claim about `main`.
 
-### Expanded wait/reap preflight and partial-release hazards
+- `process_wait()` claims exclusive zombie reaping before teardown, validates the handle table and address-space destroy preconditions, and reaps dead thread records **before** releasing process handles/VFS/address-space resources. A stack/TSS/RSP failure therefore returns before the process's address space or handles are destroyed.
+- `thread_reap_process()` now obtains a separate one-shot `thread_reap_claim` under `process_registry_lock`. When no outer reaping owner exists (for example, the early `/init` rollback path or TSS-reap regression), it temporarily closes process admission and restores the previous reap state on completion/failure. Concurrent stack reapers cannot own the same process at once.
+- Under the established `process_registry_lock -> thread_registry_lock -> thread_runq_lock` admission ordering, the reaper validates every dead thread, queued/wait/pending/current CPU reference, stack-slot identity, guard pages, mapped physical frames, active TSS `RSP0`, and current `RSP` exclusion. It then detaches the dead registry records.
+- All kernel-stack page-table and PMM work runs **after releasing** process/thread registry and run-queue locks. Each page is detached with `paging_unmap_page_checked()`; the per-thread shootdown ticket invalidates the address on every online IPI-ready CPU and retains its exact generation on timeout/transport ambiguity. Physical frames are released only after all matching TLB ACKs. `physical_page_free_checked()` must succeed before the per-page ownership entry is cleared.
+- Per-thread unmapped-page bits and the persistent shootdown ticket record partial progress. On any unmap, shootdown, or PMM failure, remaining ownership stays in the thread record, the record is reinserted into the registry, and a later reap can resume without freeing an unacknowledged frame.
+- The kernel self-test injects a failure at the second stack-page unmap after the first page has been invalidated/freed. It checks that the first page is not double-freed, later frames remain allocated/mapped, the thread record remains registered, and a retry completes cleanup.
 
-The current ordering has more than one destructive boundary that must be covered by a single read-only preflight or an explicitly retryable staged teardown:
+### Remaining process teardown gaps
 
-- `thread_process_reapable()` checks that the process is not current, has no live threads, and has no matching non-dead, waiting, or queued thread. It does **not** validate each owned kernel stack's slot/mapping/physical-page ownership, stack-range arithmetic, the active TSS `RSP0`, or whether the current kernel `RSP` lies inside a stack scheduled for release.
-- `thread_reap_process()` performs those stack/TSS/RSP checks only after `process_wait()` has already called `process_release_resources()`. A late failure therefore can leave a visible ZOMBIE whose handles and address space have already been destroyed.
-- `process_release_resources()` calls `handle_table_close_all()` before `address_space_destroy()`. The close-all loop continues after an individual close error and can leave a partially drained handle table. In addition, address-space destruction can reject the active CR3 after handles have already been closed. Neither path currently supplies rollback of the earlier releases.
-
-Required correction before relying on wait/reap as a transactional primitive:
-
-1. Add a non-mutating, complete reap preflight that validates every matching thread record and owned stack, including checked base+size arithmetic, stack-slot ownership, all guard/stack mappings, physical-page allocation/identity, active TSS `RSP0`, and current `RSP` exclusion.
-2. Preflight address-space destruction, including proving that the target root is not the active CR3, before closing any handle or freeing any resource.
-3. Validate every handle-table entry and referenced object's type/refcount/generation invariants before the first close. Define how corrupted entries are quarantined or repaired; do not silently drop a reference.
-4. Make the destructive commit phase non-failing after preflight under the current single-CPU execution model, or introduce explicit per-resource teardown progress so every failure remains safely retryable. Do not claim SMP safety; add synchronization before concurrent lifecycle operations are enabled.
-5. Add fault-injection tests at each preflight and teardown boundary. For every rejected preflight, assert the process remains ZOMBIE and all handles, address-space mappings, thread registry entries, kernel stacks, TSS state, and exit status remain intact. For staged teardown, assert a retry resumes from recorded progress without double-free, lost references, or stale PID visibility.
-
-These are source-confirmed ordering hazards, not evidence that a particular normal execution currently fails. The implementation PR must reproduce the rejection paths with deterministic tests before changing the lifecycle code.
+- `process_release_resources()` still closes handles before releasing root/cwd vnode references and destroying the address space. A later close, vnode-put, or address-space-destroy failure can leave partially released resources; the earlier `handle_table_validate()` and `address_space_can_destroy()` checks do not by themselves prove the commit phase cannot fail. This needs explicit staged progress or a provably non-failing commit plus fault injection before process teardown can be called fully transactional.
+- The kernel-stack self-test exercises a page-unmap failure/retry. A thread-specific remote TLB timeout/retry injection and deterministic multi-CPU thread-init-vs-unload/exit winner-order tests remain required. The generic `tlb_shootdown_test` is not a substitute for those lifecycle races.
+- Do not claim process wait/reap fully complete until the handle/VFS/address-space partial-release path and N-18b/N-18c barriers are resolved and exact-head CI passes.
 
 ## Required lifecycle semantics
 
