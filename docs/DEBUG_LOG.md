@@ -2674,3 +2674,16 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Replaced the direct state mutation with the real sequence: process_exec_load_begin(), successful load_finish(), user_claim(), user_finish(), and SPENT verification. The one-shot authority-widening rejection now runs after this legitimate transition.
 - No production execution-state policy was weakened. Exact-head QEMU/UEFI/SMP reruns are required.
 - Fix commit: 15ff480.
+
+
+## Process lifecycle self-test must retire the previous image
+
+The staged-child first-user-thread case reuses the process fixture after a
+separate READY-process publication test. That earlier test correctly leaves
+the execution state at `PROS_EXEC_SPENT`. A later `process_exec_load_begin()`
+must reject that state; the test must not bypass the one-shot lifecycle gate.
+
+Before starting the staged-child case, the self-test now performs the real
+`process_exec_unload_begin()` / `process_exec_unload_finish(success=1)`
+transition and asserts `PROS_EXEC_EMPTY`. The staged-child load and
+first-thread publication then exercise the same lifecycle rules as production.
