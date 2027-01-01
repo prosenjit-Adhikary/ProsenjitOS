@@ -84,6 +84,14 @@ void process_test_fail_next_root_vnode_put(void)
     __atomic_store_n(&process_test_fail_root_vnode_put, 1u, __ATOMIC_RELEASE);
 }
 #endif
+#if defined(PROS_PROCESS_TEST_HOOKS)
+static volatile uint32_t process_test_fail_unregister_after_release;
+void process_test_fail_next_unregister_after_release(void)
+{
+    __atomic_store_n(&process_test_fail_unregister_after_release, 1u,
+                     __ATOMIC_RELEASE);
+}
+#endif
 #if defined(PROSENJIT_TEST_BOOT)
 static void process_test_vnode_release(struct pros_vfs_vnode *vnode)
 {
@@ -506,6 +514,13 @@ static int process_unregister_internal(struct pros_process *process,
     uint32_t expected_refs = reap_owner ? 2u : 1u;
     if (!process || !process_registry_cpu_allowed())
         return -1;
+#if defined(PROS_PROCESS_TEST_HOOKS)
+    /* Inject the late failure after process_wait() has released every resource. */
+    if (reap_owner &&
+        __atomic_exchange_n(&process_test_fail_unregister_after_release, 0u,
+                            __ATOMIC_ACQ_REL) != 0u)
+        return -1;
+#endif
 
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(process) ||
@@ -817,34 +832,114 @@ static int process_has_children(const struct pros_process *process) {
     return 0;
 }
 
-static int process_release_resources(struct pros_process *process) {
-    struct pros_vfs_vnode *vnode;
-    if (!process) return -1;
-    if (handle_table_close_all(&process->handles) != 0) return -1;
+/*
+ * A null address-space root is a completed-release marker only when all of
+ * its secondary ownership lists, CPU pins and destroy gate are also retired.
+ */
+static int process_address_space_released(
+    const struct pros_address_space *space)
+{
+    return space && !space->root && !space->owned_pages &&
+        !space->pending_unmaps &&
+        __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u;
+}
 
-    /* Reap admission is exclusive here; drop each owned reference once. */
-    vnode = process->cwd_vnode;
-    if (vnode) {
-        if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
-        process->cwd_vnode = 0;
-    }
-    vnode = process->root_vnode;
-    if (vnode) {
-#if defined(PROSENJIT_TEST_BOOT)
-        if (__atomic_exchange_n(&process_test_fail_root_vnode_put, 0u,
-                                __ATOMIC_ACQ_REL) != 0u)
-            return -1;
-#endif
-        if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
-        process->root_vnode = 0;
-    }
-    process->root_mount = 0;
-#if defined(PROSENJIT_TEST_BOOT)
-    if (__atomic_exchange_n(&process_test_fail_address_space_destroy, 0u,
-                            __ATOMIC_ACQ_REL) != 0u)
+static int process_release_resources(struct pros_process *process)
+{
+    struct pros_vfs_vnode *vnode;
+    uint32_t cleaned;
+    if (!process)
         return -1;
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    if (cleaned & ~PROS_PROCESS_RESOURCE_ALL_RELEASED)
+        return -1;
+
+    /* close_all is idempotent for the already-empty table. */
+    if (handle_table_close_all(&process->handles) != 0)
+        return -1;
+    __atomic_fetch_or(&process->resource_cleanup_state,
+                      PROS_PROCESS_RESOURCE_HANDLES_RELEASED,
+                      __ATOMIC_RELEASE);
+
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    if (!(cleaned & PROS_PROCESS_RESOURCE_CWD_RELEASED)) {
+        vnode = process->cwd_vnode;
+        if (vnode && vfs_vnode_put(vnode) != PROS_VFS_OK)
+            return -1;
+        process->cwd_vnode = 0;
+        __atomic_fetch_or(&process->resource_cleanup_state,
+                          PROS_PROCESS_RESOURCE_CWD_RELEASED,
+                          __ATOMIC_RELEASE);
+    } else if (process->cwd_vnode) {
+        return -1;
+    }
+
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    if (!(cleaned & PROS_PROCESS_RESOURCE_ROOT_RELEASED)) {
+        vnode = process->root_vnode;
+        if (vnode) {
+#if defined(PROSENJIT_TEST_BOOT)
+            if (__atomic_exchange_n(&process_test_fail_root_vnode_put, 0u,
+                                    __ATOMIC_ACQ_REL) != 0u)
+                return -1;
 #endif
-    return address_space_destroy(&process->address_space);
+            if (vfs_vnode_put(vnode) != PROS_VFS_OK)
+                return -1;
+        }
+        process->root_vnode = 0;
+        __atomic_fetch_or(&process->resource_cleanup_state,
+                          PROS_PROCESS_RESOURCE_ROOT_RELEASED,
+                          __ATOMIC_RELEASE);
+    } else if (process->root_vnode) {
+        return -1;
+    }
+
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    if (!(cleaned & PROS_PROCESS_RESOURCE_MOUNT_RELEASED)) {
+        if (process->root_vnode || process->cwd_vnode)
+            return -1;
+        process->root_mount = 0;
+        __atomic_fetch_or(&process->resource_cleanup_state,
+                          PROS_PROCESS_RESOURCE_MOUNT_RELEASED,
+                          __ATOMIC_RELEASE);
+    } else if (process->root_mount) {
+        return -1;
+    }
+
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    if (!(cleaned & PROS_PROCESS_RESOURCE_ADDRESS_SPACE_RELEASED)) {
+        if (process->address_space.root) {
+#if defined(PROSENJIT_TEST_BOOT)
+            if (__atomic_exchange_n(&process_test_fail_address_space_destroy,
+                                    0u, __ATOMIC_ACQ_REL) != 0u)
+                return -1;
+#endif
+            if (address_space_destroy(&process->address_space) != 0)
+                return -1;
+        }
+        if (!process_address_space_released(&process->address_space))
+            return -1;
+        __atomic_fetch_or(&process->resource_cleanup_state,
+                          PROS_PROCESS_RESOURCE_ADDRESS_SPACE_RELEASED,
+                          __ATOMIC_RELEASE);
+    } else if (!process_address_space_released(&process->address_space)) {
+        return -1;
+    }
+
+    cleaned = __atomic_load_n(&process->resource_cleanup_state,
+                              __ATOMIC_ACQUIRE);
+    return cleaned == PROS_PROCESS_RESOURCE_ALL_RELEASED &&
+           !process->root_mount && !process->root_vnode &&
+           !process->cwd_vnode &&
+           process_address_space_released(&process->address_space)
+        ? 0 : -1;
 }
 
 int process_init(struct pros_process *process,
@@ -1387,8 +1482,23 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
      * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
      * references the address space.
      */
-    if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-        address_space_can_destroy(&child->address_space) != 0 ||
+    uint32_t cleanup_state = __atomic_load_n(
+        &child->resource_cleanup_state, __ATOMIC_ACQUIRE);
+    int address_space_preflight_ok =
+        (cleanup_state & PROS_PROCESS_RESOURCE_ADDRESS_SPACE_RELEASED)
+            ? process_address_space_released(&child->address_space)
+            : (child->address_space.root
+                ? address_space_can_destroy(&child->address_space) == 0
+                : process_address_space_released(&child->address_space));
+    if ((cleanup_state & ~PROS_PROCESS_RESOURCE_ALL_RELEASED) != 0u ||
+        handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        !address_space_preflight_ok ||
+        ((cleanup_state & PROS_PROCESS_RESOURCE_CWD_RELEASED) &&
+         child->cwd_vnode) ||
+        ((cleanup_state & PROS_PROCESS_RESOURCE_ROOT_RELEASED) &&
+         child->root_vnode) ||
+        ((cleanup_state & PROS_PROCESS_RESOURCE_MOUNT_RELEASED) &&
+         child->root_mount) ||
         /* Either vnode may already be released by a retryable prior reap. */
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||

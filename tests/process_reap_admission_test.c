@@ -352,6 +352,7 @@ int main(void)
     pthread_t exec_claim_thread_b;
     pthread_t remote_release_thread;
     int32_t observed = -1;
+    uint32_t destroy_calls_before_retry;
 
     if (setup_parent() != 0) {
         fprintf(stderr, "process registry setup failed\n");
@@ -421,11 +422,39 @@ int main(void)
     }
     if (process_exit(&root_owner, 72) != 0 ||
         process_state(&root_owner) != PROS_PROCESS_ZOMBIE ||
-        rootfs_test_root.refcount != 3u ||
-        process_wait(&parent_process, 2006u, &observed) != 0 || observed != 72 ||
+        rootfs_test_root.refcount != 3u) {
+        fprintf(stderr, "process root/cwd exit preparation failed\\n");
+        return 1;
+    }
+    destroy_calls_before_retry =
+        atomic_load_explicit(&destroy_calls, memory_order_acquire);
+    process_test_fail_next_unregister_after_release();
+    observed = -1;
+    if (process_wait(&parent_process, 2006u, &observed) != -5 ||
+        observed != -1 ||
+        process_state(&root_owner) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&root_owner.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE ||
+        root_owner.root_mount || root_owner.root_vnode || root_owner.cwd_vnode ||
+        root_owner.address_space.root != 0 ||
+        __atomic_load_n(&root_owner.resource_cleanup_state, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_RESOURCE_ALL_RELEASED ||
+        process_lookup(2006u) != &root_owner ||
         rootfs_test_root.refcount != 1u ||
-        root_owner.root_mount || root_owner.root_vnode || root_owner.cwd_vnode) {
-        fprintf(stderr, "process root/cwd teardown on reap failed\\n");
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) !=
+            destroy_calls_before_retry + 1u) {
+        fprintf(stderr, "late unregister failure did not preserve completed resource progress\\n");
+        return 1;
+    }
+    observed = -1;
+    if (process_wait(&parent_process, 2006u, &observed) != 0 ||
+        observed != 72 ||
+        rootfs_test_root.refcount != 1u ||
+        root_owner.root_mount || root_owner.root_vnode || root_owner.cwd_vnode ||
+        root_owner.address_space.root != 0 ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) !=
+            destroy_calls_before_retry + 1u) {
+        fprintf(stderr, "retry after resource-complete unregister failure failed\\n");
         return 1;
     }
 

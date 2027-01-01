@@ -18,6 +18,16 @@ enum pros_process_reap_state {
     PROS_PROCESS_REAP_RETRYABLE = 2,
 };
 
+/* Monotonic per-resource completion record for retryable process teardown. */
+enum pros_process_resource_cleanup {
+    PROS_PROCESS_RESOURCE_HANDLES_RELEASED = 1u << 0,
+    PROS_PROCESS_RESOURCE_CWD_RELEASED = 1u << 1,
+    PROS_PROCESS_RESOURCE_ROOT_RELEASED = 1u << 2,
+    PROS_PROCESS_RESOURCE_MOUNT_RELEASED = 1u << 3,
+    PROS_PROCESS_RESOURCE_ADDRESS_SPACE_RELEASED = 1u << 4,
+    PROS_PROCESS_RESOURCE_ALL_RELEASED = (1u << 5) - 1u,
+};
+
 enum pros_exec_state {
     PROS_EXEC_EMPTY = 0,
     PROS_EXEC_LOADING = 1,
@@ -59,6 +69,8 @@ struct pros_process {
     _Atomic uint32_t reaping;
     /* Serializes process-owned kernel-thread stack reclamation. */
     _Atomic uint32_t thread_reap_claim;
+    /* Durable owner-progress bits; never cleared before process storage reuse. */
+    _Atomic uint32_t resource_cleanup_state;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
@@ -103,6 +115,9 @@ void process_thread_reap_end(struct pros_process *process,
                              uint32_t previous_reap_state);
 #if defined(PROSENJIT_TEST_BOOT)
 void process_test_fail_next_root_vnode_put(void);
+#endif
+#if defined(PROS_PROCESS_TEST_HOOKS)
+void process_test_fail_next_unregister_after_release(void);
 #endif
 
 int process_create(struct pros_process *parent,
