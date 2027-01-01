@@ -945,12 +945,29 @@ static int process_create_internal(struct pros_process *parent,
 {
     int rc;
     struct pros_vfs_vnode *release_inherited_root = 0;
-    if (!child || pid == 0 || !process_registry_cpu_allowed())
+    if (!child || !process_registry_cpu_allowed() || (!staged && pid == 0u))
         return -1;
 
     uint64_t admission_flags =
         pros_ticket_lock_acquire(&process_registry_lock);
-    rc = process_create_reserve_locked(child, pid);
+    if (pid == 0u) {
+        /* Auto allocation is used only by the kernel-internal staged spawn. */
+        uint64_t candidate = next_pid;
+        rc = -1;
+        for (uint32_t attempt = 0u;
+             attempt <= PROS_PROCESS_CREATE_RESERVATIONS; ++attempt) {
+            if (candidate == 0u || candidate == UINT64_MAX)
+                break;
+            if (process_create_reserve_locked(child, candidate) == 0) {
+                pid = candidate;
+                rc = 0;
+                break;
+            }
+            ++candidate;
+        }
+    } else {
+        rc = process_create_reserve_locked(child, pid);
+    }
     pros_ticket_lock_release(&process_registry_lock, admission_flags);
     if (rc != 0)
         return -1;
@@ -1046,6 +1063,13 @@ int process_commit_staged(struct pros_process *child)
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
+}
+
+int process_create_staged_auto(struct pros_process *parent,
+                               struct pros_process *child,
+                               uint32_t security_level)
+{
+    return process_create_internal(parent, child, 0u, security_level, 1);
 }
 
 int process_abort_staged(struct pros_process *child)
