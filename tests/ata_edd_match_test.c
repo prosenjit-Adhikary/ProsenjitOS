@@ -189,7 +189,7 @@ int main(void)
     uefi_path_size = make_uefi_atapi_path(uefi_path, 2u, 0u);
     CHECK(pros_ata_pio_resolve_uefi_atapi_path(
         uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
-        &io_base, &drive) == PROS_ATA_EINVAL);
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
     uefi_path_size = make_uefi_sata_path(uefi_path);
     CHECK(pros_ata_pio_resolve_uefi_atapi_path(
         uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
