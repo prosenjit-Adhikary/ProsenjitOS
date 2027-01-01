@@ -1462,6 +1462,10 @@ int process_set_state(struct pros_process *process, uint32_t state)
     if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
     exec_state = process_exec_state(process);
     old_state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
     if (!process_is_live(process) ||
