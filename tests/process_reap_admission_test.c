@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include "process.h"
 #include "rootfs.h"
+#include "thread.h"
 #include "vfs.h"
 #include <string.h>
 
@@ -19,6 +20,9 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
+static _Atomic int fail_vnode_put_countdown;
+static _Atomic int fail_next_address_space_destroy;
+static _Atomic int fail_next_address_space_reserve;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
@@ -61,8 +65,20 @@ int vfs_vnode_get(struct pros_vfs_vnode *vnode)
 int vfs_vnode_put(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
+    int countdown;
     if (!vnode || !vnode->initialized)
         return PROS_VFS_EINVAL;
+    countdown = atomic_load_explicit(&fail_vnode_put_countdown,
+                                     memory_order_acquire);
+    while (countdown > 0) {
+        if (atomic_compare_exchange_weak_explicit(
+                &fail_vnode_put_countdown, &countdown, countdown - 1,
+                memory_order_acq_rel, memory_order_acquire)) {
+            if (countdown == 1)
+                return PROS_VFS_EINVAL;
+            break;
+        }
+    }
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
     for (;;) {
         if (count == 0u)
@@ -118,21 +134,84 @@ int address_space_create(struct pros_address_space *space)
     space->owned_pages = 0;
     space->pending_unmaps = 0;
     space->active_cpu_mask = 0u;
+    space->destroying = 0u;
+    space->user_range_pins = 0u;
     return 0;
 }
 
-int address_space_destroy(struct pros_address_space *space)
+int address_space_can_reserve_destroy(const struct pros_address_space *space)
 {
-    if (!space || !space->root)
+    return (space && space->root && !space->destroying &&
+            !space->active_cpu_mask && !space->user_range_pins) ? 0 : -1;
+}
+
+int address_space_destroy_reserve(struct pros_address_space *space)
+{
+    if (atomic_exchange_explicit(&fail_next_address_space_reserve, 0,
+                                 memory_order_acq_rel))
+        return -1;
+    if (address_space_can_reserve_destroy(space) != 0)
+        return -1;
+    space->destroying = 1u;
+    return 0;
+}
+
+int address_space_destroy_reserved(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    if (atomic_exchange_explicit(&fail_next_address_space_destroy, 0,
+                                 memory_order_acq_rel))
         return -1;
     space->root = 0;
     atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
     return 0;
 }
 
+int address_space_destroy_abort(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    space->destroying = 0u;
+    return 0;
+}
+
+int address_space_destroy(struct pros_address_space *space)
+{
+    int rc = address_space_destroy_reserve(space);
+    if (rc != 0)
+        return rc;
+    rc = address_space_destroy_reserved(space);
+    if (rc != 0)
+        (void)address_space_destroy_abort(space);
+    return rc;
+}
+
 int address_space_can_destroy(const struct pros_address_space *space)
 {
     return (space && space->root) ? 0 : -1;
+}
+
+/*
+ * Host reap tests have no scheduled waiter thread: each synthetic child
+ * retains waiter_thread == NULL. Keep the process_wait thread API explicit.
+ */
+struct pros_thread *thread_current(void)
+{
+    return 0;
+}
+
+int thread_wake(struct pros_thread *thread)
+{
+    /* No synthetic child installs a waiter thread in this host test. */
+    return thread ? -1 : 0;
+}
+
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *snapshot)
+{
+    /* Spawn-slot snapshots are never created by this direct process API test. */
+    if (snapshot && (snapshot->data || snapshot->size))
+        __builtin_trap();
 }
 
 int thread_process_has_live(const struct pros_process *process)
@@ -267,6 +346,11 @@ int main(void)
     struct pros_process root_owner;
     struct pros_process root_child;
     struct pros_process duplicate_storage;
+    struct pros_process staged_process;
+    struct pros_object staged_object;
+    uint64_t staged_handle = PROSENJIT_HANDLE_INVALID;
+    struct pros_object root_child_handle_object;
+    uint64_t root_child_handle = PROSENJIT_HANDLE_INVALID;
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
@@ -275,6 +359,48 @@ int main(void)
 
     if (setup_parent() != 0) {
         fprintf(stderr, "process registry setup failed\n");
+        return 1;
+    }
+
+    /*
+     * A registered NEW process may receive only kernel-staged handles. It must
+     * remain hidden from PID lookup and normal handle checks until publication.
+     */
+    if (process_init(&staged_process, 1u, PROS_SECURITY_LIMITED) != 0)
+        return 1;
+    object_init(&staged_object, PROS_OBJECT_IPC);
+    if (process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ, &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_register(&staged_process) != 0 ||
+        process_grant_handle(&staged_process, &staged_object,
+                             PROSENJIT_CAP_READ, &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN,
+                                    &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_lookup(1u) != 0 ||
+        process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ, &staged_handle) != 0 ||
+        staged_handle == PROSENJIT_HANDLE_INVALID ||
+        process_lookup(1u) != 0 ||
+        process_check_handle(&staged_process, staged_handle,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0) {
+        fprintf(stderr, "staged NEW-process handle grant/visibility checks failed\n");
+        return 1;
+    }
+    if (process_set_state(&staged_process, PROS_PROCESS_READY) != 0 ||
+        process_lookup(1u) != &staged_process ||
+        process_check_handle(&staged_process, staged_handle,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&staged_process, staged_handle) != 0 ||
+        handle_table_close_all(&staged_process.handles) != 0 ||
+        process_set_state(&staged_process, PROS_PROCESS_DEAD) != 0 ||
+        address_space_destroy(&staged_process.address_space) != 0 ||
+        process_unregister(&staged_process) != 0 ||
+        object_release(&staged_object) != 0) {
+        fprintf(stderr, "staged NEW-process handle publication/cleanup failed\n");
         return 1;
     }
 
@@ -325,12 +451,131 @@ int main(void)
         fprintf(stderr, "child root inheritance/zombie pre-reap failed\\n");
         return 1;
     }
+    /*
+     * Corrupt handle ownership must be rejected before thread/VFS teardown.
+     * Restore the synthetic reference count and let the later wait close it.
+     */
+    object_init(&root_child_handle_object, PROS_OBJECT_FILE);
+    root_child_handle = handle_alloc(&root_child.handles,
+                                     &root_child_handle_object,
+                                     PROSENJIT_CAP_READ);
+    uint64_t root_child_second_handle =
+        handle_alloc(&root_child.handles, &root_child_handle_object,
+                     PROSENJIT_CAP_READ);
+    if (root_child_handle == PROSENJIT_HANDLE_INVALID ||
+        root_child_second_handle == PROSENJIT_HANDLE_INVALID ||
+        __atomic_load_n(&root_child_handle_object.refcount,
+                        __ATOMIC_ACQUIRE) != 3u)
+        return 1;
+    /* Two table slots claim two references; refcount=1 must fail preflight. */
+    __atomic_store_n(&root_child_handle_object.refcount, 1u, __ATOMIC_RELEASE);
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&root_child.address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        root_child.address_space.root == 0 ||
+        rootfs_test_root.refcount != 5u) {
+        fprintf(stderr, "corrupt handle preflight released process resources\\n");
+        return 1;
+    }
+    __atomic_store_n(&root_child_handle_object.refcount, 3u, __ATOMIC_RELEASE);
+
+    /* A vnode pair without its owning mount is invalid before any release. */
+    struct pros_vfs_mount *saved_root_mount = root_child.root_mount;
+    root_child.root_mount = 0;
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        rootfs_test_root.refcount != 5u) {
+        fprintf(stderr, "missing root mount preflight released resources\\n");
+        return 1;
+    }
+    root_child.root_mount = saved_root_mount;
+
+    /* root_vnode == cwd_vnode owns two references, not merely one. */
+    uint32_t saved_root_refs = __atomic_load_n(&rootfs_test_root.refcount,
+                                               __ATOMIC_ACQUIRE);
+    __atomic_store_n(&rootfs_test_root.refcount, 1u, __ATOMIC_RELEASE);
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&root_child.address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        !rootfs_test_root.initialized ||
+        root_child.address_space.root == 0) {
+        fprintf(stderr, "aliased root/cwd reference preflight failed\\n");
+        return 1;
+    }
+    __atomic_store_n(&rootfs_test_root.refcount, saved_root_refs,
+                     __ATOMIC_RELEASE);
+
     {
+        /* A reservation race must not release handles or process VFS refs. */
+        atomic_store_explicit(&fail_next_address_space_reserve, 1,
+                              memory_order_release);
         int wait_rc = process_wait(&root_owner, 2007u, &observed);
-        if (wait_rc != 0 || observed != 71 ||
+        if (wait_rc != -3 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            root_child.root_vnode != &rootfs_test_root ||
+            root_child.cwd_vnode != &rootfs_test_root ||
+            root_child.address_space.root == 0 ||
+            rootfs_test_root.refcount != 5u) {
+            fprintf(stderr, "failed destroy reservation released process resources\\n");
+            return 1;
+        }
+    }
+    {
+        /*
+         * Fail the second vnode put: cwd release succeeds, root release fails.
+         * The next wait must accept the intentional partial vnode state and
+         * resume under the still-held address-space destroy reservation.
+         */
+        atomic_store_explicit(&fail_vnode_put_countdown, 2,
+                              memory_order_release);
+        int wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != -4 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            root_child.root_vnode != &rootfs_test_root ||
+            root_child.cwd_vnode != 0 ||
+            root_child.address_space.root == 0 ||
+            rootfs_test_root.refcount != 4u) {
+            fprintf(stderr, "partial vnode release did not retain retry state\\n");
+            return 1;
+        }
+        atomic_store_explicit(&fail_next_address_space_destroy, 1,
+                              memory_order_release);
+        wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != -4 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&root_child.reap_resources_released,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            root_child.root_vnode || root_child.cwd_vnode ||
+            root_child.root_mount ||
+            root_child.address_space.root == 0 ||
             rootfs_test_root.refcount != 3u) {
+            fprintf(stderr, "destroy failure did not retain retryable process state\\n");
+            return 1;
+        }
+        wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != 0 || observed != 71 ||
+            rootfs_test_root.refcount != 3u ||
+            root_child.address_space_reap_reserved != 0u ||
+            root_child.reap_resources_released != 1u ||
+            __atomic_load_n(&root_child_handle_object.refcount,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            object_release(&root_child_handle_object) != 0) {
             fprintf(stderr,
-                "child root reap failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
+                "child root reap retry failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
                 wait_rc, observed, rootfs_test_root.refcount,
                 process_state(&root_child),
                 __atomic_load_n(&root_child.reaping, __ATOMIC_ACQUIRE),
@@ -595,9 +840,10 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
+    /* Includes one extra staged-root process unregister/address-space teardown. */
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 9u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 9u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }

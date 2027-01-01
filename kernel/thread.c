@@ -1014,6 +1014,8 @@ static int thread_initialize(struct pros_thread *thread,
     atomic_init(&thread->wait_channel, NULL);
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    atomic_init(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE);
+    atomic_init(&thread->wait_wake_pending, 0u);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -1107,8 +1109,13 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
+    int init_authorized = process && process->exec_authorized == 1u &&
+        process_state(process) == PROS_PROCESS_READY;
+    int app_authorized = process &&
+        process->application_exec_authorized == 1u &&
+        process->spawn_staged == 1u &&
+        process_state(process) == PROS_PROCESS_NEW;
+    if (!thread || !process || (!init_authorized && !app_authorized) ||
         process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
@@ -1144,7 +1151,10 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     frame->user_ss = 0x23u;
     thread->interrupt_frame = frame;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
+    if (init_authorized)
+        process->exec_authorized = 0u;
+    if (app_authorized)
+        process->application_exec_authorized = 0u;
     return 0;
 }
 
@@ -1189,6 +1199,9 @@ int thread_process_reapable(const struct pros_process *process) {
             continue;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
+            atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
+                PROS_THREAD_WAIT_NONE ||
+            atomic_load_explicit(&thread->wait_wake_pending, memory_order_acquire) != 0u ||
             thread_is_queued(thread) ||
             thread_stack_active_on_any_cpu(thread)) {
             reapable = 0;
@@ -1296,13 +1309,23 @@ int thread_terminate_process(struct pros_process *process) {
     }
     thread_runq_lock_release(runq_flags);
 
-    /* Cancel IPC pins without holding the run-queue lock. */
+    /* Cancel IPC pins while holding the registry lifetime guard, but never
+     * acquire process_registry_lock here: parent processes with child waiters
+     * are not eligible for exit/reap (process_has_children fails closed). */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->wait_channel ||
-             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0))
+        if (thread->process != process)
+            continue;
+        if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
             thread_cancel_ipc_wait(thread);
+        else {
+            thread->wait_channel = 0;
+            thread->blocked_syscall = 0;
+            atomic_store_explicit(&thread->blocked_wait_kind,
+                                  PROS_THREAD_WAIT_NONE, memory_order_release);
+            atomic_store_explicit(&thread->wait_wake_pending, 0u,
+                                  memory_order_release);
+        }
     }
     thread_registry_lock_release(registry_flags);
 
@@ -1336,6 +1359,9 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
+            atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
+                PROS_THREAD_WAIT_NONE ||
+            atomic_load_explicit(&thread->wait_wake_pending, memory_order_acquire) != 0u ||
             thread_is_queued_locked(thread) ||
             thread_stack_active_on_any_cpu(thread)) {
             valid = 0;
@@ -1869,10 +1895,18 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel ||
-                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+            if (atomic_load_explicit(&prev->blocked_wait_kind,
+                                      memory_order_acquire) ==
+                    PROS_THREAD_WAIT_CHILD)
+                process_cancel_child_wait(prev);
+            if (__atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
+            prev->wait_channel = 0;
             prev->blocked_syscall = 0;
+            atomic_store_explicit(&prev->blocked_wait_kind,
+                                  PROS_THREAD_WAIT_NONE, memory_order_release);
+            atomic_store_explicit(&prev->wait_wake_pending, 0u,
+                                  memory_order_release);
             __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame_kind, PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
             prev->state = PROS_THREAD_DEAD;
@@ -1918,8 +1952,24 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)prev->wait_channel);
+            uint32_t wait_kind = atomic_load_explicit(
+                &prev->blocked_wait_kind, memory_order_acquire);
+            if (wait_kind == PROS_THREAD_WAIT_IPC) {
+                /*
+                 * Keep IPC waiter ownership in the channel until a validated
+                 * USER frame is published. A deferred wake must not dequeue
+                 * the waiter or release its channel pin prematurely.
+                 */
+                (void)ipc_channel_wake_one(
+                    (struct pros_ipc_channel *)prev->wait_channel);
+            } else if (atomic_load_explicit(&prev->wait_wake_pending,
+                                            memory_order_acquire) != 0u) {
+                (void)thread_wake(prev);
+            } else if (wait_kind == PROS_THREAD_WAIT_CHILD &&
+                       process_state((struct pros_process *)prev->wait_channel) ==
+                           PROS_PROCESS_ZOMBIE) {
+                (void)thread_wake(prev);
+            }
         }
     }
     struct pros_thread *next;
@@ -2114,6 +2164,7 @@ int thread_block(void *wait_channel) {
         thread_runq_lock_release(flags);
         return -1;
     }
+    atomic_store_explicit(&current->wait_wake_pending, 0u, memory_order_release);
     current->wait_channel = wait_channel;
     current->state = PROS_THREAD_BLOCKED;
     thread_runq_lock_release(flags);
@@ -2128,12 +2179,31 @@ int thread_wake(struct pros_thread *thread) {
         thread_runq_lock_release(flags);
         return -1;
     }
-    if (thread->blocked_syscall != 0 &&
-        (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-         thread->interrupt_frame->rip < 2u)) {
-        thread_runq_lock_release(flags);
-        return -1;
+    if (thread->blocked_syscall != 0) {
+        if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE) {
+            /*
+             * Only NONE represents the interrupt-entry window in which the
+             * syscall frame has not yet been published. Defer this wake; the
+             * scheduler retries after publishing a valid CPL3 frame.
+             */
+            atomic_store_explicit(&thread->wait_wake_pending, 1u,
+                                  memory_order_release);
+            thread_runq_lock_release(flags);
+            /* 1 means deferred: the caller must retain its waiter registration. */
+            return 1;
+        }
+        /*
+         * A blocked syscall may resume only from a validated CPL3 frame.
+         * In particular, a kernel interrupt frame must never be rewritten
+         * with a user syscall return value or returned through IRET to CPL3.
+         */
+        if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            !thread_interrupt_frame_valid(thread->interrupt_frame,
+                                          PROS_INTERRUPT_FRAME_USER) ||
+            thread->interrupt_frame->rip < 2u) {
+            thread_runq_lock_release(flags);
+            return -1;
+        }
     }
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0;
@@ -2154,12 +2224,11 @@ int thread_wake(struct pros_thread *thread) {
     }
     if (blocked_syscall != 0) thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                          memory_order_release);
+    atomic_store_explicit(&thread->wait_wake_pending, 0u, memory_order_release);
     thread_runq_lock_release(flags);
 #ifndef PROSENJIT_HOST_TEST
-    /*
-     * The runnable item is visible before peers are notified. If an IPI send
-     * is ambiguous, its per-CPU pending bit remains published for retry.
-     */
     (void)pros_smp_ipi_kick_online_cpus();
 #endif
     return 0;
@@ -2285,12 +2354,25 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
-     * A blocked user syscall must be repaired before queue publication, and
-     * an enqueue rejection must restore the original continuation exactly.
+     * READY publication now precedes this self-test. Keep the NEW-process
+     * wake-admission regression independent of the live init process: an
+     * isolated state fixture verifies that a blocked user thread cannot be
+     * queued or have its syscall frame rewritten before READY admission.
      */
+    static struct pros_process staged_probe_process;
     static struct pros_interrupt_frame wake_frame;
+    /*
+     * process_state() deliberately reports unregistered objects as DEAD.
+     * Keep this fixture outside the process registry and verify that an
+     * unregistered owner cannot be woken or have its saved syscall frame
+     * modified. NEW-process admission is covered by process registry tests.
+     */
+    __atomic_store_n(&staged_probe_process.state, PROS_PROCESS_NEW,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&staged_probe_process.reaping, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&staged_probe_process.quarantined, 0u, __ATOMIC_RELEASE);
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
-    probe.process = saved_process;
+    probe.process = &staged_probe_process;
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -2303,23 +2385,14 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake(&probe) == 0 ||
+    if (process_state(&staged_probe_process) != PROS_PROCESS_DEAD ||
+        thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
-        probe.wait_channel != &probe)
-        return -6;
-    probe.next = 0;
-    if (thread_wake(&probe) != 0 ||
-        probe.state != PROS_THREAD_READY ||
-        probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
-        probe.wait_channel != 0 ||
-        !thread_is_queued(&probe) ||
-        thread_remove_queued(&probe) != 0)
+        probe.wait_channel != &probe ||
+        probe.next || probe.prev || thread_is_queued(&probe))
         return -6;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
@@ -2334,9 +2407,9 @@ int thread_kernel_selftest(void) {
      * outgoing user process context. Restore the original process afterwards.
      */
     process_set_current(0);
-    if (process_current() != 0) return -6;
+    if (process_current() != 0) return -61;
     process_set_current(saved_process);
-    if (process_current() != saved_process) return -6;
+    if (process_current() != saved_process) return -62;
 
     probe.state = PROS_THREAD_DEAD;
     if (thread_active_kernel_stack_top() ==

@@ -507,3 +507,66 @@ test "$(grep -c 'thread_bootstrap_admission_closed_locked(process)' "$T")" -ge 2
 grep -Fq 'kernel_native_init_admit_idle_aps()' "$T"
 grep -Fq 'native_init_thread.cpu_affinity_mask' "$KERNEL"
 test "$(grep -c 'thread_bootstrap_admission_closed_locked(process)' "$T")" -ge 2
+
+# IPC wait/wake uses one lock direction: channel -> scheduler run queue. The
+# interrupt scheduler retries IPC only after publishing the USER frame and
+# without holding the run-queue lock, preventing a channel/runqueue inversion.
+python3 - "$ROOT/kernel/ipc.c" "$T" <<'PY'
+from pathlib import Path
+import sys
+
+ipc = Path(sys.argv[1]).read_text()
+thread = Path(sys.argv[2]).read_text()
+
+def body(source, signature):
+    start = source.find(signature)
+    if start < 0:
+        raise SystemExit(f"missing lock-order function: {signature}")
+    brace = source.find("{", start)
+    depth = 0
+    for pos in range(brace, len(source)):
+        if source[pos] == "{":
+            depth += 1
+        elif source[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace:pos + 1]
+    raise SystemExit(f"unterminated lock-order function: {signature}")
+
+wake = body(ipc, "static int ipc_channel_wake_one_locked(")
+loop = wake.find("for (uint32_t i = 0u; i < channel->waiter_count; ++i)")
+retry = wake.find("int rc = thread_wake(channel->waiters[i])")
+defer = wake.find("if (rc > 0)")
+reject = wake.find("if (rc < 0)")
+remove = wake.find("channel->waiters[--channel->waiter_count] = 0")
+if min(loop, retry, defer, reject, remove) < 0 or not (
+    loop < retry < defer < reject < remove
+):
+    raise SystemExit("IPC wake must retain deferred FIFO head, skip rejected waiters, and unlink only a successful wake")
+if "return 1;" not in wake[defer:reject] or "continue;" not in wake[reject:remove]:
+    raise SystemExit("deferred IPC waiter must remain FIFO head; rejected waiter must not block later receivers")
+
+send = body(ipc, "int ipc_channel_send(")
+wake_one = body(ipc, "int ipc_channel_wake_one(")
+if "ipc_channel_wake_one_locked(channel)" not in send or "ipc_channel_wake_one_locked(channel)" not in wake_one:
+    raise SystemExit("IPC send and scheduler retry must share the same waiter-selection policy")
+if "thread_wake(" in send or "thread_wake(" in wake_one:
+    raise SystemExit("IPC public paths must not bypass the channel-locked waiter-selection helper")
+
+scheduler = body(thread, "static struct pros_interrupt_frame *thread_schedule_interrupt_internal(")
+frame = scheduler.find("__atomic_store_n(&prev->interrupt_frame, saved_frame")
+kind = scheduler.find("__atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind")
+retry = scheduler.find("ipc_channel_wake_one(")
+runq = scheduler.find("thread_runq_lock_acquire()")
+dequeue = scheduler.find("thread_dequeue_pinned()")
+if min(frame, kind, retry, dequeue) < 0 or not frame < kind < retry < dequeue:
+    raise SystemExit("scheduler IPC retry must follow frame publication and precede dequeue")
+if runq >= 0 and runq < retry:
+    raise SystemExit("scheduler must not hold run-queue lock while acquiring an IPC channel lock")
+
+cancel = body(thread, "static void thread_cancel_ipc_wait(")
+if "ipc_channel_cancel_waiter(" not in cancel:
+    raise SystemExit("thread teardown must release IPC waiter registration/pin")
+
+print("smp_ipc_waiter_lock_order_contract: PASS")
+PY

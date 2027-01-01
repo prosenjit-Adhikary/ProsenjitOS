@@ -32,7 +32,8 @@ int pros_file_admission_evaluate(
      * When reputation is absent, ask the replaceable provider layer using
      * the digest only. No provider receives the file bytes here.
      */
-    if (metadata.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
+    if (!metadata.reputation_checked &&
+        metadata.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
         metadata.reputation =
             pros_security_provider_reputation(record->sha256);
 
@@ -86,7 +87,8 @@ int pros_file_admission_evaluate_signed(
     trusted.local_trusted = 0u;
 
     pros_sha256(data, length, record->sha256);
-    if (trusted.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
+    if (!trusted.reputation_checked &&
+        trusted.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
         trusted.reputation = pros_security_provider_reputation(record->sha256);
 
     if (pros_file_admit(&trusted, &record->security) != 0)

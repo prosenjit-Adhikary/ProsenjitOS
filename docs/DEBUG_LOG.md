@@ -2565,3 +2565,114 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
 - Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
 - This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.
+
+
+### Process teardown source-order correction — 2026-12-31
+
+Rechecked main `c8df220a8652356612c3ff6fe4fa100db6c67117`: current `process_wait()` invokes `thread_reap_process()` before `process_release_resources()`. The older note above describing late stack/TSS/RSP validation after handle/address-space teardown is stale for this source revision. The thread reaper performs its full per-thread stack/TSS/current-RSP validation before removing each thread record.
+
+The current remaining gap is that the address-space destroy gate is acquired only after handles and VFS vnode references are released. A staged reservation plus retryable process cleanup is implemented in Draft PR #1012 on `feat/address-space-destroy-reservation-clean-20261231`. Exact-head Build/Boot and Security Architecture workflows are running; no PASS is claimed yet.
+
+
+## 2027-01-01 — Application publisher keyring fail-closed build fix and integration gate
+
+- The application publisher trust store remains intentionally empty (`PROS_APP_TRUST_KEY_COUNT == 0`). The empty-key branch now compiles without declaring an unused zero-entry key array, and every nonzero publisher key ID returns `PROS_APP_MANIFEST_EKEY_UNKNOWN`. No INIT_IMAGE key is reused for NATIVE_APP, and no signer key is invented or provisioned.
+- Hardened application manifest verification to require the caller-provided canonical length to equal `PROS_APP_MANIFEST_SIGNATURE_OFFSET` before reparsing or verifying the signature. This prevents an externally supplied manifest wrapper from claiming a noncanonical byte length.
+- PR #1039 still carries the legacy 160-byte INIT manifest v1 (`PROS_INIT_MANIFEST_BYTES` from its init-manifest header). PR #1038 independently carries the 192-byte execution-manifest v2 format. These are overlapping edits to the same manifest implementation/header and are not merge-compatible as-is. Keep #1039 Draft/unmerged until its `/init` code is rebased/reconciled on the v2 execution-trust base; preserve the separate NATIVE_APP publisher domain and empty-key fail-closed policy.
+- Exact-head Security Architecture check for the current #1039 source head passed. The Build/Boot run for the latest head was queued at this log checkpoint; no compile, QEMU/UEFI/BIOS, SMP or production-link PASS is claimed until that exact SHA finishes without required skips.
+- Firmware-to-kernel trusted boot is still not implemented by this application loader: the separate signed NATIVE_APP manifest authenticates an application only after kernel launch. Native UEFI loader/ExitBootServices, firmware Secure Boot chain, signed bootloader+kernel components, TPM measured-boot PCR/event log, persistent hardware-backed anti-rollback and signed recovery remain Stage B/C/D acceptance gates. Native ProsenjitFS root discovery issue #806 remains an independent prerequisite.
+
+
+## 2027-01-01 — NATIVE_APP empty-keyring compile and boot-test wiring
+
+- Latest exact-head Build/Boot run for the prior PR #1039 revision failed while compiling the host init-manifest regression binary: the empty publisher keyring left `application_trust_key_count` declared but unused under `-Werror`. Removed that unused zero-count object and use the compile-time `PROS_APP_TRUST_KEY_COUNT` only inside the non-empty preprocessor branch. The application publisher keyring remains empty and every publisher remains rejected; no INIT_IMAGE key is reused.
+- Corrected a process lifecycle validation comparison from a pointer-versus-unsigned-integer comparison (`blocked_object != 0u`) to a null-pointer comparison (`blocked_object != 0`), preserving the same empty-pointer condition while avoiding `-Werror` type mismatch.
+- Added the application manifest API include and wired `pros_app_manifest_selftest()` under `PROSENJIT_TEST_BOOT` immediately after the immutable INIT trust-store self-test. The boot test now asserts an unknown NATIVE_APP publisher key is rejected and a truncated canonical manifest is rejected, then emits a dedicated PASS marker. The production selector-off kernel does not run this fixture.
+- The previous PR #1039 head had Build/Boot failure on the unused publisher-key-count object; exact-head Build/Boot and Security runs must be checked again for this new commit. No end-to-end NATIVE_APP child launch is claimed because the publisher keyring is still intentionally unprovisioned.
+- PR #1039 still uses INIT manifest v1 (160 bytes) in the same `kernel/init_manifest.h` and `kernel/init_manifest.c` files where PR #1038 introduces execution manifest v2 (192 bytes). Reconcile/rebase this app integration only after the v2 execution-trust base is accepted; do not merge the two divergent manifest implementations directly.
+
+## 2027-01-01 — Thread scheduler self-test requires a published current process
+
+- Exact-head Build/Boot run on the pre-fix loader commit reached the scheduler bootstrap and stopped at `thread_kernel_selftest rc=-4`.
+- The return path was traced to `thread_kernel_selftest()`: it intentionally requires a non-null `process_current()` before validating process-owned versus kernel-owned thread admission. The boot sequence invoked it immediately after `thread_manager_init()`, before PID 1 had been published READY.
+- Moved the self-test to the point after init thread preparation, READY publication, and `process_set_current(&init_process)`. The syscall dispatcher self-test then runs with the same valid current-process context; the bootstrap regression suite restores the kernel address space/current-process slot immediately afterward.
+- This is an ordering correction, not a relaxation of the self-test. Exact-head Build/Boot and Security Architecture reruns are required; no boot PASS is claimed until they finish.
+
+## 2027-01-01 — PID 1 bootstrap thread attachment must use staged admission
+
+- Exact-head QEMU log on commit `9584f4963c440012e3aead4502610d71c5eaa603` progressed through the kernel and scheduler self-tests, then failed at `thread_init(&init_thread, ...)` with `rc=-1`.
+- The failure was not a scheduler self-test failure. `thread_initialize()` pins process-owned threads through `process_thread_attach_begin()` and the final `process_thread_attach_lock()`; both correctly reject a registered NEW process unless its `spawn_staged` bit is set. Native child creation already uses this two-phase staged-admission contract.
+- PID 1 was registered and hidden while NEW, but the bootstrap path had not set `spawn_staged`, so its first process-owned thread was correctly refused. The fix sets PID 1 staged before constructing its initial threads, transitions it to READY only after both threads are built, then clears staged admission before public PID lookup. This preserves hidden-until-complete publication and reuses the existing process attach gate; it does not weaken admission checks.
+- Commit `06941a003118936dd6cd62a6f51322c4d6336a2b` contains the correction. Exact-head Build/Boot and Security checks must be rerun; no boot PASS is claimed yet.
+
+## 2027-01-01 — Native loader scheduler self-test admission regression
+
+- Exact-head Build/Boot run `53115474770` reached the ISO, UEFI 2/4/8-vCPU, native BIOS, and repeated-SMP runtime checks, but each boot path stopped at `thread_kernel_selftest rc=-6`.
+- Root cause: the scheduler self-test had been moved until after PID 1 was published READY (required so the test has a valid current process), while one legacy assertion still expected that live init process to remain NEW. This was a stale test fixture assumption, not a production scheduler admission failure.
+- Fix: the NEW-process wake rejection test now uses a dedicated isolated static process-state fixture. It verifies that `thread_wake()` leaves a blocked process-owned thread and its saved user syscall frame unchanged while the fixture is NEW, without mutating the live READY init process.
+- Production state transitions, process publication, scheduler admission, and trust boundaries are unchanged. Exact-head Build/Boot and Security Architecture reruns are required before acceptance.
+
+
+## 2027-01-01 — Scheduler wake self-test must respect process registry visibility
+
+- Exact-head Build/Boot on commit `bd9249e10d50cb1392d10bf1f8dc23ae5917e1da` still stopped at `thread_kernel_selftest rc=-6`.
+- The isolated static process fixture was not registered. The public `process_state()` accessor intentionally reports unregistered process objects as `PROS_PROCESS_DEAD`, so asserting that the fixture reads back as `PROS_PROCESS_NEW` was invalid even though its raw state field was initialized to NEW.
+- Updated the self-test to assert the documented unregistered-object view (`DEAD`) and verify `thread_wake()` rejects the unregistered process-owned thread without queueing it or modifying the saved user syscall frame. Registered NEW-process staged admission remains covered by process registry tests; no production admission policy was changed.
+- This is a test-fixture contract correction. The new exact-head Build/Boot and Security Architecture runs must pass before PR acceptance; no boot PASS is claimed at this point.
+
+
+### Scheduler self-test diagnostic split — 2027-01-01
+
+- The unregistered process fixture now checks the documented public `DEAD` view and verifies that wake rejection leaves the blocked thread and saved user frame unchanged.
+- The remaining `process_set_current(0)` and restore checks previously shared return code `-6` with that fixture. They now report distinct `-61` and `-62` codes so the next exact-head QEMU run identifies which process-context transition failed. This is diagnostic isolation only; no production process-switch policy was changed.
+- Commit: `0b1f5d1502fbadbdd59699080fc2032d4307ed88`. Security Architecture passed on this source head; Build/Boot is pending. No QEMU pass is claimed.
+
+
+### IPC early-wakeup ownership regression — 2027-01-01
+
+- Exact-head Build/Boot run `53127275327` on `a7130765c671a20a839c52b346eb9ae0c095f069` reached the runtime IPC regressions and emitted `ERROR early IPC wake was not deferred safely`. The same run's 4-vCPU and 8-vCPU SMP serial markers showed AP startup, periodic AP timers, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, and deferred process/thread stack reclamation had executed; the job was subsequently cancelled before later acceptance stages.
+- Root cause: `thread_wake()` returned success (0) when it deferred a blocked syscall wake because the CPL3 frame was not yet published. `ipc_channel_send()` interpreted every zero as a completed enqueue and removed the waiter from the channel. The scheduler's retry therefore no longer had a registered IPC waiter to wake.
+- Correction: deferred `thread_wake()` now returns a distinct positive result (1); IPC send/wake-one retain the waiter on that result and remove it only after a real enqueue (0). When the scheduler publishes a valid USER frame, it retries IPC through `ipc_channel_wake_one()`, preserving channel waiter ownership and the waiter pin until receive retry. Added an explicit boot regression assertion for the pending-wake flag.
+- Changes are in commits `eaca42d7e48a65e00dde1a983de1112086cf3e66`, `5e58f5bc359b7adebeb56bf42a71e7612ab0b366`, `c48d6601307ee90c6b3afc56e7c641e57a91d11c`, and `b68136e4ae343d69c904b86bc8e11e0c43a4ed05`. Exact-head Build/Boot and Security Architecture validation are required; no QEMU pass is claimed yet.
+
+## 2027-01-01 — Production trust-store self-test symbol leak
+
+- Exact production-link validation in the related v2 manifest branch identified pros_init_trust_store_selftest as a test-only symbol that was not guarded by PROSENJIT_TEST_BOOT. Its only call site was already guarded.
+- Wrapped the self-test definition and public declaration in #if defined(PROSENJIT_TEST_BOOT) on this branch as well. Production trust lookup behavior is unchanged.
+- Exact-head production-link and Build/Boot validation are required; no pass is claimed before the rerun.
+
+## 2027-01-01 — Security execution self-test process fixture correction
+
+- The related v2 manifest branch exposed a boot failure in security_manager_init(): stage -10002 mapped to pros_security_exec_selftest() returning -2 because the synthetic process was unregistered and process_set_state() correctly refused it.
+- Updated this branch's same self-test to register its READY and ZOMBIE fixtures, use direct test-state publication without weakening production state-transition rules, and unregister/destroy fixtures on all terminal paths.
+- Exact-head Build/Boot validation is required before claiming the boot gate passes.
+
+## 2027-01-01 — Deferred IPC wake host regression
+
+- Added an explicit host lifetime regression in which the first waiter wake returns the scheduler's deferred result (1), simulating the CPL3 interrupt-frame publication window.
+- The test verifies that send leaves the waiter at the FIFO head, retains its channel object pin, and does not prematurely mark the receiver READY; a later retry then removes the waiter exactly once while preserving the pin until receive.
+- Simplified cancellation's pin-release path by removing an unreachable condition: release_waiter_pin was always set after the matching blocked-object check.
+- Commits: 90b2fe2 (regression), bf16848 (cancellation cleanup). Exact-head host and full Build/Boot checks are required; no pass is claimed yet.
+
+## 2027-01-01 — Production trust-store selector call-site guard
+
+- The production-link step compiled kernel.c with PROSENJIT_TEST_BOOT undefined and caught an unconditional call to the test-only pros_init_trust_store_selftest() declaration.
+- Guarded both the self-test invocation and its PASS log with PROSENJIT_TEST_BOOT. Production trust lookup remains present; the test fixture is excluded from production objects.
+- The same run confirmed the host IPC lifetime suite, including the new deferred-wake test, passed before the production-link failure.
+- Fix commit: d5cbebc. Exact-head Build/Boot and production-link reruns are required.
+
+
+## Spawn cleanup finalization must run outside the process registry lock
+
+The retry path for an initialized child that failed before registry publication
+now keeps its bounded spawn slot claimed with `cleanup_busy`, releases
+`process_registry_lock`, performs the final process-object release, then
+reacquires the registry lock to clear the slot. Object finalizers can release
+nested kernel resources and must not execute while the process registry lock is
+held. The retry token and slot ownership are revalidated before the slot is
+made reusable.
+
+The same retry also releases the still-owned executable snapshot and wipes the
+bounded manifest buffer after all file/process resources are closed, before the
+slot is cleared and reused. This prevents a pre-registration failure from
+leaking the snapshot or retaining stale manifest bytes across slot reuse.

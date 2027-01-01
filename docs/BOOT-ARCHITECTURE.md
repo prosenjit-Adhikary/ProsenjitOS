@@ -1452,3 +1452,10 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 - ACPI 6.6 extended-attribute bit 0 is required to be set as a reserved bit; bits 2:1 must be clear; bits 31:4 must be zero; bit 3 is the defined AddressRangeErrorLog attribute and causes the range to remain reserved even when the source type is 1. Disabled memory is classified by E820 type 6, not by bit 0.
 - `scripts/test_native_stage2_memory_map.sh` checks the exact compare/branch sequence, the full 24-byte reserved-bit mask, and that AddressRangeErrorLog ranges are kept reserved before type-1 admission. Exact-head Build/Boot and Security CI verify the assembled native Stage-2 path.
 - This entry supersedes all earlier test-plan statements in this document that accepted ECX 21–23 as legacy responses.
+
+
+### Process teardown source-order correction — 2026-12-31
+
+A fresh audit of main `c8df220a8652356612c3ff6fe4fa100db6c67117` corrects the older 2026-11-21 ordering description above: current `process_wait()` calls `thread_reap_process()` before `process_release_resources()`. The thread reaper validates each remaining thread's stack bounds, active TSS `RSP0`, current kernel `RSP`, and stack mapping before removing its registry record. Therefore the former claim that this validation happens only after handles/address-space teardown is stale for this main revision.
+
+The remaining current ordering gap is narrower: after thread stacks are reaped, `process_release_resources()` closes handles and releases cwd/root vnode references before `address_space_destroy()` acquires its `destroying` gate. A staged address-space reservation and retry-progress integration is implemented in Draft PR #1012 on `feat/address-space-destroy-reservation-clean-20261231`; exact-head validation is pending and it is not merged.

@@ -8,6 +8,7 @@
 
 struct pros_vfs_mount;
 struct pros_vfs_vnode;
+struct pros_thread;
 
 /* RETRYABLE keeps process admission closed after a bounded CPU-quiescence timeout. */
 enum pros_process_reap_state {
@@ -23,6 +24,7 @@ enum pros_process_state {
     PROS_PROCESS_BLOCKED = 3,
     PROS_PROCESS_ZOMBIE = 4,
     PROS_PROCESS_DEAD = 5,
+    PROS_PROCESS_EXITING = 6,
 };
 
 enum pros_security_level {
@@ -50,19 +52,29 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    /* One-shot authority produced only by the signed init-image loader. */
+    /* Init and application launch authority are separate one-shot domains. */
     uint8_t exec_authorized;
-    uint8_t security_reserved[5];
+    uint8_t application_exec_authorized;
+    uint8_t spawn_staged;
+    uint8_t termination_requested;
+    uint8_t exit_work_queued;
+    uint8_t security_reserved[1];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
     struct pros_vfs_vnode *cwd_vnode;
     struct pros_address_space address_space;
+    /* Retained across retryable wait/reap failures after destroy reservation. */
+    _Atomic uint8_t address_space_reap_reserved;
+    /* All process-owned handles, VFS refs, and address space were released. */
+    _Atomic uint8_t reap_resources_released;
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
     struct pros_process *parent;
     struct pros_process *next;
+    /* At most one thread may own a blocking wait for this direct child. */
+    struct pros_thread *waiter_thread;
 };
 
 int process_init(struct pros_process *process,
@@ -77,7 +89,24 @@ int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
+#define PROS_PROCESS_WAIT_BLOCKED 1
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out);
+void process_cancel_child_wait(struct pros_thread *thread);
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token);
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path,
+                       const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out, uint64_t *cleanup_token_out);
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code);
+int process_loader_selftest(void);
+int process_loader_worker_init(void);
+int process_request_user_exit(struct pros_process *process, int32_t exit_code);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
@@ -101,6 +130,11 @@ int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
                                  uint64_t policy);
 
+/* Kernel bootstrap only: grant to a registered NEW process before publication. */
+int process_grant_handle_staged(struct pros_process *process,
+                                struct pros_object *object,
+                                uint64_t rights,
+                                uint64_t *handle_out);
 int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,

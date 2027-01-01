@@ -30,6 +30,8 @@
 #define PROS_VFS_O_DIRECTORY (1u << 2)
 #define PROS_VFS_O_CREATE    (1u << 3)
 #define PROS_VFS_O_APPEND    (1u << 4)
+/* Require execute permission at open; pair with O_READ when staging image bytes. */
+#define PROS_VFS_O_EXEC      (1u << 5)
 
 enum pros_filesystem_type {
     PROS_FS_UNKNOWN = 0,
@@ -40,6 +42,11 @@ enum pros_filesystem_type {
 
 struct pros_vfs_file;
 struct pros_vfs_vnode;
+
+struct pros_vfs_exec_snapshot {
+    uint8_t *data;
+    uint64_t size;
+};
 struct pros_vfs_dir;
 struct pros_vfs_provider;
 
@@ -117,6 +124,13 @@ struct pros_vfs_file_ops {
     int (*open)(struct pros_vfs_file *);
     int (*read64)(struct pros_vfs_file *, uint64_t, uint32_t, void *);
     int (*write64)(struct pros_vfs_file *, uint64_t, uint32_t, const void *);
+    /*
+     * Atomically copy a complete executable image while the provider
+     * excludes concurrent writes/truncates. On error, outputs stay NULL/zero.
+     * The returned buffer must be allocated from the kernel heap.
+     */
+    int (*exec_snapshot)(struct pros_vfs_file *, uint64_t,
+                         uint8_t **, uint64_t *);
 };
 
 struct pros_vfs_vnode {
@@ -215,6 +229,18 @@ int vfs_process_path_lookup(struct pros_vfs_mount *,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,
                             const char *, struct pros_vfs_vnode **);
+/* Open a READ|EXEC file resolved strictly within the supplied process root.
+ * The caller must retain live references to process_root and process_cwd for
+ * the duration of the call; the returned open file owns the resolved vnode. */
+int vfs_process_file_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, struct pros_vfs_file *);
+/* Open a READ|EXEC file resolved strictly within the supplied process root. */
+int vfs_process_exec_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, struct pros_vfs_file *);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
@@ -265,6 +291,11 @@ int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);
 int vfs_file_close(struct pros_vfs_file *);
+/* Bounded, provider-serialized executable snapshot; release always zeroizes. */
+#define PROS_VFS_EXEC_SNAPSHOT_MAX (64ULL * 1024ULL * 1024ULL)
+int vfs_file_exec_snapshot(struct pros_vfs_file *, uint64_t,
+                           struct pros_vfs_exec_snapshot *);
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *);
 int vfs_file_64bit_selftest(void);
 
 /*

@@ -196,9 +196,10 @@ for public, (internal, lock_owner, remote_policy) in pairs.items():
         if gate not in region:
             raise SystemExit(f"wrong residency policy for {public}: {remote_policy}")
 
-# Destroy deliberately drops space->lock while it sends/waits for remote
-# TLB acknowledgements, then reacquires it before calling destroy_impl.
-destroy_public = body("address_space_destroy")
+# Reserved destroy deliberately drops space->lock while it sends/waits
+# for remote TLB acknowledgements, then reacquires it before destroy_impl.
+# The compatibility wrapper delegates to this staged commit operation.
+destroy_public = body("address_space_destroy_reserved")
 first_acquire = destroy_public.find("pros_ticket_lock_acquire(&space->lock)")
 first_release = destroy_public.find("pros_ticket_lock_release(&space->lock, irq)")
 reap = destroy_public.find("address_space_reap_all_pending(space)")
@@ -210,7 +211,7 @@ if min(first_acquire, first_release, reap, second_acquire,
         first_acquire < first_release < reap < second_acquire <
         destroy_impl < last_release):
     raise SystemExit(
-        "address_space_destroy must drop the address-space lock around "
+        "address_space_destroy_reserved must drop the address-space lock around "
         "remote TLB ACK waits and reacquire before destroying the root"
     )
 

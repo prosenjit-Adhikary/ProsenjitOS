@@ -1,4 +1,5 @@
 #include "init_manifest.h"
+#include "application_manifest.h"
 #include "security_file.h"
 
 #include <stdint.h>
@@ -63,6 +64,11 @@ int main(void)
     uint32_t message_length = 0u;
     struct pros_init_manifest parsed;
 
+    if (pros_app_manifest_selftest() != 0) {
+        puts("Application manifest tests failed (separate publisher trust domain).");
+        return 33;
+    }
+
     make_manifest(bytes, image, sizeof(image));
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
         PROS_INIT_MANIFEST_OK)
@@ -79,8 +85,8 @@ int main(void)
     if (pros_init_manifest_verify(&parsed, image, sizeof(image)) != PROS_INIT_MANIFEST_EKEY_UNKNOWN) return 25;
     {
         static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
-            0x94u, 0x9eu, 0xcfu, 0x90u, 0x9fu, 0x6cu, 0x48u, 0x64u,
-            0x79u, 0xecu, 0x9fu, 0x3bu, 0xc1u, 0x06u, 0x58u, 0xd2u
+            0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+            0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
         };
         uint8_t trusted_bytes[PROS_INIT_MANIFEST_BYTES];
         for (uint32_t i = 0u; i < sizeof(bytes); ++i)
@@ -210,6 +216,6 @@ int main(void)
             return 23;
     }
 
-    puts("Init manifest tests passed (parser, digest binding, fail-closed verification).");
+    puts("Init/application manifest tests passed (parser, digest binding, separate fail-closed publisher trust).");
     return 0;
 }

@@ -304,7 +304,6 @@ for invariant in \
     'thread_pending_interrupt_candidate_valid(next)' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
-    'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
     'thread_capture_interrupt_frame(' \
     'destination[i] = source[i]' \
     'return &thread->user_interrupt_frame_storage' \
@@ -319,6 +318,18 @@ for invariant in \
         exit 1
     }
 done
+
+# The blocked-syscall wake path must reject non-user frames and validate the
+# complete CPL3 frame. Keep this whitespace-tolerant because the C call spans lines.
+grep -Fq 'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' "$THREAD_C" || {
+    echo "blocked syscall wake accepts a non-user interrupt frame" >&2
+    exit 1
+}
+thread_source_flat="$(tr '\n' ' ' < "$THREAD_C")"
+grep -Eq 'thread_interrupt_frame_valid\(thread->interrupt_frame,[[:space:]]*PROS_INTERRUPT_FRAME_USER\)' <<<"$thread_source_flat" || {
+    echo "blocked syscall wake does not validate the complete CPL3 frame" >&2
+    exit 1
+}
 
 # Outgoing-thread deferred pins are released only from the reserved bootstrap
 # stack. The selected RSP0 stack can contain a saved CPL3 user-SS word.

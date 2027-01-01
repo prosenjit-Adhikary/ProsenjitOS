@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "security_quarantine.h"
 #include "intent.h"
+#include "process.h"
 
 int pros_security_exec_admit(
     struct pros_process *process,
@@ -34,21 +35,42 @@ int pros_security_exec_admit(
     return -1;
 }
 
+static int security_exec_selftest_process_cleanup(
+    struct pros_process *process, uint64_t quarantine_id)
+{
+    if (!process)
+        return -1;
+    if (quarantine_id != 0u)
+        (void)pros_security_quarantine_release(quarantine_id);
+    if (security_is_quarantined(process))
+        (void)security_clear_quarantine(process);
+    __atomic_store_n(&process->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    if (address_space_destroy(&process->address_space) != 0)
+        return -1;
+    return process_unregister(process);
+}
+
 int pros_security_exec_selftest(void) {
     struct pros_process process;
+    struct pros_process zombie_process;
     struct pros_file_admission_record record;
     struct pros_quarantine_entry entry;
     uint64_t quarantine_id = 0;
 
     /*
-     * Keep this test local to the execution-security boundary. It proves
-     * that ALLOW passes through, BLOCK creates no quarantine state, and
-     * QUARANTINE records the evidence and contains the process.
+     * This policy self-test needs a live, registered READY process, but it
+     * intentionally has no scheduler thread. Publish the fixture directly
+     * after registration rather than weakening process_set_state()'s
+     * production NEW->READY thread-publication requirement.
      */
     if (process_init(&process, 0x1001u, PROS_SECURITY_LIMITED) != 0)
         return -1;
-    if (process_set_state(&process, PROS_PROCESS_READY) != 0)
+    if (process_register(&process) != 0) {
+        (void)address_space_destroy(&process.address_space);
+        (void)object_release(&process.object);
         return -2;
+    }
+    __atomic_store_n(&process.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
 
     record.security.state = PROS_FILE_TRUSTED;
     record.security.action = PROS_FILE_ALLOW;
@@ -95,36 +117,45 @@ int pros_security_exec_selftest(void) {
         security_is_quarantined(&process) ||
         process_state(&process) != PROS_PROCESS_READY)
         goto fail;
+    quarantine_id = 0u;
 
-    if (address_space_destroy(&process.address_space) != 0)
+    if (security_exec_selftest_process_cleanup(&process, 0u) != 0)
         return -3;
 
     /*
      * A zombie has completed execution and is awaiting reap; it must never
-     * cross the execution-admission boundary again.
+     * cross the execution-admission boundary again. Register the fixture so
+     * process_state() observes ZOMBIE rather than the unregistered DEAD view.
      */
-    if (process_init(&process, 0x1002u, PROS_SECURITY_LIMITED) != 0)
+    if (process_init(&zombie_process, 0x1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
-    /* process_set_state() intentionally rejects terminal transitions;
-     * model an already-terminal process directly for this boundary test. */
-    process.state = PROS_PROCESS_ZOMBIE;
+    if (process_register(&zombie_process) != 0) {
+        (void)address_space_destroy(&zombie_process.address_space);
+        (void)object_release(&zombie_process.object);
+        return -5;
+    }
+    __atomic_store_n(&zombie_process.state, PROS_PROCESS_ZOMBIE,
+                     __ATOMIC_RELEASE);
     record.security.state = PROS_FILE_TRUSTED;
     record.security.action = PROS_FILE_ALLOW;
     record.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
                                PROS_FILE_EVIDENCE_LOCAL_TRUST;
-    if (pros_security_exec_admit(&process, &record, 4u, 0) == 
-        PROS_SECURITY_EXEC_ALLOW)
-        goto zombie_fail;
-    if (address_space_destroy(&process.address_space) != 0)
-        return -5;
-
+    if (pros_security_exec_admit(&zombie_process, &record, 4u, 0) ==
+        PROS_SECURITY_EXEC_ALLOW) {
+        __atomic_store_n(&zombie_process.state, PROS_PROCESS_DEAD,
+                         __ATOMIC_RELEASE);
+        (void)address_space_destroy(&zombie_process.address_space);
+        (void)process_unregister(&zombie_process);
+        return -6;
+    }
+    __atomic_store_n(&zombie_process.state, PROS_PROCESS_DEAD,
+                     __ATOMIC_RELEASE);
+    if (address_space_destroy(&zombie_process.address_space) != 0 ||
+        process_unregister(&zombie_process) != 0)
+        return -7;
     return 0;
 
-zombie_fail:
-    (void)address_space_destroy(&process.address_space);
-    return -6;
-
 fail:
-    (void)address_space_destroy(&process.address_space);
-    return -4;
+    (void)security_exec_selftest_process_cleanup(&process, quarantine_id);
+    return -8;
 }
