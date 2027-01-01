@@ -8,7 +8,8 @@
  *
  * The key ID is the first 16 bytes of SHA-256 over the raw 32-byte public key.
  * Keep the zero sentinel for freestanding C. Never add development, RFC-vector,
- * CI, or private-key material here.
+ * CI, or private-key material to the production table. PROSENJIT_TEST_BOOT
+ * appends synthetic disabled/revoked state fixtures only for negative tests.
  */
 struct pros_init_trust_key {
     uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES];
