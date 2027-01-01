@@ -176,6 +176,15 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -o "$BUILD/init_trust_store_test"
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
+
+# Race one private authorization token from two pinned host CPUs. Exactly one
+# consumer may claim it; the other must observe an empty one-shot handle.
+gcc -std=c11 -Wall -Wextra -Werror -pthread -DPROSENJIT_TEST_BOOT \
+    -ffunction-sections -fdata-sections -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/security_file.c" \
+    "$ROOT/tests/init_authorization_race_test.c" -Wl,--gc-sections \
+    -o "$BUILD/init_authorization_race_test"
+"$BUILD/init_authorization_race_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
