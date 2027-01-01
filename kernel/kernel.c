@@ -9,6 +9,7 @@
 #include "elf_loader.h"
 #include "init.h"
 #include "init_trust_store.h"
+#include "application_manifest.h"
 #include "service_manager.h"
 #include "usercopy.h"
 #include "object.h"
@@ -3793,6 +3794,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: immutable init trust-store self-test passed\n");
+#ifdef PROSENJIT_TEST_BOOT
+    if (pros_app_manifest_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR NATIVE_APP manifest fail-closed self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: NATIVE_APP publisher manifest fail-closed self-test passed\n");
+#endif
 
     if (block_device_selftest() != PROS_BLOCK_OK) {
         serial_write("ProsenjitOS: ERROR block storage health self-test failed\n");
