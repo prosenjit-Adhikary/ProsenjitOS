@@ -511,6 +511,8 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
     struct pros_elf_load_result loaded = {0};
     uint8_t *snapshot = 0;
     uint64_t physical = 0u, flags = 0u;
+    static const char *const test_argv[] = {"native-test", "--safe"};
+    static const char *const test_envp[] = {"MODE=test"};
     int rc;
 
     if (!process || process_state(process) != PROS_PROCESS_READY ||
@@ -574,8 +576,9 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
      */
     image[ELF_PAGE] = 0xCCu;
     image[ELF_PAGE + 1u] = 0xCCu;
-    rc = pros_elf_load_init_authorized(process, image, image_size,
-                                       &authorization, &loaded);
+    rc = pros_elf_load_authorized_with_args(
+        process, image, image_size, PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+        &authorization, test_argv, 2u, test_envp, 1u, &loaded);
     if (rc != PROS_ELF_OK)
         return -5;
     /* N-10: the same authorization cannot be consumed a second time. */
@@ -591,6 +594,39 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
         ((const uint8_t *)(uintptr_t)physical)[1] != 0xC3u ||
         ((const uint8_t *)(uintptr_t)physical)[0] == image[ELF_PAGE])
         return -6;
+
+    /* Production authorized loading must publish the complete argc/argv/envp ABI. */
+    {
+        uint64_t stack_physical = 0u, stack_flags = 0u;
+        if (address_space_translate_user(&process->address_space,
+                PROSENJIT_USER_STACK_VA, &stack_physical, &stack_flags) != 0 ||
+            !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+            process->user_stack_top < PROSENJIT_USER_STACK_VA ||
+            process->user_stack_top >= PROSENJIT_USER_STACK_TOP)
+            return -19;
+        uint64_t stack_offset =
+            process->user_stack_top - PROSENJIT_USER_STACK_VA;
+        const uint64_t *words =
+            (const uint64_t *)(uintptr_t)(stack_physical + stack_offset);
+        if (words[0] != 2u || words[3] != 0u || words[5] != 0u ||
+            words[1] < PROSENJIT_USER_STACK_VA ||
+            words[1] >= PROSENJIT_USER_STACK_TOP ||
+            words[2] < PROSENJIT_USER_STACK_VA ||
+            words[2] >= PROSENJIT_USER_STACK_TOP ||
+            words[4] < PROSENJIT_USER_STACK_VA ||
+            words[4] >= PROSENJIT_USER_STACK_TOP)
+            return -20;
+        const char *arg0 = (const char *)(uintptr_t)(
+            stack_physical + words[1] - PROSENJIT_USER_STACK_VA);
+        const char *arg1 = (const char *)(uintptr_t)(
+            stack_physical + words[2] - PROSENJIT_USER_STACK_VA);
+        const char *env0 = (const char *)(uintptr_t)(
+            stack_physical + words[4] - PROSENJIT_USER_STACK_VA);
+        if (strcmp(arg0, "native-test") != 0 ||
+            strcmp(arg1, "--safe") != 0 ||
+            strcmp(env0, "MODE=test") != 0)
+            return -21;
+    }
 
     /*
      * N-16: a first-user-thread construction failure after the one-shot claim
