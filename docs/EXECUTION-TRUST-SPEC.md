@@ -219,6 +219,15 @@ No other transition is permitted. In particular:
 - \`thread_process_has_live()\` must distinguish “none” from error/unknown. CPU-admission failure, invalid CPU registry, or inability to inspect threads is not proof that there are no live threads. LIVE or ERROR/UNKNOWN blocks destructive unload.
 - Audit every direct address-space map/unmap/destroy caller. Any caller outside the execution-state gate must be brought under lifecycle ownership or proven unable to touch the executable mapping.
 
+### Amendment A-3.1 — 2026-12-31 — capability-formula scope clarification
+
+**Reason:** Clarify which process class uses the parent permission formulas without changing the approved formula terms or expanding v1 authority.
+
+- The **Parent Held** and **Parent Delegable** formulas apply only to the root supervisor process `/init`.
+- Every other process derives its held authority using the **Child Held** formula. In v1, every non-`/init` process has an empty delegable set.
+- Consequently, only root supervisor `/init` may spawn a child process in v1. A child process cannot spawn or delegate spawn authority.
+- This is a scope clarification only. It does not alter any formula, capability bit, trust purpose, or other frozen security decision.
+
 ## 4. Lock-order and lifecycle constraints
 
 The related SMP audit records these existing orders/boundaries:
