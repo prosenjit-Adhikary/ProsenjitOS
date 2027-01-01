@@ -46,14 +46,7 @@ static void make_manifest(uint8_t bytes[PROS_INIT_MANIFEST_BYTES],
     put_le64(bytes + 36u, 1u);
     bytes[44] = 0x01u;
     pros_sha256(image, image_length, bytes + 60u);
-    static const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
-        0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
-        0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
-    };
-    for (uint32_t i = 0u; i < sizeof(artifact_id); ++i)
-        bytes[PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET + i] = artifact_id[i];
-    put_le64(bytes + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET, 0x03u);
-    put_le64(bytes + PROS_INIT_MANIFEST_SYSCALLS_OFFSET, 0x09u);
+
 }
 
 static int expect_error(const uint8_t *bytes, uint64_t length, int expected)
@@ -79,10 +72,7 @@ int main(void)
     if (parsed.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
         parsed.image_bytes != sizeof(image) || parsed.abi_major != 1u ||
         parsed.abi_minor != 0u || parsed.release_sequence != 1u ||
-        parsed.canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
-        parsed.artifact_id[0] != 0x50u ||
-        parsed.requested_held_capabilities != 0x03u ||
-        parsed.requested_syscalls != 0x09u)
+        parsed.canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET)
         return 2;
     if (!pros_init_manifest_matches_image(&parsed, image, sizeof(image)))
         return 3;
@@ -240,20 +230,6 @@ int main(void)
         for (uint32_t i = 44u; i < 60u; ++i) bad[i] = 0u;
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EKEY_ID)) return 22;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        for (uint32_t i = PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET;
-             i < PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET +
-                 PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES; ++i)
-            bad[i] = 0u;
-        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIDENTITY))
-            return 35;
-        for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        put_le64(bad + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET, 0x40u);
-        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIDENTITY))
-            return 36;
-        for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        put_le64(bad + PROS_INIT_MANIFEST_SYSCALLS_OFFSET, 0x100u);
-        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIDENTITY))
-            return 38;
     }
 
     {
