@@ -618,6 +618,9 @@ run_case native-root-manifest-generator scripts/create_init_manifest.py \
 run_case native-root-signed-init-image-installer tools/install_prosenjit_init.c \
   doc_check false kernel_build true iso_build false iso_boot false native_build true native_boot true fs_diag true
 
+run_case native-root-signed-init-positive-test scripts/test_install_prosenjit_init_positive.sh \
+  doc_check false kernel_build true iso_build false iso_boot false native_build true native_boot true fs_diag true
+
 run_case native-root-ata-resolution-test tests/ata_edd_match_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
 
