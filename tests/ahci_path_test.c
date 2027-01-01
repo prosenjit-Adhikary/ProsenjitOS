@@ -163,11 +163,13 @@ int main(void)
     /* An actual bridge chain is not misinterpreted as a direct PCI node. */
     size = make_path(path, 1u, 0xFFFFu, 0u, 0u);
     {
-        uint8_t *end = path + size - 4u;
+        uint8_t *second_pci = path + 18u;
+        const uint8_t *end = path + size - 4u;
         const uint8_t pci_node[] = {0x01u, 0x01u, 0x06u, 0u, 2u, 4u};
-        memmove(end, end - 6u, 6u);
-        memcpy(end - 6u, pci_node, sizeof(pci_node));
-        size += 6u;
+        memmove(second_pci + sizeof(pci_node), second_pci,
+                (size_t)(end - second_pci));
+        memcpy(second_pci, pci_node, sizeof(pci_node));
+        size += (uint32_t)sizeof(pci_node);
     }
     CHECK(pros_ahci_resolve_uefi_sata_path(
         path, size, devices, 1u, fake_read32, &fake, &location) ==
