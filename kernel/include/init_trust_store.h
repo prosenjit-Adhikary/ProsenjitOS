@@ -58,9 +58,8 @@ int pros_init_artifact_policy_lookup(
     const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
     const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
     uint16_t purpose, uint64_t release_sequence,
-    uint32_t requested_held_capabilities,
-    uint32_t requested_delegable_capabilities,
-    uint32_t requested_syscalls,
+    uint64_t requested_held_capabilities,
+    uint64_t requested_syscalls,
     struct pros_init_artifact_policy *policy_out);
 
 #endif
