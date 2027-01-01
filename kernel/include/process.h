@@ -57,6 +57,8 @@ struct pros_process {
     uint8_t fs_identity_reserved[3];
     _Atomic uint32_t state;
     _Atomic uint32_t reaping;
+    /* Serializes process-owned kernel-thread stack reclamation. */
+    _Atomic uint32_t thread_reap_claim;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
@@ -94,6 +96,11 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+/* Exclusive admission gate for thread-stack cleanup; release restores prior reap state. */
+int process_thread_reap_begin(struct pros_process *process,
+                              uint32_t *previous_reap_state);
+void process_thread_reap_end(struct pros_process *process,
+                             uint32_t previous_reap_state);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
