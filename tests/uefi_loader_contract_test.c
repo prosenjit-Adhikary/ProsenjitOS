@@ -1,0 +1,214 @@
+/*
+ * Host-side contract tests for the native UEFI loader's bounded handoff
+ * producer. The implementation is included in this translation unit so its
+ * private parsers/normalizers are tested without a firmware emulator.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "../boot/uefi_loader.c"
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
+} } while (0)
+
+static const void *mock_device_path;
+
+static EFI_STATUS EFIAPI mock_handle_protocol(
+    EFI_HANDLE handle, struct efi_guid *guid, void **interface_out)
+{
+    (void)handle;
+    if (!guid || !interface_out ||
+        !guid_equal(guid, &GUID_DEVICE_PATH) || !mock_device_path)
+        return EFI_UNSUPPORTED;
+    *interface_out = (void *)(uintptr_t)mock_device_path;
+    return EFI_SUCCESS;
+}
+
+static void make_desc(struct efi_memory_descriptor *d, uint32_t type,
+                      uint64_t base, uint64_t pages, uint64_t attributes)
+{
+    *d = (struct efi_memory_descriptor){
+        .type = type, .pad = 0u, .physical_start = base,
+        .virtual_start = 0u, .pages = pages, .attributes = attributes
+    };
+}
+
+static int test_descriptor_classification(void)
+{
+    struct efi_memory_descriptor d = {0};
+    uint32_t type = 0xFFFFFFFFu;
+
+    make_desc(&d, EFI_CONVENTIONAL_MEMORY, 0x100000u, 1u, 0u);
+    CHECK(descriptor_type(&d, &type) && type == PROSENJIT_BOOT_MEMORY_USABLE);
+    make_desc(&d, EFI_ACPI_RECLAIM_MEMORY, 0x100000u, 1u, 0u);
+    CHECK(descriptor_type(&d, &type) &&
+          type == PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM);
+    make_desc(&d, EFI_ACPI_MEMORY_NVS, 0x100000u, 1u, 0u);
+    CHECK(descriptor_type(&d, &type) &&
+          type == PROSENJIT_BOOT_MEMORY_ACPI_NVS);
+
+    /* Loader/boot-services/runtime/MMIO/unknown remain reserved. */
+    const uint32_t reserved_types[] = {1u, 2u, 3u, 4u, 5u, 6u, 8u,
+                                       11u, 12u, 13u, 14u, 15u, 0x100u};
+    for (uint32_t i = 0u; i < sizeof(reserved_types)/sizeof(reserved_types[0]); ++i) {
+        make_desc(&d, reserved_types[i], 0x100000u, 1u, 0u);
+        CHECK(descriptor_type(&d, &type) &&
+              type == PROSENJIT_BOOT_MEMORY_RESERVED);
+    }
+    make_desc(&d, EFI_CONVENTIONAL_MEMORY, 0x100000u, 1u, EFI_MEMORY_RUNTIME);
+    CHECK(descriptor_type(&d, &type) &&
+          type == PROSENJIT_BOOT_MEMORY_RESERVED);
+    return 0;
+}
+
+static int test_boot_v1_normalization(void)
+{
+    static uint8_t boot_storage[UEFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
+        __attribute__((aligned(4096)));
+    static struct efi_memory_descriptor descriptors[5];
+    static uint8_t extended_map[5u * 48u];
+    struct efi_context context = {0};
+    struct pros_boot_v1_header *header;
+    struct pros_boot_v1_uefi_path_locator *locator;
+
+    make_desc(&descriptors[0], 2u, 0x6000u, UEFI_BOOTINFO_PAGES, 0u);
+    make_desc(&descriptors[1], EFI_LOADER_CODE, 0x100000u, 16u, 0u);
+    make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 1u, 0u);
+    make_desc(&descriptors[3], 11u, 0x3000000u, 512u, 0u);
+    make_desc(&descriptors[4], EFI_CONVENTIONAL_MEMORY, 0x4000000u, 4096u, 0u);
+
+    context.map_buffer = descriptors;
+    context.map_capacity = sizeof(descriptors);
+    context.boot_info = boot_storage;
+    context.boot_info_phys = 0x6000u;
+    context.physical_limit = 1ULL << 36;
+    context.rsdp_phys = 0x2000000u;
+    context.rsdp_size = 36u;
+    context.fb_phys = 0x3000000u;
+    context.fb_size = 2u * 1024u * 1024u;
+    context.fb_width = 640u;
+    context.fb_height = 480u;
+    context.fb_pitch = 2560u;
+    context.fb_format = PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888;
+    context.device_path_size = 4u;
+    context.device_path[0] = 0x7fu;
+    context.device_path[1] = 0xffu;
+    context.device_path[2] = 4u;
+    context.device_path[3] = 0u;
+    context.segment_count = 1u;
+    context.segment_start[0] = 0x100000u;
+    context.segment_size[0] = 16u * EFI_PAGE_SIZE;
+
+    CHECK(build_v1(&context, sizeof(descriptors),
+                   sizeof(struct efi_memory_descriptor),
+                   EFI_MEMORY_DESCRIPTOR_VERSION));
+    header = (struct pros_boot_v1_header *)boot_storage;
+    CHECK(header->magic == PROSENJIT_BOOT_V1_MAGIC);
+    CHECK(header->version == PROSENJIT_BOOT_V1_VERSION);
+    CHECK(header->self_phys == context.boot_info_phys);
+    CHECK(header->mmap_count == 5u);
+    CHECK(header->mmap_entry_size == sizeof(struct pros_boot_v1_mmap_entry));
+    CHECK(header->boot_device_kind == PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1);
+    CHECK(header->framebuffer_phys == context.fb_phys);
+    CHECK(header->acpi_rsdp_phys == context.rsdp_phys);
+    locator = (struct pros_boot_v1_uefi_path_locator *)(
+        boot_storage + header->boot_device_offset);
+    CHECK(locator->magic == PROSENJIT_BOOT_UEFI_PATH_MAGIC);
+    CHECK(locator->source == PROSENJIT_BOOT_DEVICE_SOURCE_UEFI);
+    CHECK(locator->path_size == 4u);
+    CHECK(locator->path_bytes[0] == 0x7fu && locator->path_bytes[1] == 0xffu);
+
+    /* UEFI 2.x descriptor stride can extend the stable 40-byte prefix. */
+    memset(extended_map, 0xA5, sizeof(extended_map));
+    for (uint32_t i = 0u; i < 5u; ++i)
+        mem_copy(extended_map + i * 48u, &descriptors[i],
+                 sizeof(struct efi_memory_descriptor));
+    context.map_buffer = extended_map;
+    CHECK(build_v1(&context, sizeof(extended_map), 48u,
+                   EFI_MEMORY_DESCRIPTOR_VERSION));
+
+    /* Unsupported versions, short/non-aligned strides and truncation reject. */
+    CHECK(!build_v1(&context, sizeof(extended_map), 48u,
+                    EFI_MEMORY_DESCRIPTOR_VERSION + 1u));
+    CHECK(!build_v1(&context, sizeof(extended_map), 39u,
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    CHECK(!build_v1(&context, sizeof(extended_map) - 1u, 48u,
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+
+    /* Any overlap between descriptors is ambiguous and fails closed. */
+    make_desc(&descriptors[1], EFI_LOADER_CODE, 0x6000u, 16u, 0u);
+    context.map_buffer = descriptors;
+    CHECK(!build_v1(&context, sizeof(descriptors),
+                    sizeof(struct efi_memory_descriptor),
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    make_desc(&descriptors[1], EFI_LOADER_CODE, 0x100000u, 16u, 0u);
+
+    /* A zero-page descriptor cannot become a Boot v1 range. */
+    make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 0u, 0u);
+    CHECK(!build_v1(&context, sizeof(descriptors),
+                    sizeof(struct efi_memory_descriptor),
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 1u, 0u);
+
+    /* A framebuffer overlapping allocator-usable memory is rejected. */
+    make_desc(&descriptors[3], EFI_CONVENTIONAL_MEMORY, 0x3000000u, 512u, 0u);
+    CHECK(!build_v1(&context, sizeof(descriptors),
+                    sizeof(struct efi_memory_descriptor),
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    make_desc(&descriptors[3], 11u, 0x3000000u, 512u, 0u);
+
+    /* A retained kernel segment must be covered by reserved descriptors. */
+    make_desc(&descriptors[1], EFI_CONVENTIONAL_MEMORY, 0x100000u, 16u, 0u);
+    CHECK(!build_v1(&context, sizeof(descriptors),
+                    sizeof(struct efi_memory_descriptor),
+                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    return 0;
+}
+
+static int test_device_path_copy(void)
+{
+    struct efi_context context = {0};
+    struct efi_loaded_image image = {0};
+    uint8_t path[] = {
+        0x02u,0x01u,0x0cu,0x00u, 0xd0u,0x41u,0x03u,0x0au,
+        0,0,0,0,
+        0x01u,0x01u,0x06u,0x00u, 1u,3u,
+        0x03u,0x02u,0x08u,0x00u, 0u,1u,0u,0u,
+        0x7fu,0xffu,0x04u,0x00u
+    };
+    static const uint8_t malformed_end[] = {
+        0x02u,0x01u,0x0cu,0x00u, 0xd0u,0x41u,0x03u,0x0au,
+        0,0,0,0,
+        0x7fu,0x01u,0x04u,0x00u
+    };
+    uint8_t handle_marker = 1u;
+
+    context.handle_protocol = mock_handle_protocol;
+    image.device_handle = &handle_marker;
+    mock_device_path = path;
+    CHECK(efi_capture_device_path(&context, &image));
+    CHECK(context.device_path_size == sizeof(path));
+    CHECK(memcmp(context.device_path, path, sizeof(path)) == 0);
+
+    mock_device_path = malformed_end;
+    CHECK(!efi_capture_device_path(&context, &image));
+
+    /* Unterminated path beyond the bounded maximum is never copied. */
+    static uint8_t too_long[PROSENJIT_BOOT_UEFI_PATH_MAX + 8u];
+    for (uint32_t i = 0u; i < sizeof(too_long); i += 4u) {
+        too_long[i] = 1u; too_long[i + 1u] = 1u;
+        too_long[i + 2u] = 4u; too_long[i + 3u] = 0u;
+    }
+    mock_device_path = too_long;
+    CHECK(!efi_capture_device_path(&context, &image));
+    return 0;
+}
+
+int main(void)
+{
+    CHECK(test_descriptor_classification() == 0);
+    CHECK(test_boot_v1_normalization() == 0);
+    CHECK(test_device_path_copy() == 0);
+    puts("UEFI loader Boot v1 descriptor/device-path contract tests passed");
+    return 0;
+}
