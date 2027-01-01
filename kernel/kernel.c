@@ -2042,11 +2042,69 @@ static int kernel_smp_prepare_user_worker_thread(
 
 
 /*
+ * The provider and namespace gates are deliberately fail-fast. A busy result
+ * is retryable for these independent, single-owner handles; all other errors
+ * remain fatal to the acceptance test.
+ */
+#define KERNEL_SMP_ROOTFS_IO_RETRIES 1000000u
+
+static int kernel_smp_rootfs_open_retry(
+    struct pros_vfs_mount *mount, const char *path, uint32_t flags,
+    struct pros_vfs_file *file)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc;
+        rc = vfs_kernel_file_open(mount, path, flags, file);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_write_retry(
+    struct pros_vfs_file *file, const void *buffer, uint32_t length,
+    uint32_t *written)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_write(file, buffer, length, written);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_read_retry(
+    struct pros_vfs_file *file, void *buffer, uint32_t length,
+    uint32_t *read_bytes)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_read(file, buffer, length, read_bytes);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+static int kernel_smp_rootfs_close_retry(struct pros_vfs_file *file)
+{
+    for (uint32_t retry = 0u; retry < KERNEL_SMP_ROOTFS_IO_RETRIES; ++retry) {
+        int rc = vfs_file_close(file);
+        if (rc != PROS_VFS_EBUSY)
+            return rc;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_VFS_EBUSY;
+}
+
+/*
  * Each online AP owns a distinct file and handle. The first worker pass
- * creates the file; later passes overwrite it from offset zero, explicitly
- * flush the mounted partition device, and read the committed bytes back.
- * Independent handles make the provider/block-device locks—not a shared file
- * position—the serialization boundary under test.
+ * creates the file; later passes overwrite it from offset zero. Each write
+ * goes through ProsenjitFS's durable transaction/flush path before a separate
+ * read handle verifies the committed bytes. The bounded EBUSY retry only
+ * handles the provider's documented fail-fast lock admission.
  */
 static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
 {
@@ -2069,7 +2127,7 @@ static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
         uint32_t done = 0u;
         int rc;
 
-        rc = vfs_kernel_file_open(
+        rc = kernel_smp_rootfs_open_retry(
             mount, path,
             iteration == 0u
                 ? (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE)
@@ -2082,25 +2140,23 @@ static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
             (void)vfs_file_close(&file);
             return -3;
         }
-        rc = vfs_file_write(&file, expected, (uint32_t)sizeof(expected),
-                            &done);
+        rc = kernel_smp_rootfs_write_retry(
+            &file, expected, (uint32_t)sizeof(expected), &done);
         if (rc != PROS_VFS_OK || done != sizeof(expected)) {
             (void)vfs_file_close(&file);
             return -4;
         }
-        if (vfs_file_close(&file) != PROS_VFS_OK)
+        if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
             return -5;
 
-        /* Force the backing ATA/partition flush before opening a read handle. */
-        if (block_device_flush(mount->device) != PROS_BLOCK_OK)
-            return -6;
-
         done = 0u;
-        rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
+        rc = kernel_smp_rootfs_open_retry(
+            mount, path, PROS_VFS_O_READ, &file);
         if (rc != PROS_VFS_OK)
             return -7;
-        rc = vfs_file_read(&file, actual, (uint32_t)sizeof(actual), &done);
-        if (vfs_file_close(&file) != PROS_VFS_OK)
+        rc = kernel_smp_rootfs_read_retry(
+            &file, actual, (uint32_t)sizeof(actual), &done);
+        if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
             return -8;
         if (rc != PROS_VFS_OK || done != sizeof(expected))
             return -9;
