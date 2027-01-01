@@ -332,10 +332,10 @@ static void uefi_debug_serial(const char *message)
 static void uefi_debug_serial_hex(const char *label, uint64_t value)
 {
     static const char hex[] = "0123456789ABCDEF";
-    char buffer[64];
+    char buffer[80];
     uint32_t n = 0u;
     if (!uefi_debug_uart_ready || !label) return;
-    while (*label && n < sizeof(buffer) - 18u) buffer[n++] = *label++;
+    while (*label && n < sizeof(buffer) - 19u) buffer[n++] = *label++;
     buffer[n++] = '0'; buffer[n++] = 'x';
     for (int shift = 60; shift >= 0; shift -= 4)
         buffer[n++] = hex[(value >> (uint32_t)shift) & 0x0fu];
