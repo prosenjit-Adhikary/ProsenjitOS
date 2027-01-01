@@ -2640,3 +2640,9 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - Exact production-link validation in the related v2 manifest branch identified pros_init_trust_store_selftest as a test-only symbol that was not guarded by PROSENJIT_TEST_BOOT. Its only call site was already guarded.
 - Wrapped the self-test definition and public declaration in #if defined(PROSENJIT_TEST_BOOT) on this branch as well. Production trust lookup behavior is unchanged.
 - Exact-head production-link and Build/Boot validation are required; no pass is claimed before the rerun.
+
+## 2027-01-01 — Security execution self-test process fixture correction
+
+- The related v2 manifest branch exposed a boot failure in security_manager_init(): stage -10002 mapped to pros_security_exec_selftest() returning -2 because the synthetic process was unregistered and process_set_state() correctly refused it.
+- Updated this branch's same self-test to register its READY and ZOMBIE fixtures, use direct test-state publication without weakening production state-transition rules, and unregister/destroy fixtures on all terminal paths.
+- Exact-head Build/Boot validation is required before claiming the boot gate passes.
