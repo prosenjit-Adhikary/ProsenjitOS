@@ -29,7 +29,7 @@ if [[ "$BUILD_NATIVE_BIOS" == "1" ]]; then
     required_tools+=(mkfifo)
 fi
 if [[ "$BUILD_UEFI" == "1" ]]; then
-    required_tools+=(objdump)
+    required_tools+=(objdump mcopy mmd mformat)
 fi
 for tool in "${required_tools[@]}"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -980,4 +980,99 @@ fi
 echo "Built native BIOS disk: $NATIVE_DISK"
 echo "Native kernel sectors: $NATIVE_KERNEL_SECTORS"
 echo "Native ProsenjitFS partition: LBA $NATIVE_PFS_START_LBA + $NATIVE_PFS_SECTORS sectors"
+fi
+
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    # Disposable UEFI disk: the exact native ProsenjitFS partition remains at
+    # LBA 2048, while a separate FAT32 EFI System Partition carries the
+    # firmware fallback loader path and linked kernel ELF.
+    UEFI_DISK="$BUILD/prosenjit-native-uefi.img"
+    UEFI_PFS_LBA=2048
+    UEFI_PFS_SECTORS=512
+    UEFI_ESP_LBA=4096
+    UEFI_ESP_SECTORS=131072
+    UEFI_TOTAL_SECTORS=$((UEFI_ESP_LBA + UEFI_ESP_SECTORS))
+    UEFI_ESP_OFFSET=$((UEFI_ESP_LBA * 512))
+    truncate -s $((UEFI_TOTAL_SECTORS * 512)) "$UEFI_DISK"
+    python3 - "$UEFI_DISK" "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" \
+        "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" <<'PY'
+import pathlib
+import struct
+import sys
+
+path, pfs_lba, pfs_sectors, esp_lba, esp_sectors = sys.argv[1:]
+pfs_lba, pfs_sectors = int(pfs_lba), int(pfs_sectors)
+esp_lba, esp_sectors = int(esp_lba), int(esp_sectors)
+image = bytearray(512)
+
+def entry(index, status, kind, start, count):
+    offset = 446 + index * 16
+    image[offset] = status
+    image[offset + 4] = kind
+    struct.pack_into("<II", image, offset + 8, start, count)
+
+entry(0, 0x80, 0xDA, pfs_lba, pfs_sectors)
+entry(1, 0x00, 0xEF, esp_lba, esp_sectors)
+image[510:512] = b"\x55\xaa"
+with open(path, "r+b") as output:
+    output.write(image)
+print("Created UEFI test MBR: native PFS + EFI System Partition.")
+PY
+
+    if [[ ! -x "$BUILD/mkprosenjitfs" ]]; then
+        gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
+            -ffunction-sections -fdata-sections -fno-builtin \
+            -I"$ROOT/kernel/include" -I"$ROOT/include" \
+            "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
+            -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
+    fi
+    "$BUILD/mkprosenjitfs" "$UEFI_DISK"
+
+    mformat -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" -F ::
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT
+    mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" "$BUILD/BOOTX64.EFI" \
+        ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" "$BUILD/prosenjit.elf" \
+        ::/EFI/PROSENJIT/KERNEL.ELF
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT/BOOTX64.EFI \
+        "$BUILD/uefi-bootx64-readback.efi"
+    mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT/KERNEL.ELF \
+        "$BUILD/uefi-kernel-readback.elf"
+    cmp -s "$BUILD/BOOTX64.EFI" "$BUILD/uefi-bootx64-readback.efi" || {
+        echo "UEFI EFI application ESP readback mismatch" >&2
+        exit 1
+    }
+    cmp -s "$BUILD/prosenjit.elf" "$BUILD/uefi-kernel-readback.elf" || {
+        echo "UEFI kernel ELF ESP readback mismatch" >&2
+        exit 1
+    }
+    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" "$UEFI_PFS_LBA" \
+        "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" <<'PY'
+import pathlib
+import struct
+import sys
+
+path, total, pfs_lba, pfs_count, esp_lba, esp_count = sys.argv[1:]
+total, pfs_lba, pfs_count, esp_lba, esp_count = map(
+    int, (total, pfs_lba, pfs_count, esp_lba, esp_count)
+)
+image = pathlib.Path(path).read_bytes()
+if len(image) != total * 512 or image[510:512] != b"\x55\xaa":
+    raise SystemExit("UEFI test disk MBR/geometry verification failed")
+entries = []
+for index in range(2):
+    off = 446 + index * 16
+    entries.append((image[off], image[off + 4],
+                    *struct.unpack_from("<II", image, off + 8)))
+if entries[0] != (0x80, 0xDA, pfs_lba, pfs_count):
+    raise SystemExit("UEFI test disk ProsenjitFS partition mismatch")
+if entries[1] != (0x00, 0xEF, esp_lba, esp_count):
+    raise SystemExit("UEFI test disk EFI System Partition mismatch")
+if pfs_lba + pfs_count > esp_lba:
+    raise SystemExit("UEFI ESP overlaps the native root partition")
+print("UEFI test disk MBR, ESP/PFS partition bounds and image geometry passed.")
+PY
+    echo "Built UEFI test disk with BootX64.EFI and KERNEL.ELF: $UEFI_DISK"
 fi
