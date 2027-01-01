@@ -228,9 +228,9 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
     if (pros_init_manifest_parse(manifest->canonical_bytes, PROS_INIT_MANIFEST_BYTES,
                                  &verified) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
-    /* This loader currently enables INIT_IMAGE only. Other purpose tags
-     * remain denied until their corresponding loader and policy gates exist. */
-    if (verified.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE)
+    /* Artifact and key-purpose policy below is the sole execution authority. */
+    if (verified.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE &&
+        verified.purpose != PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP)
         return PROS_INIT_MANIFEST_EKEY_POLICY;
     struct pros_init_artifact_policy artifact_policy;
     int policy_rc = pros_init_artifact_policy_lookup(
@@ -561,15 +561,33 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
     uint64_t held_capabilities =
         (uint64_t)verified.requested_held_capabilities &
         artifact_policy.held_capability_ceiling;
-    uint64_t delegable_capabilities =
-        artifact_policy.delegable_capability_ceiling;
     uint64_t held_syscalls =
         (uint64_t)verified.requested_syscalls &
         artifact_policy.held_syscall_ceiling;
-    if (process_set_execution_authority(
-            target_process, held_capabilities, delegable_capabilities,
-            held_syscalls, artifact_policy.delegable_syscall_ceiling) != 0)
+    if (verified.purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE) {
+        if (process_set_execution_authority(
+                target_process, held_capabilities,
+                artifact_policy.delegable_capability_ceiling,
+                held_syscalls,
+                artifact_policy.delegable_syscall_ceiling) != 0)
+            return PROS_INIT_MANIFEST_EKEY_POLICY;
+    } else if (verified.purpose == PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP) {
+        struct pros_process *parent = target_process->parent;
+        struct pros_init_child_authority child_authority;
+        if (!parent ||
+            pros_init_artifact_derive_child_authority(
+                &artifact_policy,
+                process_allowed_delegable_capabilities(parent),
+                process_allowed_delegable_syscalls(parent),
+                held_capabilities, held_syscalls,
+                &child_authority) != PROS_INIT_ARTIFACT_POLICY_OK ||
+            process_set_child_execution_authority(
+                parent, target_process, child_authority.held_capabilities,
+                child_authority.held_syscalls) != 0)
+            return PROS_INIT_MANIFEST_EKEY_POLICY;
+    } else {
         return PROS_INIT_MANIFEST_EKEY_POLICY;
+    }
 
     if (init_auth_issue(authorization, target_process, image, image,
             image_length, verified.image_sha256, verified.release_sequence,
