@@ -471,7 +471,12 @@ static int pci_bar_decode(uint32_t original_low, uint32_t original_high,
     }
 
     if (size == 0u || (size & (size - 1u)) != 0u ||
-        bar->base > UINT64_MAX - size)
+        bar->base > UINT64_MAX - size ||
+        (bar->base & (size - 1u)) != 0u)
+        return PROS_PCI_EIO;
+    /* PCI I/O BARs describe a 16-bit port range, never a truncated one. */
+    if (bar->is_io &&
+        (bar->base >= 0x10000u || size > 0x10000u - bar->base))
         return PROS_PCI_EIO;
     bar->size = size;
     return PROS_PCI_OK;
@@ -1862,6 +1867,14 @@ int pci_selftest(void)
     if (pci_bar_decode(0x00000002u, 0u, 0xFFFFF002u, 0u, &bar) !=
             PROS_PCI_EUNSUPPORTED)
         return -5;
+    /* Reject malformed aperture alignment and I/O ranges beyond 16-bit ports. */
+    if (pci_bar_decode(0x0000C081u, 0u, 0xFFFFFF01u, 0u, &bar) !=
+            PROS_PCI_EIO ||
+        pci_bar_decode(0x0000FF01u, 0u, 0xFFFFFE01u, 0u, &bar) !=
+            PROS_PCI_EIO ||
+        pci_bar_decode(0xFEBF0808u, 0u, 0xFFFFF008u, 0u, &bar) !=
+            PROS_PCI_EIO)
+        return -23;
     if (pci_bar_transaction_selftest() != PROS_PCI_OK)
         return -22;
     return PROS_PCI_OK;
