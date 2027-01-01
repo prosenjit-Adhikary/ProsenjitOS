@@ -390,6 +390,49 @@ static EFI_STATUS kernel_elf_reject(uint32_t stage,
     return EFI_LOAD_ERROR;
 }
 
+/* A failed later PT_LOAD reservation must not strand earlier fixed pages.
+ * Free in reverse order and attempt every release even after one error. */
+static EFI_STATUS kernel_elf_release_ranges(
+    struct efi_context *c, uint64_t ranges[EFI_KERNEL_SEGMENT_MAX][2],
+    uint32_t count)
+{
+    EFI_STATUS result = EFI_SUCCESS;
+
+    while (count != 0u) {
+        uint64_t start;
+        uint64_t end;
+        uint64_t bytes;
+        EFI_STATUS s;
+
+        --count;
+        start = ranges[count][0];
+        end = ranges[count][1];
+        if (end <= start || ((end - start) & (EFI_PAGE_SIZE - 1u)) != 0u) {
+            result = EFI_INVALID_PARAMETER;
+            uefi_debug_serial_hex("UEFI: kernel ELF rollback invalid range ", start);
+            continue;
+        }
+        bytes = end - start;
+        s = c->free_pages(start, bytes / EFI_PAGE_SIZE);
+        if (s != EFI_SUCCESS) {
+            result = s;
+            uefi_debug_serial_hex("UEFI: kernel ELF rollback FreePages failed ", s);
+            uefi_debug_serial_hex("UEFI: kernel ELF rollback address ", start);
+        }
+    }
+    c->segment_count = 0u;
+    return result;
+}
+
+static EFI_STATUS kernel_elf_reject_rollback(
+    struct efi_context *c, uint64_t ranges[EFI_KERNEL_SEGMENT_MAX][2],
+    uint32_t count, uint32_t stage, uint64_t detail0, uint64_t detail1)
+{
+    EFI_STATUS rejected = kernel_elf_reject(stage, detail0, detail1);
+    EFI_STATUS released = kernel_elf_release_ranges(c, ranges, count);
+    return released == EFI_SUCCESS ? rejected : released;
+}
+
 static EFI_STATUS fail(struct efi_system_table *st, const char *s)
 {
     uefi_debug_serial(s);
@@ -457,19 +500,26 @@ static EFI_STATUS alloc_low_pages(struct efi_context *c, uint32_t type,
 }
 static EFI_STATUS read_kernel_file(struct efi_context *c,
                                    struct efi_loaded_image *image,
-                                   void **bytes_out,uint64_t *size_out)
+                                   void **bytes_out, uint64_t *size_out,
+                                   uint64_t *pages_phys_out,
+                                   uint64_t *pages_count_out)
 {
     struct efi_simple_fs { uint64_t revision;
         EFI_STATUS (EFIAPI *open_volume)(struct efi_simple_fs *,struct efi_file **); };
     struct efi_simple_fs *fs=0;
     struct efi_file *volume=0,*file=0;
     struct efi_file_info_prefix { uint64_t size,file_size,physical_size; } *info=0;
-    void *info_mem=0,*file_mem=0;
+    uint8_t info_storage[1024];
+    void *file_mem=0;
+    uint64_t file_phys=0, file_pages=0, rounded=0;
     EFI_UINTN info_size=0;
     EFI_STATUS s;
     static uint16_t file_path[]={'\\','E','F','I','\\','P','R','O','S','E','N','J','I','T','\\',
                                   'K','E','R','N','E','L','.','E','L','F',0};
-    if (!image || !image->device_handle || !bytes_out || !size_out) return EFI_INVALID_PARAMETER;
+    if (!image || !image->device_handle || !bytes_out || !size_out ||
+        !pages_phys_out || !pages_count_out)
+        return EFI_INVALID_PARAMETER;
+    *bytes_out=0; *size_out=0; *pages_phys_out=0; *pages_count_out=0;
     s=c->handle_protocol(image->device_handle,(struct efi_guid *)(uintptr_t)&GUID_SIMPLE_FS,(void **)&fs);
     if (s!=EFI_SUCCESS || !fs || !fs->open_volume) return EFI_UNSUPPORTED;
     s=fs->open_volume(fs,&volume);
@@ -486,39 +536,51 @@ static EFI_STATUS read_kernel_file(struct efi_context *c,
         return EFI_UNSUPPORTED;
     }
     s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,0);
-    if (s!=EFI_BUFFER_TOO_SMALL || info_size<sizeof(*info)) {
+    if (s!=EFI_BUFFER_TOO_SMALL || info_size<sizeof(*info) ||
+        info_size>sizeof(info_storage)) {
         (void)file->close(file); (void)volume->close(volume); return EFI_LOAD_ERROR;
     }
-    s=c->allocate_pool(EFI_LOADER_DATA,info_size,&info_mem);
-    if (s!=EFI_SUCCESS || !info_mem) {
-        (void)file->close(file); (void)volume->close(volume); return s ? s : EFI_OUT_OF_RESOURCES;
-    }
-    s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,info_mem);
+    s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,
+                     info_storage);
     if (s!=EFI_SUCCESS) {
-        (void)c->free_pool(info_mem); (void)file->close(file); (void)volume->close(volume); return s;
+        (void)file->close(file); (void)volume->close(volume); return s;
     }
-    info=(struct efi_file_info_prefix *)info_mem;
+    info=(struct efi_file_info_prefix *)(void *)info_storage;
     uint64_t file_size=info->file_size;
-    (void)c->free_pool(info_mem);
-    if (!file_size || file_size>EFI_KERNEL_FILE_MAX) {
+    if (!file_size || file_size>EFI_KERNEL_FILE_MAX ||
+        !align_up64(file_size,EFI_PAGE_SIZE,&rounded)) {
         (void)file->close(file); (void)volume->close(volume); return EFI_UNSUPPORTED;
     }
-    s=c->allocate_pool(EFI_LOADER_DATA,file_size,&file_mem);
+    file_pages=rounded/EFI_PAGE_SIZE;
+
+    /* The ELF PT_LOAD ranges are fixed at their link addresses. Do not let
+     * AllocatePool place the staging file inside those addresses: AllocatePool
+     * pages remain LoaderData and make the later AllocateAddress load fail.
+     * Put the staging copy at a high, page-granular address instead. */
+    s=alloc_low_pages(c,EFI_LOADER_DATA,file_size,&file_phys,&file_mem);
     if (s!=EFI_SUCCESS || !file_mem) {
-        (void)file->close(file); (void)volume->close(volume); return s ? s : EFI_OUT_OF_RESOURCES;
+        (void)file->close(file); (void)volume->close(volume);
+        return s ? s : EFI_OUT_OF_RESOURCES;
     }
+    uefi_debug_serial_hex("UEFI: kernel file staging base ",file_phys);
+    uefi_debug_serial_hex("UEFI: kernel file staging pages ",file_pages);
     uint64_t total=0;
     while (total<file_size) {
         EFI_UINTN chunk=file_size-total;
         s=file->read(file,&chunk,(uint8_t *)file_mem+total);
         if (s!=EFI_SUCCESS || !chunk || chunk>file_size-total) {
-            (void)c->free_pool(file_mem); (void)file->close(file);
-            (void)volume->close(volume); return s ? s : EFI_LOAD_ERROR;
+            EFI_STATUS free_status=c->free_pages(file_phys,file_pages);
+            if (free_status!=EFI_SUCCESS)
+                uefi_debug_serial_hex("UEFI: kernel staging rollback FreePages failed ",free_status);
+            (void)file->close(file); (void)volume->close(volume);
+            return s ? s : EFI_LOAD_ERROR;
         }
         total+=chunk;
     }
     (void)file->close(file); (void)volume->close(volume);
-    *bytes_out=file_mem; *size_out=file_size; return EFI_SUCCESS;
+    *bytes_out=file_mem; *size_out=file_size;
+    *pages_phys_out=file_phys; *pages_count_out=file_pages;
+    return EFI_SUCCESS;
 }
 static int find_uefi_entry(const uint8_t *bytes,uint64_t size,
                            const struct elf64_header *h,uint64_t *entry)
@@ -552,7 +614,8 @@ static int find_uefi_entry(const uint8_t *bytes,uint64_t size,
 }
 static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
                               uint64_t size,uint64_t loader_image_base,
-                              uint64_t loader_image_size,uint64_t *entry_out)
+                              uint64_t loader_image_size,uint64_t staging_base,
+                              uint64_t staging_size,uint64_t *entry_out)
 {
     const struct elf64_header *h=(const struct elf64_header *)(const void *)bytes;
     uint64_t entry=0, ranges[EFI_KERNEL_SEGMENT_MAX][2];
@@ -588,6 +651,10 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
         uefi_debug_serial("UEFI: kernel PT_LOAD overlaps EFI image or image range is invalid");
         return kernel_elf_reject(21u, loader_image_base, loader_image_size);
     }
+    if (!elf_load_ranges_avoid_image(ph, h->phnum, staging_base, staging_size)) {
+        uefi_debug_serial("UEFI: kernel PT_LOAD overlaps the ELF staging buffer");
+        return kernel_elf_reject(22u, staging_base, staging_size);
+    }
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
         if (ph[i].type!=1u)
@@ -610,20 +677,27 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
             uefi_debug_serial_hex("UEFI: PT_LOAD memsz ", ph[i].memsz);
             uefi_debug_serial_hex("UEFI: PT_LOAD flags ", ph[i].flags);
             uefi_debug_serial_hex("UEFI: PT_LOAD align ", ph[i].align);
-            return kernel_elf_reject(30u, i, ph[i].paddr);
+            return kernel_elf_reject_rollback(c, ranges, count, 30u, i, ph[i].paddr);
         }
         page_start=ph[i].paddr&~(EFI_PAGE_SIZE-1u); page_end=rounded;
         for (uint32_t j=0;j<count;j++) {
             if (page_start<ranges[j][1] && ranges[j][0]<page_end)
-                return kernel_elf_reject(50u+i, page_start, page_end);
+                return kernel_elf_reject_rollback(c, ranges, count, 50u+i, page_start, page_end);
         }
         pages=(page_end-page_start)/EFI_PAGE_SIZE; address=page_start;
         EFI_STATUS s=c->allocate_pages(EFI_ALLOCATE_ADDRESS,
             (ph[i].flags&1u)?EFI_LOADER_CODE:EFI_LOADER_DATA,pages,&address);
         if (s!=EFI_SUCCESS)
-            return kernel_elf_reject(100u+i, (uint64_t)s, address);
-        if (address!=page_start)
-            return kernel_elf_reject(140u+i, address, page_start);
+            return kernel_elf_reject_rollback(c, ranges, count, 100u+i,
+                                               (uint64_t)s, address);
+        if (address!=page_start) {
+            EFI_STATUS free_status = c->free_pages(address, pages);
+            if (free_status != EFI_SUCCESS)
+                uefi_debug_serial_hex("UEFI: unexpected PT_LOAD allocation release failed ",
+                                      free_status);
+            return kernel_elf_reject_rollback(c, ranges, count, 140u+i,
+                                               address, page_start);
+        }
         mem_zero((void *)(uintptr_t)page_start,page_end-page_start);
         mem_copy((void *)(uintptr_t)ph[i].paddr,bytes+ph[i].offset,ph[i].filesz);
         ranges[count][0]=page_start; ranges[count][1]=page_end;
@@ -632,7 +706,7 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
         if ((ph[i].flags&1u) && entry>=ph[i].paddr && entry<end) entry_ok=1;
     }
     if (!count || !entry_ok || entry>=EFI_EARLY_LIMIT)
-        return kernel_elf_reject(200u,
+        return kernel_elf_reject_rollback(c, ranges, count, 200u,
             ((uint64_t)count << 32) | (uint64_t)entry_ok, entry);
     c->segment_count=count; *entry_out=entry; return EFI_SUCCESS;
 }
@@ -953,6 +1027,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     struct efi_loaded_image *loaded=0;
     void *kernel_file=0,*boot_info=0;
     uint64_t kernel_size=0,kernel_entry=0,info_phys=0;
+    uint64_t kernel_file_phys=0,kernel_file_pages=0;
     EFI_STATUS s;
 
     uefi_debug_uart_init();
@@ -966,13 +1041,22 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     uefi_debug_serial_hex("UEFI: loaded EFI image base ",
                           (uint64_t)(uintptr_t)loaded->image_base);
     uefi_debug_serial_hex("UEFI: loaded EFI image bytes ",loaded->image_size);
-    s=read_kernel_file(&c,loaded,&kernel_file,&kernel_size);
+    s=read_kernel_file(&c,loaded,&kernel_file,&kernel_size,
+                       &kernel_file_phys,&kernel_file_pages);
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: EFI System Partition kernel read failed");
     uefi_debug_serial_hex("UEFI: kernel bytes ",kernel_size);
     s=load_kernel(&c,(const uint8_t *)kernel_file,kernel_size,
                   (uint64_t)(uintptr_t)loaded->image_base,
-                  loaded->image_size,&kernel_entry);
-    (void)c.free_pool(kernel_file); kernel_file=0;
+                  loaded->image_size,kernel_file_phys,
+                  kernel_file_pages*EFI_PAGE_SIZE,&kernel_entry);
+    {
+        EFI_STATUS free_status=c.free_pages(kernel_file_phys,kernel_file_pages);
+        kernel_file=0;
+        if (free_status!=EFI_SUCCESS) {
+            uefi_debug_serial_hex("UEFI: kernel file staging release failed ",free_status);
+            return fail(st,"ProsenjitOS: kernel ELF staging release failed");
+        }
+    }
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: kernel ELF admission/loading failed");
     uefi_debug_serial("UEFI: kernel ELF segments loaded");
     uefi_debug_serial_hex("UEFI: transition entry ",kernel_entry);
