@@ -497,6 +497,13 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
     if (pros_elf_validate(image, image_size) != PROS_ELF_OK)
         return -2;
 
+    /* N-01/N-02: valid ELF or local trust metadata cannot bypass a token. */
+    if (pros_elf_load_init_authorized(process, image, image_size,
+            &authorization, &loaded) != PROS_ELF_EPERM ||
+        process_exec_state(process) != PROS_EXEC_EMPTY ||
+        process->user_entry != 0u)
+        return -14;
+
     snapshot = (uint8_t *)kmalloc(image_size);
     if (!snapshot)
         return -3;
@@ -520,6 +527,10 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
                                        &authorization, &loaded);
     if (rc != PROS_ELF_OK)
         return -5;
+    /* N-10: the same authorization cannot be consumed a second time. */
+    if (pros_elf_load_init_authorized(process, image, image_size,
+            &authorization, &loaded) != PROS_ELF_EPERM)
+        return -15;
     if (process_exec_state(process) != PROS_EXEC_AUTHORIZED ||
         address_space_translate_user(&process->address_space,
             ELF_TEST_CODE_VA, &physical, &flags) != 0 ||
