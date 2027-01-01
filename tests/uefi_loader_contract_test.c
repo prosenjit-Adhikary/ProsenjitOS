@@ -121,7 +121,9 @@ static int test_elf_loader_image_overlap(void)
 
     /* Exact and page-rounded partial overlap with the kernel is rejected. */
     CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x00100000u, 0x1000u));
-    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x00102fffu, 0x1000u));
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x00101fffu, 0x1000u));
+    /* The exact next-page boundary remains adjacent and non-overlapping. */
+    CHECK(elf_load_ranges_avoid_image(ph, 2u, 0x00102000u, 0x1000u));
 
     /* Adjacent, non-overlapping page ranges remain valid. */
     CHECK(elf_load_ranges_avoid_image(ph, 2u, 0x00103000u, 0x1000u));
