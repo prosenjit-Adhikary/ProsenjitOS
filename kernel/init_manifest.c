@@ -371,6 +371,12 @@ static void init_auth_handle_clear(struct pros_init_authorization *a)
     if (retained_process)
         (void)object_release((struct pros_object *)&retained_process->object);
 }
+void pros_init_authorization_clear(
+    struct pros_init_authorization *authorization)
+{
+    init_auth_handle_clear(authorization);
+}
+
 static int init_auth_issue(struct pros_init_authorization *a,
     const struct pros_process *target_process, const uint8_t *source_image,
     uint8_t *verified_snapshot, uint64_t length,
@@ -801,6 +807,67 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
     target_process->delegable_capability_policy = saved_delegable;
     if (!authority_rejected)
         return -13;
+
+    /*
+     * Retiring an unconsumed token must release the snapshot and process pin,
+     * clear the caller handle exactly once, and make the fixed slot reusable.
+     */
+    uint8_t clear_source[sizeof(expected_image)];
+    uint8_t *clear_snapshot = (uint8_t *)kmalloc(sizeof(clear_source));
+    if (!clear_snapshot)
+        return -17;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        clear_source[i] = expected_image[i];
+        clear_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(clear_snapshot, sizeof(clear_source), digest);
+    if (init_auth_issue(&authorization, target_process, clear_source,
+            clear_snapshot, sizeof(clear_source), digest, 4u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(clear_snapshot, sizeof(clear_source));
+        return -18;
+    }
+    if (__atomic_load_n(&authorization.id, __ATOMIC_ACQUIRE) == 0u)
+        return -19;
+    pros_init_authorization_clear(&authorization);
+    pros_init_authorization_clear(&authorization);
+    if (__atomic_load_n(&authorization.id, __ATOMIC_ACQUIRE) != 0u)
+        return -20;
+
+    /* The slot released by clear is reusable for a fresh one-shot token. */
+    uint8_t reuse_source[sizeof(expected_image)];
+    uint8_t *reuse_snapshot = (uint8_t *)kmalloc(sizeof(reuse_source));
+    if (!reuse_snapshot)
+        return -21;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        reuse_source[i] = expected_image[i];
+        reuse_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(reuse_snapshot, sizeof(reuse_source), digest);
+    if (init_auth_issue(&authorization, target_process, reuse_source,
+            reuse_snapshot, sizeof(reuse_source), digest, 5u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(reuse_snapshot, sizeof(reuse_source));
+        return -22;
+    }
+    verified_image = 0;
+    verified_length = 0u;
+    if (!pros_init_authorization_consume(&authorization, target_process,
+            reuse_source, sizeof(reuse_source),
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            &verified_image, &verified_length) ||
+        !verified_image || verified_length != sizeof(reuse_source)) {
+        pros_init_authorization_clear(&authorization);
+        return -23;
+    }
+    init_auth_snapshot_free((uint8_t *)(uintptr_t)verified_image,
+                            verified_length);
+    if (object_release(&target_process->object) != 0)
+        return -24;
 
     return 0;
 }
