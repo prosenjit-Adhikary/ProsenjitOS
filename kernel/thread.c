@@ -877,6 +877,22 @@ static int thread_process_runnable(const struct pros_thread *thread) {
     return 1;
 }
 
+/*
+ * The syscall IRET path must use the same fail-closed predicate as every
+ * scheduler selection. A quarantined or poisoned current user process may
+ * not return to CPL3 merely because the syscall itself returned normally.
+ */
+int thread_current_user_return_allowed(void)
+{
+    struct pros_thread *current = thread_current_local();
+    return current &&
+           current->owner_kind == PROS_THREAD_OWNER_PROCESS &&
+           current->process &&
+           __atomic_load_n(&current->state, __ATOMIC_ACQUIRE) ==
+               PROS_THREAD_RUNNING &&
+           thread_process_runnable(current);
+}
+
 /* Preserve a kernel worker's BLOCKED state so a later wake can requeue it. */
 static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
     if (thread && thread->owner_kind == PROS_THREAD_OWNER_KERNEL &&
@@ -2335,6 +2351,16 @@ int thread_kernel_selftest(void) {
 
         atomic_store_explicit(&runnable_probe_process.exec_state,
                               PROS_EXEC_EMPTY, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.quarantined, 1u,
+                              memory_order_release);
+        if (thread_process_runnable(&probe) ||
+            thread_ineligible_state(&probe) != PROS_THREAD_BLOCKED) {
+            atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                                  memory_order_release);
+            return -14;
+        }
+        atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                              memory_order_release);
         probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     }
 
