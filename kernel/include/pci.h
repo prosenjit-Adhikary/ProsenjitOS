@@ -93,7 +93,11 @@ int pci_get_interrupt_capabilities(
 int pci_read_bar_assignment(const struct pros_pci_device *device,
                             uint8_t bar_index,
                             struct pros_pci_bar_assignment *assignment);
-/* Probe and restore a type-0/type-1 header BAR; uncertain rollback quarantines the BDF. */
+/*
+ * Destructive sizing transaction. Caller MUST first prove the function is
+ * quiesced and exclusively owned; never use during generic enumeration or
+ * ATA discovery. Restore failure quarantines the BDF for the rest of boot.
+ */
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
@@ -107,7 +111,11 @@ int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
     const struct pros_pci_bar_assignment *assignment,
     struct pros_pci_mmio_bar *mapped);
-/* Map a memory BAR uncached; this does not enable bus mastering or DMA. */
+/*
+ * Compatibility helper: performs destructive sizing before mapping. Caller
+ * must prove the function is quiesced/exclusively owned. Prefer a read-only
+ * assignment plus an independently bounded bootstrap mapping where possible.
+ */
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped);
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped);
