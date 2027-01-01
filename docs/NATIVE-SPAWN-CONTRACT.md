@@ -70,11 +70,15 @@ PR #1015 updates the wait/reap ordering and kernel-stack reclamation protocol. T
 - Per-thread unmapped-page bits and the persistent shootdown ticket record partial progress. On any unmap, shootdown, or PMM failure, remaining ownership stays in the thread record, the record is reinserted into the registry, and a later reap can resume without freeing an unacknowledged frame.
 - The kernel self-test injects a failure at the second stack-page unmap after the first page has been invalidated/freed. It checks that the first page is not double-freed, later frames remain allocated/mapped, the thread record remains registered, and a retry completes cleanup.
 
-### Remaining process teardown gaps
+### Process resource-release retry semantics
 
-- `process_release_resources()` still closes handles before releasing root/cwd vnode references and destroying the address space. A later close, vnode-put, or address-space-destroy failure can leave partially released resources; the earlier `handle_table_validate()` and `address_space_can_destroy()` checks do not by themselves prove the commit phase cannot fail. This needs explicit staged progress or a provably non-failing commit plus fault injection before process teardown can be called fully transactional.
-- The kernel-stack self-test exercises a page-unmap failure/retry. A thread-specific remote TLB timeout/retry injection and deterministic multi-CPU thread-init-vs-unload/exit winner-order tests remain required. The generic `tlb_shootdown_test` is not a substitute for those lifecycle races.
-- Do not claim process wait/reap fully complete until the handle/VFS/address-space partial-release path and N-18b/N-18c barriers are resolved and exact-head CI passes.
+- `process_wait()` performs the complete thread-stack/TSS/RSP preflight and stack reap before it starts releasing process handles, VFS references or the address space. A thread-reap failure therefore occurs before any process resource release.
+- `handle_table_close_all()` validates all entries and their per-slot object-reference accounting under the table lock before it detaches any slot. An invalid/corrupt table is rejected without detaching entries. After successful validation, each detached slot owns a reference, so closing the table releases exactly those references; its destructor callback is void/non-failing by contract.
+- Root and cwd vnode pointers are cleared only after their corresponding `vfs_vnode_put()` succeeds. The two pointers are now validated independently: after one put succeeds and a later put fails, the remaining owned pointer identifies exactly what a later wait retry must release. The previous parity check incorrectly rejected this retry state and has been removed.
+- `address_space_destroy()` closes new admission, drains pending unmap tickets, and keeps the root reachable when a pending TLB operation fails. Since the VFS pointers are cleared only after successful puts and the address-space root is cleared only after the destroy preconditions/ACK work succeed, a later wait can resume from the remaining fields/tickets.
+- The process host/kernel self-test now injects a root-vnode put failure after cwd release, verifies the ZOMBIE retains its root and address-space ownership, retries and then injects an address-space destroy failure after VFS ownership has been released, and finally retries to a fully reaped child. This source test is not a pass claim until exact-head CI runs it.
+
+**Remaining acceptance:** thread-specific remote TLB timeout/late-ACK retry must pass in the real multi-vCPU teardown path, and deterministic N-18b/N-18c winner-order tests (thread init vs unload and process exit/reap) remain required. The generic `tlb_shootdown_test` is not a substitute for those lifecycle races. Do not call process wait/reap fully complete until those exact-head gates pass.
 
 ## Required lifecycle semantics
 
