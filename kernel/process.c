@@ -1080,12 +1080,15 @@ int process_terminate_child(struct pros_process *parent,
     uint32_t reap_state = child
         ? __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) :
           PROS_PROCESS_REAP_ACTIVE;
-    if (!child || child == parent || process_spawn_staged(child) ||
+    if (!child || child == parent) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    if (process_spawn_staged(child) ||
         (child_state != PROS_PROCESS_READY &&
          child_state != PROS_PROCESS_RUNNING &&
          child_state != PROS_PROCESS_BLOCKED) ||
         process_has_children(child) ||
-        __atomic_load_n(&child->termination_requested, __ATOMIC_ACQUIRE) > 1u ||
         (reap_state != PROS_PROCESS_REAP_IDLE &&
          reap_state != PROS_PROCESS_REAP_RETRYABLE)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
