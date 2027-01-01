@@ -3366,3 +3366,25 @@ int vfs_security_selftest(void)
     }
     return 0;
 }
+
+/* Durable transaction barrier for trusted kernel clients. */
+int vfs_kernel_sync(struct pros_vfs_mount *mount)
+{
+    int rc = vfs_mount_operation_enter(mount);
+    if (rc != PROS_VFS_OK) return rc;
+    if (mount->provider) {
+        struct pros_vfs_provider *provider = mount->provider;
+        if (!provider->ops || !provider->ops->sync) rc = PROS_VFS_ENOTSUP;
+        else {
+            rc = provider->ops->sync(provider, mount);
+            if (rc > 0) rc = PROS_VFS_EIO;
+        }
+    } else if (!mount->device) rc = PROS_VFS_ENOSYS;
+    else {
+        int flush_rc = block_device_flush(mount->device);
+        rc = flush_rc == PROS_BLOCK_OK ? PROS_VFS_OK :
+             flush_rc == PROS_BLOCK_ENOTSUP ? PROS_VFS_ENOTSUP : PROS_VFS_EIO;
+    }
+    vfs_mount_operation_leave(mount);
+    return rc;
+}

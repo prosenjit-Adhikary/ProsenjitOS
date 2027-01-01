@@ -62,6 +62,7 @@
 #include "fatfs_disk.h"
 #include "fatfs_provider.h"
 #include "vfs.h"
+#include "package_manager.h"
 #include "prosenjitfs.h"
 #include "vfs_provider.h"
 #include "syscall.h"
@@ -4949,6 +4950,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_hex64((uint64_t)(int64_t)attach_rc);
                 serial_write("\n");
                 native_storage_fail("initial process root/cwd attachment", attach_rc);
+            {
+                int package_rc = pros_pkg_service_init();
+                if (package_rc == PROS_PKG_SERVICE_OK) {
+                    serial_write("ProsenjitOS: native package VFS store ready; publisher trust is fail-closed until provisioned\\n");
+                } else {
+                    serial_write("ProsenjitOS: native package service disabled; rc=");
+                    serial_hex64((uint64_t)(int64_t)package_rc);
+                    serial_write("\\n");
+                }
+            }
             }
         }
 
