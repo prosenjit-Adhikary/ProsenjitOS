@@ -164,6 +164,15 @@ static int pros_native_load(struct pros_process *process,
         goto out;
     }
 
+    /*
+     * Successful authorization transfers exclusive ownership of the snapshot
+     * allocation into the one-shot token. Disown the VFS wrapper immediately;
+     * the loader consumes/frees it, or the common cleanup retires an unconsumed
+     * token through pros_init_authorization_clear().
+     */
+    image_snapshot.data = 0;
+    image_snapshot.size = 0u;
+
     /* The manifest token is one-shot and pins this exact process during load. */
     {
         int load_rc = pros_elf_load_authorized(
@@ -179,6 +188,7 @@ out:
         (void)vfs_file_close(&image_file);
     if (manifest_open)
         (void)vfs_file_close(&manifest_file);
+    pros_init_authorization_clear(&authorization);
     vfs_exec_snapshot_release(&image_snapshot);
     if (cwd)
         (void)vfs_vnode_put(cwd);
