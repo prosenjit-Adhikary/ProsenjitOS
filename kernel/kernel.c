@@ -2186,8 +2186,36 @@ static int kernel_smp_runtime_process_teardown_verify(
      * remain enabled and continue servicing the remote reschedule requests. */
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
     exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
-    if (exit_rc == 0)
+    if (exit_rc == 0) {
+#if defined(PROSENJIT_TEST_BOOT)
+        /* Exercise retry after a remote per-thread TLB generation is published. */
+        thread_test_fail_next_stack_tlb_wait();
+        int first_wait_rc = process_wait(
+            parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+        int retained_ticket = 0;
+        for (uint32_t n = 0u; n < prepared_count; ++n) {
+            struct pros_thread *thread =
+                &kernel_smp_teardown_threads[targets[n]];
+            if (thread->kernel_stack_base &&
+                thread->kernel_stack_tlb_ticket.magic ==
+                    PROS_TLB_SHOOTDOWN_TICKET_MAGIC &&
+                thread->kernel_stack_tlb_ticket.pending_mask != 0u &&
+                thread->kernel_stack_unmapped_mask != 0u) {
+                retained_ticket = 1;
+                break;
+            }
+        }
+        if (first_wait_rc == 0 ||
+            process_state(&kernel_smp_teardown_process) != PROS_PROCESS_ZOMBIE ||
+            !retained_ticket)
+            wait_rc = -20;
+        else
+            wait_rc = process_wait(
+                parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+#else
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+#endif
+    }
     if (irq_flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
 
