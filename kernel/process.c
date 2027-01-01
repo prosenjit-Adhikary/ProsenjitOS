@@ -1962,6 +1962,12 @@ static int process_selftest_run(void)
     struct pros_process staged_exec_child;
     struct pros_process aborted_child;
     struct pros_thread staged_thread;
+#if defined(PROSENJIT_TEST_BOOT)
+    struct pros_process partial_release_child;
+    struct pros_vfs_mount partial_release_mount;
+    struct pros_vfs_vnode partial_release_root;
+    struct pros_vfs_vnode partial_release_cwd;
+#endif
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
