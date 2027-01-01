@@ -249,6 +249,43 @@ int main(void)
         __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
         return 6;
 
+    /*
+     * A stale READY waiter at the FIFO head must not hide a later live
+     * receiver. The stale fixture has no object pin; the live receiver owns
+     * exactly one pin through its blocked_object until receive retry.
+     */
+    {
+        struct pros_thread stale_waiter = {0};
+        stale_waiter.state = PROS_THREAD_READY;
+        test_thread.state = PROS_THREAD_RUNNING;
+        test_thread.wait_channel = 0;
+        test_thread.blocked_object = 0;
+        if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK)
+            return 7;
+        channel.waiters[1] = channel.waiters[0];
+        channel.waiters[0] = &stale_waiter;
+        channel.waiter_count = 2u;
+        if (ipc_channel_send(&channel, payload, sizeof(payload)) !=
+                PROSENJIT_IPC_OK ||
+            test_thread.state != PROS_THREAD_READY ||
+            channel.waiter_count != 1u ||
+            channel.waiters[0] != &stale_waiter ||
+            channel.waiters[1] != 0 ||
+            test_thread.blocked_object != &channel.object ||
+            __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+            return 8;
+        /* Retire the deliberately unpinned stale fixture before destruction. */
+        channel.waiters[0] = 0;
+        channel.waiter_count = 0u;
+        if (ipc_channel_receive(&channel, received, sizeof(received),
+                                &received_length) != PROSENJIT_IPC_OK ||
+            received_length != sizeof(payload) ||
+            object_release(&channel.object) != 0 ||
+            __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 0u)
+            return 9;
+    }
+
     if (ipc_send_cancel_race_test() != 0) {
         fprintf(stderr, "IPC send/cancel waiter race failed\n");
         return 7;
