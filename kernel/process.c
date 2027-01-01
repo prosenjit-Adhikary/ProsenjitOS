@@ -1934,8 +1934,26 @@ static int process_selftest_run(void)
             return -36; /* One-shot policy cannot be widened/replaced. */
         if (process_create_staged_auto(&supervisor, &delegated_child,
                                        PROS_SECURITY_LIMITED) != 0 ||
-            delegated_child.pid == 0u ||
-            process_set_child_execution_authority(
+            delegated_child.pid == 0u)
+            return -41;
+        /*
+         * Artifact authority on a newly created /init supervisor is not
+         * enough to delegate. The supervisor must first consume its own
+         * INIT_IMAGE authorization and complete first-thread publication.
+         */
+        if (process_set_child_execution_authority(
+                &supervisor, &delegated_child,
+                delegated_caps, delegated_syscalls) == 0 ||
+            __atomic_load_n(&delegated_child.execution_authority_valid,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return -44; /* N-27: pre-execution supervisor cannot spawn. */
+        if (process_exec_load_begin(&supervisor) != 0 ||
+            process_exec_load_finish(&supervisor, 1) != 0 ||
+            process_exec_user_claim(&supervisor) != 0 ||
+            process_exec_user_finish(&supervisor) != 0 ||
+            process_exec_state(&supervisor) != PROS_EXEC_SPENT)
+            return -45; /* Model successful authenticated first-thread publication. */
+        if (process_set_child_execution_authority(
                 &supervisor, &delegated_child, PROSENJIT_CAP_WRITE, 0u) == 0 ||
             __atomic_load_n(&delegated_child.execution_authority_valid,
                             __ATOMIC_ACQUIRE) != 0u)
