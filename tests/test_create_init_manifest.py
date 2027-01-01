@@ -105,7 +105,7 @@ class ManifestToolTests(unittest.TestCase):
         signature = self.root / "native-app-signature"
         public = self.root / "native-app-public.pem"
         message.write_bytes(
-            b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\\0" +
+            b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0" +
             manifest[:128]
         )
         signature.write_bytes(manifest[128:])
