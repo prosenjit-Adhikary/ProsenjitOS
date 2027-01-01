@@ -436,20 +436,13 @@ static int elf_ok(const uint8_t *d, uint64_t n)
 int pkg_open_image(const struct pros_pkg_manager *m, const uint8_t *image,
                    uint64_t length, uint8_t manifest_sha256[32])
 {
-    struct pros_pkg_manifest *mf;
+    struct pros_pkg_manifest *mf = &m->ws->incoming;
     struct pkg_member e, manifest = {{0}, 0, 0, 0}, sum = manifest, sig = manifest;
     uint8_t seen[PROS_PKG_MAX_FILES];
     uint64_t offset = 0;
     char hex[65];
     uint32_t matched = 0;
     int rc;
-
-    if (!m || !m->ws || !image || !manifest_sha256) return PROS_PKG_EINVAL;
-    if (!length || length > PROS_PKG_MAX_IMAGE_SIZE) return PROS_PKG_ELIMIT;
-    mf = &m->ws->incoming;
-    if (m->policy &&
-        (m->policy->key_count > PROS_PKG_MAX_TRUST_KEYS ||
-         (m->policy->key_count && !m->policy->keys))) return PROS_PKG_EINVAL;
 
     while ((rc = pkg_tar_next(image, length, &offset, &e)) == 1) {
         struct pkg_member *slot = 0;

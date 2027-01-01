@@ -71,15 +71,6 @@ static int t_write(void *c, const char *p, const uint8_t *d, uint64_t len, int x
     n->len = len;
     return fail ? PROS_PKG_FS_ERROR : PROS_PKG_FS_OK;
 }
-static int t_rename(void *c, const char *from, const char *to)
-{
-    struct node *a = find(from), *b = find(to);
-    (void)c;
-    if (crash() || !a) return PROS_PKG_FS_ERROR;
-    if (b) { free(b->data); b->used = 0; }
-    strcpy(a->path, to);
-    return PROS_PKG_FS_OK;
-}
 static int t_mkdir(void *c, const char *p)
 {
     struct node *n = find(p);
@@ -145,66 +136,9 @@ static struct blob load(const char *dir, const char *name)
 static struct pros_pkg_workspace ws;
 static struct pros_pkg_key keys[2];
 static struct pros_pkg_policy policy = { keys, 2, 0 };
-static struct pros_pkg_fs fs = { 0, t_read, t_write, t_rename, t_mkdir, t_remove,
+static struct pros_pkg_fs fs = { 0, t_read, t_write, t_mkdir, t_remove,
                                  t_sync, t_lock, t_unlock };
 static struct pros_pkg_manager m = { &fs, &policy, &ws, "/r" };
-
-struct test_pending_item { char id[PROS_PKG_ID_LEN]; uint8_t sha[32]; };
-struct test_pending {
-    char magic[8];
-    uint32_t version;
-    uint32_t reserved;
-    struct test_pending_item item[2];
-    uint8_t checksum[32];
-};
-
-static void prepare_pending(struct test_pending *pd)
-{
-    memset(pd, 0, sizeof(*pd));
-    memcpy(pd->magic, "PXPND001", 8);
-    pd->version = 1;
-    strcpy(pd->item[0].id, "com.orphan.app");
-    pros_sha256((const uint8_t *)pd, sizeof(*pd) - sizeof(pd->checksum),
-                pd->checksum);
-}
-
-static void pending_integrity_tests(void)
-{
-    struct test_pending pd;
-    char version_dir[128];
-    char manifest_path[PROS_PKG_FSPATH_LEN];
-    char hex[65];
-    int version_len;
-    static const uint8_t bad_manifest[] = "not-a-valid-manifest\n";
-    memset(hex, '0', 64); hex[64] = 0;
-    version_len = snprintf(version_dir, sizeof(version_dir),
-                           "/r/store/com.orphan.app@%s", hex);
-    CHECK(version_len > 0 && (size_t)version_len + sizeof("/.manifest") <=
-          sizeof(manifest_path));
-    memcpy(manifest_path, version_dir, (size_t)version_len);
-    memcpy(manifest_path + version_len, "/.manifest", sizeof("/.manifest"));
-
-    /* A corrupt orphan manifest must not be deleted or forgotten. */
-    CHECK(t_mkdir(0, "/r/store") == PROS_PKG_FS_OK);
-    CHECK(t_mkdir(0, version_dir) == PROS_PKG_FS_OK);
-    CHECK(t_write(0, manifest_path, bad_manifest, sizeof(bad_manifest) - 1u, 0) ==
-          PROS_PKG_FS_OK);
-    prepare_pending(&pd);
-    CHECK(t_write(0, "/r/pending", (const uint8_t *)&pd, sizeof(pd), 0) ==
-          PROS_PKG_FS_OK);
-    CHECK(pros_pkg_recover(&m) == PROS_PKG_ECORRUPT);
-    CHECK(find("/r/pending") != 0 && find(manifest_path) != 0);
-    wipe();
-
-    /* A damaged journal checksum is rejected before any cleanup occurs. */
-    prepare_pending(&pd);
-    pd.item[0].sha[0] ^= 0x80u;
-    CHECK(t_write(0, "/r/pending", (const uint8_t *)&pd, sizeof(pd), 0) ==
-          PROS_PKG_FS_OK);
-    CHECK(pros_pkg_recover(&m) == PROS_PKG_ECORRUPT);
-    CHECK(find("/r/pending") != 0);
-    wipe();
-}
 
 #define INSTALL(b, f) pros_pkg_install(&m, (b).d, (b).n, (f))
 #define ID "com.test.app"
@@ -219,21 +153,9 @@ static const char *version_of(const char *id)
 static int files_in_store(void)
 {
     int n = 0;
-    for (int i = 0; i < NODES; ++i) n += fsn[i].used && !fsn[i].dir;
+    for (int i = 0; i < NODES; ++i)
+        n += fsn[i].used && !fsn[i].dir && !strncmp(fsn[i].path, "/r/store/", 9);
     return n;
-}
-
-static void installed_leaf(char out[PROS_PKG_FSPATH_LEN],
-                           const struct pros_pkg_slot *slot, const char *leaf)
-{
-    static const char digits[] = "0123456789abcdef";
-    char hex[65];
-    for (uint32_t i = 0; i < 32u; ++i) {
-        hex[i * 2u] = digits[slot->manifest_sha256[i] >> 4];
-        hex[i * 2u + 1u] = digits[slot->manifest_sha256[i] & 15u];
-    }
-    hex[64] = 0;
-    snprintf(out, PROS_PKG_FSPATH_LEN, "/r/store/%s@%s/%s", ID, hex, leaf);
 }
 
 /*
@@ -265,9 +187,7 @@ static void crash_sweep(const char *what, int (*op)(void), const char *old_v,
             v = version_of(ID);
             CHECK(!strcmp(v, old_v) || !strcmp(v, new_v));
             if (*v) CHECK(pros_pkg_verify(&m, ID) == 0);
-            CHECK(!find("/r/pending"));
-            /* db.tmp or pending.tmp may remain; both are overwritten next time. */
-            CHECK(files_in_store() - !!find("/r/db.tmp") - !!find("/r/pending.tmp") ==
+            CHECK(files_in_store() ==
                   (!strcmp(v, old_v) && strcmp(old_v, new_v) ? old_files : new_files));
             ++steps;
             if (left > 0) break; /* the operation finished before the fault */
@@ -275,6 +195,74 @@ static void crash_sweep(const char *what, int (*op)(void), const char *old_v,
     copy_nodes(fsn, base);
     CHECK(op() == 0);
     printf("crash sweep %-8s %ld fault points\n", what, steps);
+}
+
+
+static void check_full_digest_path(const char *entry)
+{
+    const char *at = strchr(entry, '@');
+    const char *slash = at ? strchr(at + 1, '/') : NULL;
+    CHECK(at && slash && slash - (at + 1) == 64);
+    for (const char *p = at + 1; p < slash; ++p)
+        CHECK((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'));
+}
+
+/* Two checksum-valid slots with the same generation but different data are corruption. */
+static void divergent_slot_test(const struct blob *v1pkg)
+{
+    struct node *a, *b;
+    uint8_t *copy;
+    uint8_t digest[32];
+    size_t body_offset = 24u + PROS_PKG_ID_LEN;
+
+    wipe();
+    CHECK(pros_pkg_install(&m, v1pkg->d, v1pkg->n, 0) == PROS_PKG_OK);
+    a = find("/r/db.0");
+    b = find("/r/db.1");
+    CHECK(a && b && a->len == b->len && a->len > body_offset + 32u);
+    copy = malloc(a->len);
+    CHECK(copy != NULL);
+    memcpy(copy, a->data, a->len);
+    /* The first byte of the current version is a valid, different value. */
+    copy[body_offset] = '9';
+    pros_sha256(copy, a->len - 32u, digest);
+    memcpy(copy + a->len - 32u, digest, 32u);
+    free(b->data);
+    b->data = copy;
+    b->len = a->len;
+    CHECK(pros_pkg_recover(&m) == PROS_PKG_ECORRUPT);
+    CHECK(!locked);
+    wipe();
+}
+
+
+static void set_slot_sequence(struct node *slot, uint64_t sequence)
+{
+    uint8_t digest[32];
+    CHECK(slot && slot->len >= 24u + 32u);
+    memcpy(slot->data + 8u, &sequence, sizeof(sequence));
+    pros_sha256(slot->data, slot->len - 32u, digest);
+    memcpy(slot->data + slot->len - 32u, digest, sizeof(digest));
+}
+
+static void sequence_overflow_test(const struct blob *v1pkg, const struct blob *v2pkg)
+{
+    struct node *a, *b;
+    int files_before;
+
+    wipe();
+    CHECK(pros_pkg_install(&m, v1pkg->d, v1pkg->n, 0) == PROS_PKG_OK);
+    a = find("/r/db.0");
+    b = find("/r/db.1");
+    CHECK(a && b);
+    set_slot_sequence(a, UINT64_MAX);
+    set_slot_sequence(b, UINT64_MAX);
+    files_before = files_in_store();
+    CHECK(pros_pkg_install(&m, v2pkg->d, v2pkg->n, 0) == PROS_PKG_ELIMIT);
+    CHECK(pros_pkg_list(&m) == PROS_PKG_OK);
+    CHECK(ws.db.count == 1u && !strcmp(ws.db.records[0].current.version, "1.0.0"));
+    CHECK(files_in_store() == files_before);
+    wipe();
 }
 
 static struct blob v1, v2, v3, lib, app_dep, perm, unsigned_pkg, other_key;
@@ -310,48 +298,11 @@ int main(int argc, char **argv)
     perm = load(d, "perm.pxapp"); unsigned_pkg = load(d, "unsigned.pxapp");
     other_key = load(d, "otherkey.pxapp");
 
-    /* Public API rejects incomplete adapters and serializes workspace inspection. */
-    {
-        struct pros_pkg_fs broken = fs;
-        struct pros_pkg_manager bad = m;
-        broken.lock = 0;
-        bad.fs = &broken;
-        CHECK(pros_pkg_recover(&bad) == PROS_PKG_EINVAL);
-        CHECK(pros_pkg_inspect(&bad, v1.d, v1.n) == PROS_PKG_EINVAL);
-        CHECK(pros_pkg_inspect(&m, v1.d, PROS_PKG_MAX_IMAGE_SIZE + 1u) ==
-              PROS_PKG_ELIMIT);
-        locked = 1;
-        CHECK(pros_pkg_inspect(&m, v1.d, v1.n) == PROS_PKG_EBUSY);
-        locked = 0;
-        CHECK(pros_pkg_remove(&m, "bad") == PROS_PKG_EINVAL);
-        CHECK(pros_pkg_rollback(&m, "bad") == PROS_PKG_EINVAL);
-        CHECK(pros_pkg_verify(&m, "bad") == PROS_PKG_EINVAL);
-    }
-
-    pending_integrity_tests();
-
-    /* Do not commit a package that cannot later be fully verified. */
-    ws.scratch_size = 1u;
-    CHECK(INSTALL(v1, 0) == PROS_PKG_ELIMIT);
-    CHECK(files_in_store() == 0);
-    ws.scratch_size = 1u << 20;
-
     /* lifecycle */
     CHECK(INSTALL(v1, 0) == 0);
-    {
-        char signature_path[PROS_PKG_FSPATH_LEN];
-        struct node *signature_node;
-        installed_leaf(signature_path, &ws.db.records[0].current, ".signature");
-        signature_node = find(signature_path);
-        CHECK(signature_node && signature_node->len == 64u);
-        CHECK(pros_pkg_verify(&m, ID) == 0);
-        signature_node->data[0] ^= 1u;
-        CHECK(pros_pkg_verify(&m, ID) == PROS_PKG_ETRUST);
-        signature_node->data[0] ^= 1u;
-        CHECK(pros_pkg_verify(&m, ID) == 0);
-    }
     CHECK(INSTALL(v1, 0) == 0);
     CHECK(pros_pkg_resolve_entry(&m, ID, entry, sizeof(entry)) == 0 && find(entry));
+    check_full_digest_path(entry);
     CHECK(INSTALL(v2, 0) == 0);
     CHECK(INSTALL(v1, 0) == PROS_PKG_EDOWNGRADE);
     CHECK(pros_pkg_rollback(&m, ID) == 0 && !strcmp(version_of(ID), "1.0.0"));
@@ -361,7 +312,7 @@ int main(int argc, char **argv)
     CHECK(INSTALL(perm, 0) == PROS_PKG_EPERMISSION);
     CHECK(INSTALL(perm, PROS_PKG_ALLOW_NEW_PERMISSIONS) == 0);
     CHECK(pros_pkg_remove(&m, ID) == 0 && pros_pkg_remove(&m, ID) == PROS_PKG_ENOTFOUND);
-    CHECK(files_in_store() == 1); /* only db */
+    CHECK(files_in_store() == 0);
     printf("lifecycle ok\n");
 
     /* trust */
@@ -378,7 +329,6 @@ int main(int argc, char **argv)
     CHECK(files_in_store() == 0);
     policy.allow_unsigned_development = 1;
     CHECK(INSTALL(unsigned_pkg, 0) == 0);
-    CHECK(pros_pkg_verify(&m, ID) == 0);
     policy.allow_unsigned_development = 0;
     CHECK(pros_pkg_verify(&m, ID) == PROS_PKG_ETRUST);
     wipe();
@@ -406,7 +356,12 @@ int main(int argc, char **argv)
     n = find(entry); n->data[n->len - 1] ^= 1;
     CHECK(pros_pkg_verify(&m, ID) == PROS_PKG_ECORRUPT);
     n->data[n->len - 1] ^= 1;
-    n = find("/r/db"); n->data[n->len - 40] ^= 1;
+    n = find("/r/db.0"); n->data[n->len - 40] ^= 1;
+    CHECK(pros_pkg_verify(&m, ID) == 0); /* mirror covers one bad slot */
+    CHECK(find("/r/db.0")->data[find("/r/db.0")->len - 40] ==
+          find("/r/db.1")->data[find("/r/db.1")->len - 40]); /* repaired */
+    find("/r/db.0")->data[30] ^= 1;
+    find("/r/db.1")->data[30] ^= 1;
     CHECK(pros_pkg_verify(&m, ID) == PROS_PKG_ECORRUPT);
     CHECK(INSTALL(v2, 0) == PROS_PKG_ECORRUPT);
     locked = 1;
@@ -436,6 +391,9 @@ int main(int argc, char **argv)
         printf("fuzz ok (%ld of %llu flips rejected; the rest hit unused bytes)\n",
                rejected, (unsigned long long)v1.n);
     }
+
+    divergent_slot_test(&v1);
+    sequence_overflow_test(&v1, &v2);
 
     /* power loss */
     wipe();

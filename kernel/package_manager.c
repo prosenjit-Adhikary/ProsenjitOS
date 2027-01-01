@@ -36,7 +36,7 @@ static void pkg_zero(void *dst, uint64_t n) {
 }
 static uint64_t pkg_path_len(const char *p) {
     uint64_t n=0u; if(!p) return 0u;
-    while(p[n] && n<PROS_VFS_PATH_MAX) ++n;
+    while(n<PROS_VFS_PATH_MAX && p[n]) ++n;
     return n;
 }
 static int pkg_path_valid(const char *p) {
@@ -47,7 +47,7 @@ static int pkg_path_valid(const char *p) {
     part=PKG_STORE_ROOT_LEN+1u;
     for(i=part;i<=n;++i) {
         char c=p[i];
-        if(c=='\\' || (c!='\\0' && (uint8_t)c<0x20u)) return 0;
+        if(c=='\\' || (c!='\0' && ((uint8_t)c<0x20u || (uint8_t)c>0x7eu))) return 0;
         if(c=='/' || c=='\0') {
             uint64_t z=i-part;
             if(!z || (z==1u && p[part]=='.') ||
@@ -59,6 +59,11 @@ static int pkg_path_valid(const char *p) {
 }
 static int pkg_path_selftest(void)
 {
+    char unterminated[PROS_VFS_PATH_MAX];
+    uint64_t i;
+    for (i = 0u; i < PROS_VFS_PATH_MAX; ++i) unterminated[i] = 'x';
+    for (i = 0u; i < PKG_STORE_ROOT_LEN; ++i) unterminated[i] = PKG_STORE_ROOT[i];
+    unterminated[PKG_STORE_ROOT_LEN] = '/';
     return
         pkg_path_valid("/var/lib/prosenjit/packages/db") &&
         pkg_path_valid("/var/lib/prosenjit/packages/store/com.example.app/payload/bin/app") &&
@@ -67,7 +72,8 @@ static int pkg_path_selftest(void)
         !pkg_path_valid("/var/lib/prosenjit/packages/../etc/passwd") &&
         !pkg_path_valid("/var/lib/prosenjit/packages//db") &&
         !pkg_path_valid("/var/lib/prosenjit/packages/db\\\\escape") &&
-        !pkg_path_valid("/var/lib/prosenjit/packages/db\\001bad");
+        !pkg_path_valid("/var/lib/prosenjit/packages/db\\001bad") &&
+        !pkg_path_valid(unterminated);
 }
 static int pkg_read(void *ctx,const char *path,uint8_t *buf,uint64_t cap,uint64_t *out) {
     struct pkg_service *s=(struct pkg_service *)ctx;
@@ -136,11 +142,6 @@ static int pkg_write(void *ctx,const char *path,const uint8_t *buf,uint64_t len,
        vfs_kernel_chmod(s->snapshot.mount,path,exec?0555u:0444u)!=PROS_VFS_OK)
         return PROS_PKG_FS_ERROR;
     return PROS_PKG_FS_OK;
-}
-static int pkg_rename(void *ctx,const char *from,const char *to) {
-    struct pkg_service *s=(struct pkg_service *)ctx;
-    if(!s || !s->initialized || !pkg_path_valid(from) || !pkg_path_valid(to)) return PROS_PKG_FS_ERROR;
-    return vfs_kernel_rename(s->snapshot.mount,from,to)==PROS_VFS_OK?PROS_PKG_FS_OK:PROS_PKG_FS_ERROR;
 }
 static int pkg_mkdir(void *ctx,const char *path) {
     struct pkg_service *s=(struct pkg_service *)ctx; struct pros_vfs_vnode *v=0; int rc;
@@ -248,7 +249,7 @@ int pros_pkg_service_init(void) {
     package_workspace.scratch_size=PROS_PKG_SERVICE_FILE_MAX;
     package_service.fs.ctx=&package_service;
     package_service.fs.read=pkg_read; package_service.fs.write=pkg_write;
-    package_service.fs.rename=pkg_rename; package_service.fs.mkdir=pkg_mkdir;
+    package_service.fs.mkdir=pkg_mkdir;
     package_service.fs.remove=pkg_remove; package_service.fs.sync=pkg_sync;
     package_service.fs.lock=pkg_lock; package_service.fs.unlock=pkg_unlock;
     /* Package-purpose trust is absent. INIT_IMAGE keys are never reused. */

@@ -7,7 +7,6 @@
  * COMMAND: inspect|install FILE, remove|rollback|verify ID, list, recover
  */
 #define _DEFAULT_SOURCE
-#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -18,7 +17,7 @@
 #include <unistd.h>
 #include "pkg.h"
 
-#define MAX_IMAGE PROS_PKG_MAX_IMAGE_SIZE
+#define MAX_IMAGE (128u * 1024u * 1024u)
 
 static const char *root;
 static int lock_fd = -1;
@@ -60,12 +59,6 @@ static int h_write(void *c, const char *path, const uint8_t *d, uint64_t len, in
     return close(fd) ? PROS_PKG_FS_ERROR : PROS_PKG_FS_OK;
 }
 
-static int h_rename(void *c, const char *from, const char *to)
-{
-    (void)c;
-    return rename(from, to) ? PROS_PKG_FS_ERROR : PROS_PKG_FS_OK;
-}
-
 static int h_mkdir(void *c, const char *path)
 {
     struct stat st;
@@ -85,65 +78,36 @@ static int h_remove(void *c, const char *path)
 
 static int h_sync(void *c)
 {
-    int fd, rc, saved_errno;
     (void)c;
-    fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return PROS_PKG_FS_ERROR;
-    rc = syncfs(fd); /* flushes file data and directory-entry changes on this filesystem */
-    saved_errno = errno;
-    if (close(fd) && rc == 0) rc = -1;
-    errno = saved_errno;
-    return rc == 0 ? PROS_PKG_FS_OK : PROS_PKG_FS_ERROR;
+    sync(); /* also makes directory entries and renames durable */
+    return PROS_PKG_FS_OK;
 }
 
 static int h_lock(void *c)
 {
-    char path[PROS_PKG_FSPATH_LEN + 8u];
-    struct stat st;
+    char path[4096];
     (void)c;
     snprintf(path, sizeof(path), "%s/lock", root);
-    lock_fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    lock_fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (lock_fd < 0) return 1;
-    if (fstat(lock_fd, &st) || !S_ISREG(st.st_mode) ||
-        flock(lock_fd, LOCK_EX | LOCK_NB)) {
-        close(lock_fd);
-        lock_fd = -1;
-        return 1;
-    }
+    if (flock(lock_fd, LOCK_EX | LOCK_NB)) { close(lock_fd); return 1; }
     return 0;
 }
 
 static void h_unlock(void *c)
 {
     (void)c;
-    if (lock_fd >= 0) close(lock_fd);
-    lock_fd = -1;
+    close(lock_fd);
 }
 
-static int hex_value(char c)
+static int parse_key(const char *hex, struct pros_pkg_key *k)
 {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int parse_key(const char *text, struct pros_pkg_key *k, int revoked)
-{
-    size_t text_len;
-    if (!text || !k) return 0;
-    text_len = strlen(text);
-    if (revoked ? text_len != 64u : text_len < 66u || text[64] != ':' ||
-                                      text_len == 65u || text[65] == 0)
-        return 0;
-    for (uint32_t i = 0; i < 32u; ++i) {
-        int hi = hex_value(text[i * 2u]);
-        int lo = hex_value(text[i * 2u + 1u]);
-        if (hi < 0 || lo < 0) return 0;
-        k->public_key[i] = (uint8_t)((hi << 4) | lo);
+    for (int i = 0; i < 32; ++i) {
+        unsigned v;
+        if (!hex[i * 2] || !hex[i * 2 + 1] || sscanf(hex + i * 2, "%2x", &v) != 1)
+            return 0;
+        k->public_key[i] = (uint8_t)v;
     }
-    if (revoked) return 1;
-    k->id_prefix = text + 65;
     return 1;
 }
 
@@ -160,7 +124,7 @@ int main(int argc, char **argv)
     static struct pros_pkg_workspace ws;
     static struct pros_pkg_key keys[32];
     struct pros_pkg_policy policy = { keys, 0, 0 };
-    struct pros_pkg_fs fs = { NULL, h_read, h_write, h_rename, h_mkdir, h_remove,
+    struct pros_pkg_fs fs = { NULL, h_read, h_write, h_mkdir, h_remove,
                               h_sync, h_lock, h_unlock };
     struct pros_pkg_manager m = { &fs, &policy, &ws, NULL };
     uint32_t flags = 0;
@@ -173,12 +137,15 @@ int main(int argc, char **argv)
             flags |= PROS_PKG_ALLOW_NEW_PERMISSIONS;
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
         else if ((!strcmp(argv[i], "--key") || !strcmp(argv[i], "--revoked")) &&
-                 i + 1 < argc && policy.key_count < PROS_PKG_MAX_TRUST_KEYS) {
-            int revoked = !strcmp(argv[i], "--revoked");
+                 i + 1 < argc && policy.key_count < 32) {
             struct pros_pkg_key *k = &keys[policy.key_count++];
-            k->revoked = revoked;
+            k->revoked = argv[i][2] == 'r';
             ++i;
-            if (!parse_key(argv[i], k, revoked)) goto usage;
+            if (!parse_key(argv[i], k)) goto usage;
+            if (!k->revoked) {
+                if (argv[i][64] != ':') goto usage;
+                k->id_prefix = argv[i] + 65;
+            }
         } else goto usage;
     }
     if (!root || i >= argc) goto usage;
@@ -193,8 +160,8 @@ int main(int argc, char **argv)
         uint64_t len = 0;
         uint8_t *image = load_image(arg, &len);
         if (!image) { fprintf(stderr, "pxpkg: cannot read %s\n", arg); return 1; }
-        rc = !strcmp(cmd, "install") ? pros_pkg_install(&m, image, len, flags)
-                                      : pros_pkg_inspect(&m, image, len);
+        rc = cmd[2] == 's' && cmd[3] == 't' ? pros_pkg_install(&m, image, len, flags)
+                                            : pros_pkg_inspect(&m, image, len);
         free(image);
     } else if (arg && !strcmp(cmd, "remove")) rc = pros_pkg_remove(&m, arg);
     else if (arg && !strcmp(cmd, "rollback")) rc = pros_pkg_rollback(&m, arg);

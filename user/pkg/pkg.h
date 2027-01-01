@@ -14,15 +14,13 @@
 #define PROS_PKG_MAX_DEPS        32u
 #define PROS_PKG_MAX_PERMS       32u
 #define PROS_PKG_MAX_INSTALLED   64u
-#define PROS_PKG_MAX_TRUST_KEYS  32u
-#define PROS_PKG_MAX_IMAGE_SIZE (128u * 1024u * 1024u)
 #define PROS_PKG_MANIFEST_MAX (64u * 1024u)
 
 #define PROS_PKG_ID_LEN      96u
 #define PROS_PKG_VERSION_LEN 32u
 #define PROS_PKG_KEYID_LEN   33u
 #define PROS_PKG_PATH_LEN   241u
-#define PROS_PKG_FSPATH_LEN 512u
+#define PROS_PKG_FSPATH_LEN 448u
 
 /* Flags for pros_pkg_install(). */
 #define PROS_PKG_ALLOW_NEW_PERMISSIONS 1u
@@ -53,7 +51,8 @@ enum pros_pkg_status {
  * Required semantics:
  *  read   - whole regular file; ERROR if larger than cap; never follow links.
  *  write  - create or truncate exactly this path; durable after sync().
- *  rename - atomically replace "to" with "from" (the commit point).
+ *           A crash may leave it partial, but must not damage other files.
+ *  No rename is needed: ProsenjitFS cannot rename over an existing file.
  *  mkdir  - OK if the directory already exists.
  *  remove - file or empty directory; NOENT if absent.
  *  lock   - exclusive writer lock; nonzero means busy.
@@ -62,7 +61,6 @@ struct pros_pkg_fs {
     void *ctx;
     int (*read)(void *ctx, const char *path, uint8_t *buf, uint64_t cap, uint64_t *len);
     int (*write)(void *ctx, const char *path, const uint8_t *data, uint64_t len, int executable);
-    int (*rename)(void *ctx, const char *from, const char *to);
     int (*mkdir)(void *ctx, const char *path);
     int (*remove)(void *ctx, const char *path);
     int (*sync)(void *ctx);
@@ -133,8 +131,7 @@ struct pros_pkg_workspace {
     struct pros_pkg_db db, next;
     struct pros_pkg_manifest incoming, other, gc;
     uint8_t manifest_bytes[PROS_PKG_MANIFEST_MAX];
-    uint64_t manifest_length;
-    uint8_t db_bytes[sizeof(struct pros_pkg_db) + 64u];
+    uint8_t db_bytes[sizeof(struct pros_pkg_db) + 128u];
     uint8_t *scratch;
     uint64_t scratch_size;
 };
@@ -146,8 +143,7 @@ struct pros_pkg_manager {
     const char *root; /* existing directory, e.g. "/var/pkg" */
 };
 
-/* Validate a package image (structure, digests, signature). Writes nothing.
- * Calls sharing one workspace are serialized through the filesystem lock. */
+/* Validate a package image (structure, digests, signature). Writes nothing. */
 int pros_pkg_inspect(const struct pros_pkg_manager *m, const uint8_t *image,
                      uint64_t length);
 int pros_pkg_install(const struct pros_pkg_manager *m, const uint8_t *image,

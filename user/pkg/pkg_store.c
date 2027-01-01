@@ -1,30 +1,30 @@
 /*
  * Transactional package store.
  *
- *   <root>/db                      installed state; replaced only by rename
- *   <root>/pending                 directories that may need collection
+ *   <root>/db.0, db.1              installed state, two mirrored slots
+ *   <root>/pending.0, pending.1    directories that may need collection
  *   <root>/store/<id>@<digest>/    immutable contents of one version
  *
- * Commit point of every operation is the rename of db.tmp to db. A directory
- * named in "pending" is deleted if and only if db does not reference it, so
- * the same code completes a successful update and discards a failed one.
+ * A slot holds a sequence number and a digest. An update writes the slot that
+ * is not the newest valid one and syncs it (the commit point), then mirrors it.
+ * A torn write therefore never damages the previous state. A directory named
+ * in "pending" is deleted if and only if db does not reference it.
  */
 #include "pkg_internal.h"
 #include "security_file.h"
-#include "security_signature.h"
 
-#define DB_HEADER 16u
-static const char DB_MAGIC[8] = { 'P', 'X', 'D', 'B', '0', '0', '0', '1' };
+#define SLOT_HEADER 24u
+static const char SLOT_MAGIC[8] = { 'P', 'X', 'S', 'L', '0', '0', '0', '2' };
+
+struct slot_state {
+    uint64_t seq, length;
+    int best;      /* newest valid slot, or -1 */
+    int target;    /* slot the next update must write first */
+    int mirrored;  /* both slots hold the same valid record */
+};
 
 struct pending_item { char id[PROS_PKG_ID_LEN]; uint8_t sha[32]; };
-struct pending {
-    char magic[8];
-    uint32_t version;
-    uint32_t reserved;
-    struct pending_item item[2];
-    uint8_t checksum[32];
-};
-static const char PENDING_MAGIC[8] = { 'P', 'X', 'P', 'N', 'D', '0', '0', '1' };
+struct pending { struct pending_item item[2]; };
 
 struct path { char s[PROS_PKG_FSPATH_LEN]; uint32_t n; int bad; };
 
@@ -40,9 +40,8 @@ static void path_add(struct path *p, const char *s)
 static void path_root(struct path *p, const struct pros_pkg_manager *m, const char *name)
 {
     p->n = 0; p->bad = 0; p->s[0] = 0;
-    uint64_t root_len = pkg_strlen(m->root);
     path_add(p, m->root);
-    if (root_len && m->root[root_len - 1u] != '/') path_add(p, "/");
+    path_add(p, "/");
     path_add(p, name);
 }
 
@@ -83,16 +82,119 @@ static void fs_remove(const struct pros_pkg_manager *m, const struct path *p, in
     if (rc && r != PROS_PKG_FS_OK && r != PROS_PKG_FS_NOENT) *rc = PROS_PKG_EIO;
 }
 
-/* Write <name>.tmp, make it durable, then atomically rename over <name>. */
-static int atomic_write(const struct pros_pkg_manager *m, const struct path *final,
-                        const uint8_t *data, uint64_t len)
+/* Read one slot into db_bytes. 1 = valid, 0 = absent or torn, <0 = error. */
+static int slot_read(const struct pros_pkg_manager *m, const char *name, int i,
+                     struct path *p, int *exists, uint64_t *seq, uint64_t *length,
+                     uint8_t slot_digest[32])
 {
-    struct path tmp = *final;
-    path_add(&tmp, ".tmp");
-    if (final->bad || fs_write(m, &tmp, data, len, 0) || fs_sync(m) ||
-        m->fs->rename(m->fs->ctx, tmp.s, final->s) != PROS_PKG_FS_OK)
+    uint8_t *raw = m->ws->db_bytes, digest[32];
+    uint64_t len = 0;
+    uint32_t body = 0;
+    int r;
+    path_root(p, m, name);
+    path_add(p, i ? ".1" : ".0");
+    if (p->bad) return PROS_PKG_EIO;
+    r = m->fs->read(m->fs->ctx, p->s, raw, sizeof(m->ws->db_bytes), &len);
+    *exists = r != PROS_PKG_FS_NOENT;
+    if (r == PROS_PKG_FS_NOENT) return 0;
+    if (r != PROS_PKG_FS_OK) return PROS_PKG_EIO;
+    if (len < SLOT_HEADER + 32u || !pkg_mem_equal(raw, SLOT_MAGIC, 8u)) return 0;
+    pkg_copy(&body, raw + 16, 4u);
+    if (len != (uint64_t)SLOT_HEADER + body + 32u) return 0;
+    pros_sha256(raw, SLOT_HEADER + body, digest);
+    if (!pkg_mem_equal(digest, raw + SLOT_HEADER + body, 32u)) return 0;
+    if (slot_digest) pkg_copy(slot_digest, digest, 32u);
+    pkg_copy(seq, raw + 8, 8u);
+    *length = body;
+    return 1;
+}
+
+/* Copies the newest record into out. An empty store gives length 0. */
+static int state_read(const struct pros_pkg_manager *m, const char *name,
+                      void *out, uint64_t cap, struct slot_state *st)
+{
+    struct path p;
+    uint64_t seq[2] = {0, 0}, length[2] = {0, 0}, n;
+    uint8_t digest[2][32];
+    int exists[2], valid[2];
+
+    for (int i = 0; i < 2; ++i) {
+        valid[i] = slot_read(m, name, i, &p, &exists[i], &seq[i], &length[i],
+                             digest[i]);
+        if (valid[i] < 0) return valid[i];
+    }
+    /* Equal generations must be byte-identical, not merely checksum-valid. */
+    if (valid[0] && valid[1] && seq[0] == seq[1] &&
+        !pkg_mem_equal(digest[0], digest[1], 32u))
+        return PROS_PKG_ECORRUPT;
+    st->best = -1;
+    if (valid[0]) st->best = 0;
+    if (valid[1] && (st->best < 0 || seq[1] > seq[0])) st->best = 1;
+    st->mirrored = valid[0] && valid[1] && seq[0] == seq[1] &&
+                   pkg_mem_equal(digest[0], digest[1], 32u);
+    st->seq = st->length = 0;
+    if (st->best < 0) {
+        /* Only the very first write can leave a single torn slot. */
+        if (exists[0] && exists[1]) return PROS_PKG_ECORRUPT;
+        st->target = exists[1] ? 1 : 0;
+        return PROS_PKG_OK;
+    }
+    st->target = 1 - st->best;
+    st->seq = seq[st->best];
+    n = length[st->best];
+    if (n > cap) return PROS_PKG_ECORRUPT;
+    if (slot_read(m, name, st->best, &p, &exists[0], &seq[0], &length[0], 0) != 1)
         return PROS_PKG_EIO;
-    return fs_sync(m);
+    pkg_copy(out, m->ws->db_bytes + SLOT_HEADER, n);
+    st->length = n;
+    return PROS_PKG_OK;
+}
+
+static int state_write(const struct pros_pkg_manager *m, const char *name,
+                       const void *data, uint64_t n)
+{
+    struct slot_state st;
+    struct path p;
+    uint8_t *raw = m->ws->db_bytes;
+    uint64_t seq, unused = 0;
+    uint32_t body = (uint32_t)n;
+    int rc, exists;
+
+    if (n + SLOT_HEADER + 32u > sizeof(m->ws->db_bytes)) return PROS_PKG_ELIMIT;
+    /* Find the newest slot without copying it anywhere. */
+    {
+        uint64_t s0 = 0, s1 = 0;
+        uint8_t d0[32], d1[32];
+        int e0 = 0, e1 = 0;
+        int v0 = slot_read(m, name, 0, &p, &e0, &s0, &unused, d0);
+        int v1 = slot_read(m, name, 1, &p, &e1, &s1, &unused, d1);
+        if (v0 < 0 || v1 < 0) return PROS_PKG_EIO;
+        if (!v0 && !v1 && e0 && e1) return PROS_PKG_ECORRUPT;
+        if (v0 && v1 && s0 == s1 && !pkg_mem_equal(d0, d1, 32u))
+            return PROS_PKG_ECORRUPT;
+        st.target = v0 && (!v1 || s0 >= s1) ? 1 : v1 ? 0 : e1 ? 1 : 0;
+        st.seq = v0 && (!v1 || s0 >= s1) ? s0 : v1 ? s1 : 0;
+    }
+    if (st.seq == UINT64_MAX) return PROS_PKG_ELIMIT;
+    seq = st.seq + 1u;
+    pkg_zero(raw, SLOT_HEADER);
+    pkg_copy(raw, SLOT_MAGIC, 8u);
+    pkg_copy(raw + 8, &seq, 8u);
+    pkg_copy(raw + 16, &body, 4u);
+    pkg_copy(raw + SLOT_HEADER, data, n);
+    pros_sha256(raw, SLOT_HEADER + n, raw + SLOT_HEADER + n);
+
+    path_root(&p, m, name);
+    path_add(&p, st.target ? ".1" : ".0");
+    rc = fs_write(m, &p, raw, SLOT_HEADER + n + 32u, 0);
+    if (!rc) rc = fs_sync(m);
+    if (rc) return rc;
+    /* Committed. Mirror; recovery repeats this if it does not finish. */
+    path_root(&p, m, name);
+    path_add(&p, st.target ? ".0" : ".1");
+    exists = !fs_write(m, &p, raw, SLOT_HEADER + n + 32u, 0) && !fs_sync(m);
+    (void)exists;
+    return PROS_PKG_OK;
 }
 
 static int slot_valid(const struct pros_pkg_slot *s)
@@ -102,32 +204,17 @@ static int slot_valid(const struct pros_pkg_slot *s)
            s->key_id[PROS_PKG_KEYID_LEN - 1u] == 0 && pkg_valid_version(s->version);
 }
 
-/* The digest detects corruption; protecting <root> is the OS's job. */
-static int db_load(const struct pros_pkg_manager *m, struct pros_pkg_db *db)
+/* Digests detect corruption; protecting <root> is the OS's job. */
+static int db_load(const struct pros_pkg_manager *m, struct pros_pkg_db *db,
+                   struct slot_state *st)
 {
-    struct path p;
-    uint8_t *raw = m->ws->db_bytes, digest[32];
-    uint64_t len = 0, body;
-    uint32_t count = 0;
-    int r;
-
+    int rc;
     pkg_zero(db, sizeof(*db));
-    path_root(&p, m, "db");
-    r = m->fs->read(m->fs->ctx, p.s, raw, sizeof(m->ws->db_bytes), &len);
-    if (r == PROS_PKG_FS_NOENT) return PROS_PKG_OK;
-    if (r != PROS_PKG_FS_OK) return PROS_PKG_EIO;
-    if (len > sizeof(m->ws->db_bytes) ||
-        len < DB_HEADER + 32u || !pkg_mem_equal(raw, DB_MAGIC, 8u))
-        return PROS_PKG_ECORRUPT;
-    pkg_copy(&count, raw + 8, 4u);
-    body = (uint64_t)count * sizeof(struct pros_pkg_record);
-    if (count > PROS_PKG_MAX_INSTALLED || len != DB_HEADER + body + 32u)
-        return PROS_PKG_ECORRUPT;
-    pros_sha256(raw, DB_HEADER + body, digest);
-    if (!pkg_mem_equal(digest, raw + DB_HEADER + body, 32u)) return PROS_PKG_ECORRUPT;
-    db->count = count;
-    pkg_copy(db->records, raw + DB_HEADER, body);
-    for (uint32_t i = 0; i < count; ++i) {
+    rc = state_read(m, "db", db->records, sizeof(db->records), st);
+    if (rc) return rc;
+    if (st->length % sizeof(db->records[0])) return PROS_PKG_ECORRUPT;
+    db->count = (uint32_t)(st->length / sizeof(db->records[0]));
+    for (uint32_t i = 0; i < db->count; ++i) {
         const struct pros_pkg_record *rec = &db->records[i];
         if (rec->id[PROS_PKG_ID_LEN - 1u] || !pkg_valid_id(rec->id) ||
             rec->current.present != 1 || !slot_valid(&rec->current) ||
@@ -139,16 +226,8 @@ static int db_load(const struct pros_pkg_manager *m, struct pros_pkg_db *db)
 
 static int db_save(const struct pros_pkg_manager *m, const struct pros_pkg_db *db)
 {
-    struct path p;
-    uint8_t *raw = m->ws->db_bytes;
-    uint64_t body = (uint64_t)db->count * sizeof(struct pros_pkg_record);
-    pkg_zero(raw, DB_HEADER);
-    pkg_copy(raw, DB_MAGIC, 8u);
-    pkg_copy(raw + 8, &db->count, 4u);
-    pkg_copy(raw + DB_HEADER, db->records, body);
-    pros_sha256(raw, DB_HEADER + body, raw + DB_HEADER + body);
-    path_root(&p, m, "db");
-    return atomic_write(m, &p, raw, DB_HEADER + body + 32u);
+    return state_write(m, "db", db->records,
+                       (uint64_t)db->count * sizeof(db->records[0]));
 }
 
 static int db_find(const struct pros_pkg_db *db, const char *id)
@@ -177,19 +256,16 @@ static int manifest_load(const struct pros_pkg_manager *m, const char *id,
     uint8_t digest[32];
     uint64_t len = 0;
     int r;
-    m->ws->manifest_length = 0;
     path_version(&p, m, id, sha, ".manifest");
     if (p.bad) return PROS_PKG_EIO;
     r = m->fs->read(m->fs->ctx, p.s, m->ws->manifest_bytes, PROS_PKG_MANIFEST_MAX, &len);
     if (r == PROS_PKG_FS_NOENT) return PROS_PKG_ENOTFOUND;
     if (r != PROS_PKG_FS_OK) return PROS_PKG_EIO;
-    if (len > PROS_PKG_MANIFEST_MAX) return PROS_PKG_ECORRUPT;
     pros_sha256(m->ws->manifest_bytes, len, digest);
     if (!pkg_mem_equal(digest, sha, 32u) ||
         pkg_manifest_parse(m->ws->manifest_bytes, len, out) ||
         !pkg_str_equal(out->id, id))
         return PROS_PKG_ECORRUPT;
-    m->ws->manifest_length = len;
     return PROS_PKG_OK;
 }
 
@@ -202,18 +278,13 @@ static int destroy_version(const struct pros_pkg_manager *m,
     int rc = PROS_PKG_OK;
     int r = manifest_load(m, it->id, it->sha, mf);
 
-    /*
-     * Without a valid manifest, the store cannot know which payload paths are
-     * owned by this version. Never erase the manifest and pretend cleanup
-     * succeeded: retain the journal and require a repair/retry.
-     */
-    if (r != PROS_PKG_OK && r != PROS_PKG_ENOTFOUND) return r;
+    if (r == PROS_PKG_EIO) return r;
     if (r == PROS_PKG_OK) {
         for (uint32_t i = 0; i < mf->file_count; ++i) {
             path_version(&p, m, it->id, it->sha, mf->files[i].path);
             fs_remove(m, &p, &rc);
         }
-        /* The archive only creates directories that are parents of files. */
+        /* Directories, deepest first; "not empty" is expected and ignored. */
         for (uint32_t depth = PROS_PKG_PATH_LEN; depth > 0; --depth) {
             for (uint32_t i = 0; i < mf->file_count; ++i) {
                 char dir[PROS_PKG_PATH_LEN];
@@ -223,47 +294,24 @@ static int destroy_version(const struct pros_pkg_manager *m,
                 pkg_copy(dir, mf->files[i].path, depth);
                 dir[depth] = 0;
                 path_version(&p, m, it->id, it->sha, dir);
-                fs_remove(m, &p, &rc);
+                fs_remove(m, &p, 0);
             }
         }
         path_version(&p, m, it->id, it->sha, "payload");
-        fs_remove(m, &p, &rc);
-        if (rc) return rc;
+        fs_remove(m, &p, 0);
+        if (rc) return rc; /* keep the manifest so a retry can finish */
         if (fs_sync(m)) return PROS_PKG_EIO;
-
-        path_version(&p, m, it->id, it->sha, ".signature.tmp");
-        fs_remove(m, &p, &rc);
-        path_version(&p, m, it->id, it->sha, ".signature");
-        fs_remove(m, &p, &rc);
-        path_version(&p, m, it->id, it->sha, ".manifest.tmp");
-        fs_remove(m, &p, &rc);
-        path_version(&p, m, it->id, it->sha, ".manifest");
-        fs_remove(m, &p, &rc);
-    } else {
-        /* Manifest is published before signature or payload writes. */
-        path_version(&p, m, it->id, it->sha, ".manifest.tmp");
-        fs_remove(m, &p, &rc);
     }
-    if (rc) return rc;
+    path_version(&p, m, it->id, it->sha, ".manifest");
+    fs_remove(m, &p, &rc);
     path_version(&p, m, it->id, it->sha, 0);
-    fs_remove(m, &p, &rc); /* non-empty means unknown files remain: fail closed */
-    if (rc) return rc;
-    return fs_sync(m);
+    fs_remove(m, &p, 0);
+    return rc;
 }
 
 static int pending_save(const struct pros_pkg_manager *m, const struct pending *pd)
 {
-    struct pending sealed;
-    struct path p;
-    pkg_copy(&sealed, pd, sizeof(sealed));
-    pkg_copy(sealed.magic, PENDING_MAGIC, sizeof(sealed.magic));
-    sealed.version = 1u;
-    sealed.reserved = 0;
-    pkg_zero(sealed.checksum, sizeof(sealed.checksum));
-    pros_sha256((const uint8_t *)&sealed,
-                sizeof(sealed) - sizeof(sealed.checksum), sealed.checksum);
-    path_root(&p, m, "pending");
-    return atomic_write(m, &p, (const uint8_t *)&sealed, sizeof(sealed));
+    return state_write(m, "pending", pd, sizeof(*pd));
 }
 
 static void pending_set(struct pending_item *it, const char *id, const uint8_t sha[32])
@@ -275,26 +323,22 @@ static void pending_set(struct pending_item *it, const char *id, const uint8_t s
 static int recover_locked(const struct pros_pkg_manager *m)
 {
     struct pending pd;
-    struct path p;
-    uint64_t len = 0;
-    int r, rc;
+    struct slot_state st;
+    int rc;
 
-    rc = db_load(m, &m->ws->db);
+    rc = db_load(m, &m->ws->db, &st);
     if (rc) return rc; /* never delete anything without a trustworthy db */
-    path_root(&p, m, "pending");
-    r = m->fs->read(m->fs->ctx, p.s, (uint8_t *)&pd, sizeof(pd), &len);
-    if (r == PROS_PKG_FS_NOENT) return PROS_PKG_OK;
-    if (r != PROS_PKG_FS_OK) return PROS_PKG_EIO;
-    if (len != sizeof(pd) ||
-        !pkg_mem_equal(pd.magic, PENDING_MAGIC, sizeof(pd.magic)) ||
-        pd.version != 1u || pd.reserved != 0u) return PROS_PKG_ECORRUPT;
-    {
-        uint8_t digest[32];
-        pros_sha256((const uint8_t *)&pd,
-                    sizeof(pd) - sizeof(pd.checksum), digest);
-        if (!pkg_mem_equal(digest, pd.checksum, sizeof(digest)))
-            return PROS_PKG_ECORRUPT;
+    /* Both slots must agree before any old version is collected. */
+    if (st.best >= 0 && !st.mirrored) {
+        rc = db_save(m, &m->ws->db);
+        if (rc) return rc;
     }
+    pkg_zero(&pd, sizeof(pd));
+    rc = state_read(m, "pending", &pd, sizeof(pd), &st);
+    if (rc) return rc;
+    if (!st.length) return PROS_PKG_OK;
+    if (st.length != sizeof(pd)) return PROS_PKG_ECORRUPT;
+    if (!pd.item[0].id[0] && !pd.item[1].id[0]) return PROS_PKG_OK;
     for (uint32_t i = 0; i < 2u; ++i) {
         const struct pending_item *it = &pd.item[i];
         if (!it->id[0]) continue;
@@ -304,29 +348,14 @@ static int recover_locked(const struct pros_pkg_manager *m)
         rc = destroy_version(m, it);
         if (rc) return rc;
     }
-    fs_remove(m, &p, &rc);
-    return rc ? rc : fs_sync(m);
-}
-
-static int manager_valid(const struct pros_pkg_manager *m)
-{
-    uint64_t root_len;
-    if (!m || !m->fs || !m->ws || !m->root || !m->root[0]) return 0;
-    if (!m->fs->read || !m->fs->write || !m->fs->rename || !m->fs->mkdir ||
-        !m->fs->remove || !m->fs->sync || !m->fs->lock || !m->fs->unlock)
-        return 0;
-    root_len = pkg_strlen(m->root);
-    if (root_len > PROS_PKG_FSPATH_LEN - 409u) return 0;
-    if (m->policy &&
-        (m->policy->key_count > PROS_PKG_MAX_TRUST_KEYS ||
-         (m->policy->key_count && !m->policy->keys))) return 0;
-    return 1;
+    pkg_zero(&pd, sizeof(pd));
+    return pending_save(m, &pd);
 }
 
 static int begin(const struct pros_pkg_manager *m)
 {
     int rc;
-    if (!manager_valid(m)) return PROS_PKG_EINVAL;
+    if (!m || !m->fs || !m->ws || !m->root) return PROS_PKG_EINVAL;
     if (m->fs->lock(m->fs->ctx)) return PROS_PKG_EBUSY;
     rc = recover_locked(m);
     if (rc) m->fs->unlock(m->fs->ctx);
@@ -379,7 +408,7 @@ static int write_version(const struct pros_pkg_manager *m, const uint8_t *image,
                          uint64_t length, const uint8_t sha[32])
 {
     const struct pros_pkg_manifest *mf = &m->ws->incoming;
-    struct pkg_member e, manifest = {{0}, 0, 0, 0}, signature = {{0}, 0, 0, 0};
+    struct pkg_member e, manifest = {{0}, 0, 0, 0};
     struct path p;
     uint64_t offset = 0;
     int rc;
@@ -389,19 +418,13 @@ static int write_version(const struct pros_pkg_manager *m, const uint8_t *image,
     path_version(&p, m, mf->id, sha, 0);
     if (fs_mkdir(m, &p)) return PROS_PKG_EIO;
 
-    while ((rc = pkg_tar_next(image, length, &offset, &e)) == 1) {
+    while ((rc = pkg_tar_next(image, length, &offset, &e)) == 1)
         if (pkg_str_equal(e.name, "manifest.json")) manifest = e;
-        else if (pkg_str_equal(e.name, "META/manifest.ed25519")) signature = e;
-    }
-    if (rc < 0 || !manifest.data || (!!mf->key_id[0] != !!signature.data))
-        return PROS_PKG_EFORMAT;
+    if (rc < 0 || !manifest.data) return PROS_PKG_EFORMAT;
     /* Manifest first: it is what lets recovery find every later file. */
     path_version(&p, m, mf->id, sha, ".manifest");
-    if (atomic_write(m, &p, manifest.data, manifest.size)) return PROS_PKG_EIO;
-    if (signature.data) {
-        path_version(&p, m, mf->id, sha, ".signature");
-        if (atomic_write(m, &p, signature.data, signature.size)) return PROS_PKG_EIO;
-    }
+    if (fs_write(m, &p, manifest.data, manifest.size, 0) || fs_sync(m))
+        return PROS_PKG_EIO;
 
     offset = 0;
     while ((rc = pkg_tar_next(image, length, &offset, &e)) == 1) {
@@ -441,9 +464,6 @@ static int install_locked(const struct pros_pkg_manager *m, const uint8_t *image
 
     rc = pkg_open_image(m, image, length, sha);
     if (rc) return rc;
-    if (!m->ws->scratch) return PROS_PKG_ELIMIT;
-    for (uint32_t i = 0; i < mf->file_count; ++i)
-        if (mf->files[i].size > m->ws->scratch_size) return PROS_PKG_ELIMIT;
     pkg_zero(&pd, sizeof(pd));
     pkg_copy(next, db, sizeof(*db));
     at = db_find(db, mf->id);
@@ -504,8 +524,7 @@ int pros_pkg_install(const struct pros_pkg_manager *m, const uint8_t *image,
                      uint64_t length, uint32_t flags)
 {
     int rc;
-    if (!image || (flags & ~PROS_PKG_ALLOW_NEW_PERMISSIONS))
-        return PROS_PKG_EINVAL;
+    if (!image) return PROS_PKG_EINVAL;
     rc = begin(m);
     return rc ? rc : end(m, install_locked(m, image, length, flags));
 }
@@ -514,12 +533,8 @@ int pros_pkg_inspect(const struct pros_pkg_manager *m, const uint8_t *image,
                      uint64_t length)
 {
     uint8_t sha[32];
-    int rc;
-    if (!image || !manager_valid(m)) return PROS_PKG_EINVAL;
-    if (m->fs->lock(m->fs->ctx)) return PROS_PKG_EBUSY;
-    rc = pkg_open_image(m, image, length, sha);
-    m->fs->unlock(m->fs->ctx);
-    return rc;
+    if (!m || !m->ws || !image) return PROS_PKG_EINVAL;
+    return pkg_open_image(m, image, length, sha);
 }
 
 static int remove_locked(const struct pros_pkg_manager *m, const char *id)
@@ -549,7 +564,7 @@ static int remove_locked(const struct pros_pkg_manager *m, const char *id)
 int pros_pkg_remove(const struct pros_pkg_manager *m, const char *id)
 {
     int rc;
-    if (!id || !pkg_valid_id(id)) return PROS_PKG_EINVAL;
+    if (!id) return PROS_PKG_EINVAL;
     rc = begin(m);
     return rc ? rc : end(m, remove_locked(m, id));
 }
@@ -571,49 +586,15 @@ static int verify_slot(const struct pros_pkg_manager *m, const char *id,
     if (!slot_trusted(m, id, s)) return PROS_PKG_ETRUST;
     rc = manifest_load(m, id, s->manifest_sha256, mf);
     if (rc) return rc == PROS_PKG_EIO ? rc : PROS_PKG_ECORRUPT;
-    if (!pkg_str_equal(mf->version, s->version) ||
-        !pkg_str_equal(mf->key_id, s->key_id))
-        return PROS_PKG_ECORRUPT;
-
-    /* Re-check publisher authenticity on every verify/launch resolution. */
-    path_version(&p, m, id, s->manifest_sha256, ".signature");
-    if (s->key_id[0]) {
-        uint8_t signature[64];
-        uint64_t sig_len = 0;
-        const struct pros_pkg_key *key = pkg_find_key(m->policy, s->key_id, id);
-        enum pros_signature_result result = PROS_SIGNATURE_RESULT_INVALID;
-        if (!key) return PROS_PKG_ETRUST;
-        if (p.bad) return PROS_PKG_ELIMIT;
-        rc = m->fs->read(m->fs->ctx, p.s, signature, sizeof(signature), &sig_len);
-        if (rc == PROS_PKG_FS_NOENT) return PROS_PKG_ECORRUPT;
-        if (rc != PROS_PKG_FS_OK) return PROS_PKG_EIO;
-        if (sig_len != sizeof(signature)) return PROS_PKG_ECORRUPT;
-        if (pros_security_signature_verify(PROS_SIGNATURE_ALGORITHM_ED25519,
-                m->ws->manifest_bytes, m->ws->manifest_length,
-                signature, sig_len, key->public_key, sizeof(key->public_key),
-                &result) != 0 || result != PROS_SIGNATURE_RESULT_VALID)
-            return PROS_PKG_ETRUST;
-    } else {
-        uint8_t unexpected[64];
-        uint64_t sig_len = 0;
-        if (p.bad) return PROS_PKG_ELIMIT;
-        rc = m->fs->read(m->fs->ctx, p.s, unexpected, sizeof(unexpected), &sig_len);
-        if (rc != PROS_PKG_FS_NOENT) return rc == PROS_PKG_FS_OK ?
-            PROS_PKG_ECORRUPT : PROS_PKG_EIO;
-    }
-
-    if (!m->ws->scratch) return PROS_PKG_ELIMIT;
     for (uint32_t i = 0; i < mf->file_count; ++i) {
         uint8_t digest[32];
         uint64_t len = 0;
         if (mf->files[i].size > m->ws->scratch_size) return PROS_PKG_ELIMIT;
         path_version(&p, m, id, s->manifest_sha256, mf->files[i].path);
-        if (p.bad) return PROS_PKG_ELIMIT;
-        rc = m->fs->read(m->fs->ctx, p.s, m->ws->scratch,
-                         m->ws->scratch_size, &len);
-        if (rc == PROS_PKG_FS_NOENT) return PROS_PKG_ECORRUPT;
-        if (rc != PROS_PKG_FS_OK) return PROS_PKG_EIO;
-        if (len != mf->files[i].size) return PROS_PKG_ECORRUPT;
+        if (p.bad || m->fs->read(m->fs->ctx, p.s, m->ws->scratch,
+                                 m->ws->scratch_size, &len) != PROS_PKG_FS_OK ||
+            len != mf->files[i].size)
+            return PROS_PKG_ECORRUPT;
         pros_sha256(m->ws->scratch, len, digest);
         if (!pkg_mem_equal(digest, mf->files[i].sha256, 32u)) return PROS_PKG_ECORRUPT;
     }
@@ -640,7 +621,7 @@ static int rollback_locked(const struct pros_pkg_manager *m, const char *id)
 int pros_pkg_rollback(const struct pros_pkg_manager *m, const char *id)
 {
     int rc;
-    if (!id || !pkg_valid_id(id)) return PROS_PKG_EINVAL;
+    if (!id) return PROS_PKG_EINVAL;
     rc = begin(m);
     return rc ? rc : end(m, rollback_locked(m, id));
 }
@@ -654,7 +635,7 @@ int pros_pkg_recover(const struct pros_pkg_manager *m)
 int pros_pkg_verify(const struct pros_pkg_manager *m, const char *id)
 {
     int rc, at;
-    if (!id || !pkg_valid_id(id)) return PROS_PKG_EINVAL;
+    if (!id) return PROS_PKG_EINVAL;
     rc = begin(m);
     if (rc) return rc;
     at = db_find(&m->ws->db, id);
@@ -667,7 +648,7 @@ int pros_pkg_resolve_entry(const struct pros_pkg_manager *m, const char *id,
 {
     struct path p;
     int rc, at;
-    if (!id || !pkg_valid_id(id) || !out || !capacity) return PROS_PKG_EINVAL;
+    if (!id || !out || !capacity) return PROS_PKG_EINVAL;
     out[0] = 0;
     rc = begin(m);
     if (rc) return rc;

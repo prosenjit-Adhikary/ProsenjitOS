@@ -64,6 +64,9 @@
 #include "vfs.h"
 #include "package_manager.h"
 #include "prosenjitfs.h"
+#ifdef PROSENJIT_TEST_BOOT
+#include "pkg_selftest.h"
+#endif
 #include "vfs_provider.h"
 #include "syscall.h"
 #include "security_hardening.h"
@@ -4765,6 +4768,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
+#ifdef PROSENJIT_TEST_BOOT
+    {
+        uint32_t pkg_fault_points = 0u;
+        int pkg_rc = pros_pkg_selftest(&pkg_fault_points);
+        if (pkg_rc != 0) {
+            serial_write("ProsenjitOS: package store self-test FAILED at line ");
+            serial_hex64((uint64_t)pkg_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile("cli; hlt");
+        }
+        serial_write("ProsenjitOS: package store self-test passed, power-loss points = ");
+        serial_hex64((uint64_t)pkg_fault_points);
+        serial_write("\n");
+    }
+#endif
     if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
         serial_write("ProsenjitOS: ERROR early PCI enumeration failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

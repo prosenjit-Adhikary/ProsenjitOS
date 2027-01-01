@@ -4,10 +4,21 @@ on:
   push:
     paths:
       - "user/pkg/**"
+      - "kernel/pkg_selftest.c"
+      - "kernel/include/pkg_fixtures.h"
+      - "kernel/include/pkg_selftest.h"
+      - "kernel/prosenjitfs.c"
+      - "kernel/vfs.c"
+      - "kernel/block.c"
+      - "Makefile"
       - "tools/pxpkg.c"
       - "tests/pkg_test.c"
+      - "tests/pkg_durability_test.c"
+      - "tests/pkg_durability_stubs.c"
       - "scripts/pxpkg_build.py"
       - "scripts/test_pkg.sh"
+      - "scripts/test_pkg_durability.sh"
+      - "scripts/gen_pkg_fixtures.sh"
       - ".github/workflows/pkg.yml"
   pull_request:
     paths:
@@ -25,7 +36,7 @@ permissions:
 jobs:
   package-host-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: Validate builder and test scripts
@@ -33,5 +44,6 @@ jobs:
           set -euo pipefail
           python3 -m py_compile scripts/pxpkg_build.py
           bash -n scripts/test_pkg.sh
-      - name: Run strict host, crypto, fault-injection and CLI tests
+          bash -n scripts/test_pkg_durability.sh
+      - name: Run package core and real-ProsenjitFS durability tests
         run: make pkg-host-tests

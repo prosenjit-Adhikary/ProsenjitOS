@@ -75,3 +75,4 @@ input-unit-test:
 # Host validation of the freestanding native package core.
 pkg-host-tests:
 	bash scripts/test_pkg.sh
+	bash scripts/test_pkg_durability.sh
