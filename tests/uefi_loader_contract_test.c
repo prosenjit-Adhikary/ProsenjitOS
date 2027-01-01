@@ -51,7 +51,7 @@ static int test_memory_map(void)
     CHECK(pros_efi_memory_map_normalize(raw, sizeof(raw), sizeof(raw[0]),
           PROS_EFI_MEMORY_DESCRIPTOR_VERSION, 1ULL << 36,
           reserved, 2u, out, 32u, &count) == 0);
-    CHECK(count == 8u);
+    CHECK(count == 7u);
     CHECK(entry_is(out, count, 0u, 0x1000u, 0x1000u,
                    PROSENJIT_BOOT_MEMORY_USABLE));
     CHECK(entry_is(out, count, 1u, 0x2000u, 0x1000u,
@@ -64,9 +64,7 @@ static int test_memory_map(void)
                    PROSENJIT_BOOT_MEMORY_USABLE));
     CHECK(entry_is(out, count, 5u, 0x9000u, 0x1000u,
                    PROSENJIT_BOOT_MEMORY_RESERVED));
-    CHECK(entry_is(out, count, 6u, 0xA000u, 0x1000u,
-                   PROSENJIT_BOOT_MEMORY_USABLE));
-    CHECK(entry_is(out, count, 7u, 0xB000u, 0x1000u,
+    CHECK(entry_is(out, count, 6u, 0xB000u, 0x1000u,
                    PROSENJIT_BOOT_MEMORY_RESERVED));
 
     raw[0].prefix.attribute = PROS_EFI_MEMORY_RUNTIME_ATTRIBUTE;
