@@ -44,20 +44,19 @@ def openssl(*args: str) -> None:
 
 
 def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes,
-                held_capabilities: int, delegable_capabilities: int,
-                syscalls: int, major: int, minor: int,
-                sequence: int, purpose: int) -> bytes:
+                held_capabilities: int, syscalls: int,
+                major: int, minor: int, sequence: int, purpose: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
         raise ValueError("image must be 1 byte to 64 MiB")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
     if len(artifact_id) != ARTIFACT_ID_BYTES or not any(artifact_id):
         raise ValueError("artifact ID must be 16 nonzero bytes")
-    if not 0 <= held_capabilities <= CAPABILITY_RIGHTS_ALL:
+    if not 0 <= held_capabilities <= 0xFFFFFFFFFFFFFFFF or (
+            held_capabilities & ~CAPABILITY_RIGHTS_ALL):
         raise ValueError("held capability request contains unknown bits")
-    if not 0 <= delegable_capabilities <= CAPABILITY_RIGHTS_ALL:
-        raise ValueError("delegable capability request contains unknown bits")
-    if not 0 <= syscalls <= SYSCALL_POLICY_ALL:
+    if not 0 <= syscalls <= 0xFFFFFFFFFFFFFFFF or (
+            syscalls & ~SYSCALL_POLICY_ALL):
         raise ValueError("syscall request contains unknown bits")
     if major != 1 or minor != 0:
         raise ValueError("unsupported init ABI; this kernel supports ABI 1.0 only")
@@ -74,9 +73,8 @@ def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes,
     prefix[44:60] = key_id
     prefix[60:92] = hashlib.sha256(image).digest()
     prefix[92:108] = artifact_id
-    struct.pack_into("<III", prefix, 108, held_capabilities,
-                     delegable_capabilities, syscalls)
-    # Bytes 120..127 are reserved and remain zero.
+    struct.pack_into("<QQ", prefix, 108, held_capabilities, syscalls)
+    # Bytes 124..127 are reserved and remain zero.
     return bytes(prefix)
 
 
@@ -127,8 +125,8 @@ def create(args: argparse.Namespace) -> None:
     artifact_id = bytes.fromhex(args.artifact_id)
     prefix = make_prefix(
         image, key_id, artifact_id, args.held_capabilities,
-        args.delegable_capabilities, args.syscalls, args.abi_major,
-        args.abi_minor, args.release_sequence, purpose
+        args.syscalls, args.abi_major, args.abi_minor,
+        args.release_sequence, purpose
     )
     domain = DOMAIN_PREFIX + args.purpose.encode("ascii") + b"\0"
 
@@ -177,8 +175,7 @@ def create(args: argparse.Namespace) -> None:
     print("Created and locally verified 192-byte v2 execution manifest: " + str(output))
     print("Artifact ID: " + artifact_id.hex())
     print("Held capabilities: 0x%08x" % args.held_capabilities)
-    print("Delegable capabilities: 0x%08x" % args.delegable_capabilities)
-    print("Requested syscalls: 0x%08x" % args.syscalls)
+    print("Requested syscalls: 0x%016x" % args.syscalls)
     print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
     print("Key ID: " + key_id.hex())
     print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
@@ -196,8 +193,6 @@ def main() -> int:
                         help="32 hex characters (immutable 16-byte artifact identity)")
     parser.add_argument("--held-capabilities", type=lambda value: int(value, 0),
                         default=0, help="requested held capability mask (default: none)")
-    parser.add_argument("--delegable-capabilities", type=lambda value: int(value, 0),
-                        default=0, help="requested delegable capability mask (default: none)")
     parser.add_argument("--syscalls", type=lambda value: int(value, 0),
                         default=0, help="requested syscall mask (default: none)")
     parser.add_argument("--release-sequence", required=True, type=int)
