@@ -135,6 +135,7 @@ struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
+/* Returns 0 when queued, 1 when deferred for CPL3 frame publication, -1 on rejection. */
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
 
