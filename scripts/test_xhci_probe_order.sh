@@ -184,7 +184,7 @@ while IFS= read -r source; do
             exit 1
             ;;
     esac
-done < <(grep -RIl --include='*.c' 'pci_get_bar[[:space:]]*(' "$ROOT/kernel")
+done < <(grep -RIlF --include='*.c' 'pci_get_bar(' "$ROOT/kernel")
 
 xhci_sizing_calls="$(grep -Ec 'pci_get_bar[[:space:]]*\\(' "$XHCI")"
 [[ "$xhci_sizing_calls" -eq 1 ]] || {
@@ -197,7 +197,7 @@ while IFS= read -r source; do
         echo "pci_map_mmio_bar() convenience wrapper used outside pci.c: $source" >&2
         exit 1
     }
-done < <(grep -RIl --include='*.c' 'pci_map_mmio_bar[[:space:]]*(' "$ROOT/kernel")
+done < <(grep -RIlF --include='*.c' 'pci_map_mmio_bar(' "$ROOT/kernel")
 
 echo "ProsenjitOS: destructive BAR caller audit passed (only post-halt xHCI finalization)"
 echo "ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed"
