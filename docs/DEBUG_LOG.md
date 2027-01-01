@@ -2597,3 +2597,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The return path was traced to `thread_kernel_selftest()`: it intentionally requires a non-null `process_current()` before validating process-owned versus kernel-owned thread admission. The boot sequence invoked it immediately after `thread_manager_init()`, before PID 1 had been published READY.
 - Moved the self-test to the point after init thread preparation, READY publication, and `process_set_current(&init_process)`. The syscall dispatcher self-test then runs with the same valid current-process context; the bootstrap regression suite restores the kernel address space/current-process slot immediately afterward.
 - This is an ordering correction, not a relaxation of the self-test. Exact-head Build/Boot and Security Architecture reruns are required; no boot PASS is claimed until they finish.
+
+## 2027-01-01 — PID 1 bootstrap thread attachment must use staged admission
+
+- Exact-head QEMU log on commit `9584f4963c440012e3aead4502610d71c5eaa603` progressed through the kernel and scheduler self-tests, then failed at `thread_init(&init_thread, ...)` with `rc=-1`.
+- The failure was not a scheduler self-test failure. `thread_initialize()` pins process-owned threads through `process_thread_attach_begin()` and the final `process_thread_attach_lock()`; both correctly reject a registered NEW process unless its `spawn_staged` bit is set. Native child creation already uses this two-phase staged-admission contract.
+- PID 1 was registered and hidden while NEW, but the bootstrap path had not set `spawn_staged`, so its first process-owned thread was correctly refused. The fix sets PID 1 staged before constructing its initial threads, transitions it to READY only after both threads are built, then clears staged admission before public PID lookup. This preserves hidden-until-complete publication and reuses the existing process attach gate; it does not weaken admission checks.
+- Commit `06941a003118936dd6cd62a6f51322c4d6336a2b` contains the correction. Exact-head Build/Boot and Security checks must be rerun; no boot PASS is claimed yet.
