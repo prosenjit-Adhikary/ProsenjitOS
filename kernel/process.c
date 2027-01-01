@@ -107,7 +107,8 @@ struct pros_process_spawn_slot {
     uint8_t image_open;
     uint8_t manifest_open;
     uint8_t cleanup_pending;
-    uint8_t reserved;
+    uint8_t cleanup_busy;
+    uint8_t cleanup_mode;
 };
 static struct pros_process_spawn_slot process_spawn_slots[
     PROS_PROCESS_SPAWN_SLOT_COUNT];
