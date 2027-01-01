@@ -4,10 +4,17 @@
 #include "security_signature.h"
 #include "process.h"
 #include "heap.h"
+#include "../../include/abi/capability.h"
+#include "../../include/abi/syscall.h"
 #include "application_manifest.h"
 #include "security_admission.h"
 #include "security_exec.h"
 #include "security_provider.h"
+
+_Static_assert(PROSENJIT_CAP_ADMIN < 64,
+               "manifest capability request field is 64-bit");
+_Static_assert(PROSENJIT_SYS_INPUT_READ < 64,
+               "manifest syscall request field is 64-bit");
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -72,6 +79,12 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
     if (read_le16(bytes + 18u) != 0u ||
         !bytes_are_zero(bytes + 92u, 4u))
         return PROS_INIT_MANIFEST_ERESERVED;
+
+    uint64_t requested_held_capabilities = read_le64(bytes + 108u);
+    uint64_t requested_syscalls = read_le64(bytes + 116u);
+    if ((requested_held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return PROS_APP_MANIFEST_EIDENTITY;
 
     uint64_t image_bytes = read_le64(bytes + 20u);
     uint32_t abi_major = read_le32(bytes + 28u);
@@ -460,8 +473,8 @@ int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
     manifest->key_id = bytes + 44u;
     manifest->image_sha256 = bytes + 60u;
     manifest->artifact_id = bytes + 92u;
-    manifest->requested_held_capabilities = read_le64(bytes + 108u);
-    manifest->requested_syscalls = read_le64(bytes + 116u);
+    manifest->requested_held_capabilities = requested_held_capabilities;
+    manifest->requested_syscalls = requested_syscalls;
     manifest->signature = bytes + PROS_APP_MANIFEST_SIGNATURE_OFFSET;
     manifest->canonical_bytes = bytes;
     manifest->canonical_length = PROS_APP_MANIFEST_SIGNATURE_OFFSET;
@@ -829,6 +842,17 @@ int pros_app_manifest_selftest(void)
     if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
         PROS_APP_MANIFEST_EARTIFACT)
         return -5;
+    bytes[92] = 1u;
+    bytes[108] = 0u;
+    bytes[115] = 0x80u; /* Unknown capability bit. */
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+        PROS_APP_MANIFEST_EIDENTITY)
+        return -7;
+    bytes[115] = 0u;
+    bytes[123] = 0x80u; /* Unknown syscall bit. */
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+        PROS_APP_MANIFEST_EIDENTITY)
+        return -8;
 
     /* Empty and replayed one-shot authorization handles never authorize. */
     struct pros_app_authorization authorization = {0};
