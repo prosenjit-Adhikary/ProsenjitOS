@@ -108,7 +108,7 @@ static int test_elf_entry_admission(void)
 static int test_find_uefi_transition_symbol(void)
 {
     static uint8_t elf_bytes[512] __attribute__((aligned(8)));
-    static const char strings[] = "\\0uefi_enter_legacy32";
+    static const char strings[] = "\0uefi_enter_legacy32";
     struct elf64_header *header = (struct elf64_header *)(void *)elf_bytes;
     struct elf64_shdr *sections =
         (struct elf64_shdr *)(void *)(elf_bytes + 64u);
