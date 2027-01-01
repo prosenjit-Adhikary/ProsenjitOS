@@ -622,9 +622,17 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
             stack_physical + words[2] - PROSENJIT_USER_STACK_VA);
         const char *env0 = (const char *)(uintptr_t)(
             stack_physical + words[4] - PROSENJIT_USER_STACK_VA);
-        if (strcmp(arg0, "native-test") != 0 ||
-            strcmp(arg1, "--safe") != 0 ||
-            strcmp(env0, "MODE=test") != 0)
+        if (arg0[0] != 'n' || arg0[1] != 'a' || arg0[2] != 't' ||
+            arg0[3] != 'i' || arg0[4] != 'v' || arg0[5] != 'e' ||
+            arg0[6] != '-' || arg0[7] != 't' || arg0[8] != 'e' ||
+            arg0[9] != 's' || arg0[10] != 't' || arg0[11] != '\\0' ||
+            arg1[0] != '-' || arg1[1] != '-' || arg1[2] != 's' ||
+            arg1[3] != 'a' || arg1[4] != 'f' || arg1[5] != 'e' ||
+            arg1[6] != '\\0' ||
+            env0[0] != 'M' || env0[1] != 'O' || env0[2] != 'D' ||
+            env0[3] != 'E' || env0[4] != '=' || env0[5] != 't' ||
+            env0[6] != 'e' || env0[7] != 's' || env0[8] != 't' ||
+            env0[9] != '\\0')
             return -21;
     }
 
