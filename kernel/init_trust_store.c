@@ -255,7 +255,7 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_artifact_policy_lookup(
             unknown_key_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
+            0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
         return -11;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
@@ -265,17 +265,12 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0x20u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
-        return -13;
-    if (pros_init_artifact_policy_lookup(
-            init_artifact_id, project_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
             0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
-        return -14;
+        return -13;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, unknown_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_KEY)
+            0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_KEY)
         return -15;
     return 0;
 }
