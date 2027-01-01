@@ -1458,11 +1458,17 @@ out:
 int process_set_state(struct pros_process *process, uint32_t state)
 {
     uint8_t exec_state;
+    uint32_t old_state;
     if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     exec_state = process_exec_state(process);
+    old_state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
     if (!process_is_live(process) ||
+        (old_state == PROS_PROCESS_NEW && state == PROS_PROCESS_RUNNING) ||
+        (old_state == PROS_PROCESS_NEW && state == PROS_PROCESS_READY &&
+         (__atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) != 0u ||
+          thread_process_has_live(process) != 1)) ||
         (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         state == PROS_PROCESS_ZOMBIE ||
         (state == PROS_PROCESS_DEAD && exec_state != PROS_EXEC_EMPTY) ||
