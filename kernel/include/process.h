@@ -118,6 +118,8 @@ void process_test_fail_next_root_vnode_put(void);
 #endif
 #if defined(PROS_PROCESS_TEST_HOOKS)
 void process_test_fail_next_unregister_after_release(void);
+/* Run the owner cleanup ledger for an unparented test fixture. */
+int process_test_release_resources(struct pros_process *process);
 #endif
 
 int process_create(struct pros_process *parent,

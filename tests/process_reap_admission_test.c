@@ -906,7 +906,7 @@ int main(void)
         process_unregister(&parent_process) == 0 ||
         __atomic_load_n(&parent_process.resource_cleanup_state,
                         __ATOMIC_ACQUIRE) != 0u ||
-        process_release_resources(&parent_process) != 0 ||
+        process_test_release_resources(&parent_process) != 0 ||
         __atomic_load_n(&parent_process.resource_cleanup_state,
                         __ATOMIC_ACQUIRE) != PROS_PROCESS_RESOURCE_ALL_RELEASED ||
         process_unregister(&parent_process) != 0)

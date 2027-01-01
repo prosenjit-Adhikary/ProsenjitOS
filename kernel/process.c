@@ -946,6 +946,18 @@ static int process_release_resources(struct pros_process *process)
         ? 0 : -1;
 }
 
+#if defined(PROS_PROCESS_TEST_HOOKS)
+/*
+ * Test-only entry to the production owner cleanup transaction. This keeps
+ * tests from reaching the private static helper or widening the production
+ * process API; process_unregister() still validates the completed ledger.
+ */
+int process_test_release_resources(struct pros_process *process)
+{
+    return process_release_resources(process);
+}
+#endif
+
 int process_init(struct pros_process *process,
                  uint64_t pid,
                  uint32_t security_level) {
