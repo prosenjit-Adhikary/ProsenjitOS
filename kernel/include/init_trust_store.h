@@ -79,4 +79,7 @@ int pros_init_artifact_derive_child_authority(
     uint64_t requested_syscalls,
     struct pros_init_child_authority *authority_out);
 
+int pros_init_artifact_release_sequence_check(uint64_t minimum_release_sequence,
+                                              uint64_t release_sequence);
+
 #endif
