@@ -237,6 +237,7 @@ int vfs_kernel_rmdir(struct pros_vfs_mount *, const char *);
 int vfs_kernel_rename(struct pros_vfs_mount *, const char *, const char *);
 int vfs_kernel_file_open(struct pros_vfs_mount *, const char *, uint32_t,
                          struct pros_vfs_file *);
+int vfs_kernel_sync(struct pros_vfs_mount *);
 int vfs_kernel_dir_open(struct pros_vfs_mount *, const char *,
                         struct pros_vfs_dir *);
 int vfs_unlink(struct pros_vfs_mount *, const char *);
