@@ -398,21 +398,24 @@ struct pros_process *process_lookup_retain(uint64_t pid)
 
 int process_authorization_retain(struct pros_process *process)
 {
-    struct pros_process *retained;
-    if (!process)
+    if (!process || !process_registry_cpu_allowed())
         return -1;
-    retained = process_lookup_retain(process->pid);
-    if (retained != process) {
-        if (retained)
-            (void)object_release(&retained->object);
+
+    /*
+     * Authorization targets may be an unpublished staged spawn. Do not use
+     * PID lookup here: it intentionally hides staged processes. Prove exact
+     * registry membership and either active or staged lifecycle under the
+     * registry lock, then retain the exact object before releasing the lock.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int eligible = process_is_registered_locked(process) &&
+        (process_is_active(process) || process_spawn_staged(process)) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+    if (!eligible || object_retain(&process->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    if (retained->state == PROS_PROCESS_DEAD ||
-        retained->state == PROS_PROCESS_ZOMBIE ||
-        retained->reaping != 0u) {
-        (void)object_release(&retained->object);
-        return -1;
-    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
 }
 
