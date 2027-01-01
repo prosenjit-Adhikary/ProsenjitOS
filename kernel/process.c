@@ -1090,6 +1090,7 @@ int process_loader_worker_init(void)
             (uint64_t)(uintptr_t)process_exit_worker_entry) != 0)
         return -1;
     if (thread_enqueue(&process_exit_worker_thread) != 0) {
+        (void)thread_set_state(&process_exit_worker_thread, PROS_THREAD_DEAD);
         (void)thread_reap_kernel(&process_exit_worker_thread);
         return -1;
     }
@@ -1105,7 +1106,7 @@ static void process_exit_worker_entry(void)
         if (process_exit_queue_count == 0u) {
             if (thread_block(&process_exit_queue) != 0) {
                 pros_ticket_lock_release(&process_exit_queue_lock, flags);
-                (void)thread_schedule();
+                __asm__ volatile ("sti; hlt; cli" ::: "memory");
                 continue;
             }
             pros_ticket_lock_release(&process_exit_queue_lock, flags);
@@ -1195,8 +1196,8 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
     pros_ticket_lock_release(&process_registry_lock, registry_flags);
 
-    (void)wake_worker;
-    (void)thread_wake(&process_exit_worker_thread);
+    if (wake_worker)
+        (void)thread_wake(&process_exit_worker_thread);
     return 0;
 }
 
