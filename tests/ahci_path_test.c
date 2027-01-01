@@ -164,7 +164,6 @@ int main(void)
     size = make_path(path, 1u, 0xFFFFu, 0u, 0u);
     {
         uint8_t *second_pci = path + 18u;
-        const uint8_t *end = path + size - 4u;
         const uint8_t pci_node[] = {0x01u, 0x01u, 0x06u, 0u, 2u, 4u};
         memmove(second_pci + sizeof(pci_node), second_pci,
                 (size_t)(path + size - second_pci));
