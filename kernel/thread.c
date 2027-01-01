@@ -857,12 +857,21 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 
     const struct pros_process *process = thread->process;
     uint32_t state = process_state(process);
+    uint8_t exec_state = process_exec_state(process);
 
     /* Reaping closes scheduler admission before another CPU can pick a
-     * process-owned thread, even while the process state remains RUNNING. */
+     * process-owned thread, even while the process state remains RUNNING.
+     * POISONED is terminal: incomplete executable rollback must never leave
+     * an already-queued process thread eligible for CPL3 execution. */
+    /*
+     * Only EMPTY (ordinary setup) and SPENT (the already-published one-shot
+     * image) are scheduler-admissible. Every in-flight, unauthorized,
+     * poisoned, and unknown lifecycle state fails closed.
+     */
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
+        (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -877,6 +886,10 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
+    uint8_t exec_state = process_exec_state(thread->process);
+    if ((exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
+        state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
+        return PROS_THREAD_DEAD;
     return (atomic_load_explicit(&thread->process->quarantined,
                                  memory_order_acquire) != 0u ||
             state == PROS_PROCESS_BLOCKED)
@@ -946,7 +959,8 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry)
+                              uint64_t tid, uint64_t entry,
+                              int user_publication)
 {
     uint64_t attach_flags = 0u;
     int process_reference = 0;
@@ -969,7 +983,10 @@ static int thread_initialize(struct pros_thread *thread,
      * the commit gate below will reject publication if reaping won the race.
      */
     if (process) {
-        if (process_thread_attach_begin(process) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_begin_user(process)
+            : process_thread_attach_begin(process);
+        if (attach_rc != 0)
             return -1;
         process_reference = 1;
     }
@@ -1041,12 +1058,33 @@ static int thread_initialize(struct pros_thread *thread,
     thread->prev = 0;
 
     /*
+     * A user interrupt frame is part of the thread object before registry
+     * insertion. PUBLISHING closes scheduler admission until the lifecycle
+     * commit, but registry readers must never observe an incomplete CPL3 frame.
+     */
+    if (user_publication) {
+        struct pros_interrupt_frame *frame =
+            &thread->user_interrupt_frame_storage;
+        *frame = (struct pros_interrupt_frame){0};
+        frame->rip = entry;
+        frame->cs = 0x1Bu;
+        frame->rflags = 0x202u;
+        frame->user_rsp = process->user_stack_top;
+        frame->user_ss = 0x23u;
+        thread->interrupt_frame = frame;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
+
+    /*
      * Process-owned publication is a two-phase transaction. The process gate
      * is held only for the final validation + registry insertion, never while
      * allocating or freeing the guarded stack pages.
      */
     if (process) {
-        if (process_thread_attach_lock(process, &attach_flags) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_lock_user(process, &attach_flags)
+            : process_thread_attach_lock(process, &attach_flags);
+        if (attach_rc != 0)
             goto fail;
         attach_locked = 1;
     }
@@ -1098,7 +1136,7 @@ fail:
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+                             tid, entry, 0);
 }
 
 int thread_init_user(struct pros_thread *thread, struct pros_process *process,
@@ -1106,19 +1144,25 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
 {
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
+    int rc = -1;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
-        process->user_entry == 0u || process->user_stack_top == 0u ||
+    /* Basic pointer checks precede the irreversible one-shot claim. */
+    if (!thread || !process)
+        return -1;
+    if (process_exec_user_claim(process) != 0)
+        return -1;
+
+    /* Every failure after AUTHORIZED -> PUBLISHING consumes the authority. */
+    if (process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_entry, &entry_physical, &entry_flags) != 0 ||
         !(entry_flags & PROSENJIT_PAGE_USER) ||
         (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_stack_top - 1u, &stack_physical,
@@ -1128,29 +1172,23 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         !(stack_flags & PROSENJIT_PAGE_NX) ||
         address_space_validate_user_range(&process->address_space,
             process->user_stack_top - 1u, 1u, 1) != 0)
-        return -1;
+        goto spent;
 
     if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                          tid, process->user_entry) != 0)
-        return -1;
+                          tid, process->user_entry, 1) != 0)
+        goto spent;
 
-    struct pros_interrupt_frame *frame =
-        &thread->user_interrupt_frame_storage;
-    *frame = (struct pros_interrupt_frame){0};
-    frame->rip = process->user_entry;
-    frame->cs = 0x1Bu;
-    frame->rflags = 0x202u;
-    frame->user_rsp = process->user_stack_top;
-    frame->user_ss = 0x23u;
-    thread->interrupt_frame = frame;
-    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
-    return 0;
+    rc = 0;
+
+spent:
+    if (process_exec_user_finish(process) != 0)
+        return -1;
+    return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry, 0);
 }
 
 int thread_process_is_current(const struct pros_process *process) {
@@ -1161,8 +1199,12 @@ int thread_process_is_current(const struct pros_process *process) {
 int thread_process_has_live(const struct pros_process *process) {
     int live = 0;
     uint64_t registry_flags;
+    /*
+     * Return ERROR/UNKNOWN as -1, never as "no live thread". Destructive
+     * unload/reap callers treat every nonzero result as a hard stop.
+     */
     if (!thread_scheduler_cpu_execution_allowed() || !process)
-        return 0;
+        return -1;
     registry_flags = thread_registry_lock_acquire();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
@@ -2235,6 +2277,67 @@ int thread_kernel_selftest(void) {
     }
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
+
+    /*
+     * Only EMPTY and SPENT are scheduler-admissible execution states.
+     * Exercise every in-flight/denied state and an unknown future value so a
+     * new enum value cannot become runnable by default.
+     */
+    {
+        static struct pros_process runnable_probe_process;
+        static const uint8_t denied_exec_states[] = {
+            PROS_EXEC_LOADING, PROS_EXEC_AUTHORIZED, PROS_EXEC_PUBLISHING,
+            PROS_EXEC_UNLOADING, PROS_EXEC_POISONED, UINT8_MAX
+        };
+
+        /*
+         * The real bootstrap init process is intentionally NEW at this point.
+         * Use a separate READY fixture to test the execution-state predicate
+         * without weakening the production NEW-process admission rule.
+         */
+        object_init(&runnable_probe_process.object, PROS_OBJECT_PROCESS);
+        atomic_store_explicit(&runnable_probe_process.state,
+                              PROS_PROCESS_READY, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.reaping, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        probe.process = &runnable_probe_process;
+        probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+        for (uint32_t i = 0u;
+             i < sizeof(denied_exec_states) / sizeof(denied_exec_states[0]);
+             ++i) {
+            atomic_store_explicit(&runnable_probe_process.exec_state,
+                                  denied_exec_states[i], memory_order_release);
+            if (thread_process_runnable(&probe) ||
+                thread_ineligible_state(&probe) != PROS_THREAD_DEAD) {
+                atomic_store_explicit(&runnable_probe_process.exec_state,
+                                      PROS_EXEC_EMPTY, memory_order_release);
+                return -11;
+            }
+        }
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        if (!thread_process_runnable(&probe))
+            return -12;
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_SPENT, memory_order_release);
+        if (!thread_process_runnable(&probe)) {
+            atomic_store_explicit(&runnable_probe_process.exec_state,
+                                  PROS_EXEC_EMPTY, memory_order_release);
+            return -13;
+        }
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    }
+
     probe.process = 0;
     probe.owner_kind = UINT32_MAX;
     if (thread_process_runnable(&probe)) return -4;
@@ -2285,8 +2388,9 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
-     * A blocked user syscall must be repaired before queue publication, and
-     * an enqueue rejection must restore the original continuation exactly.
+     * The bootstrap init process remains NEW while its scheduler tasks are
+     * prepared. A process-owned user thread must not be woken/enqueued until
+     * the process's READY publication point.
      */
     static struct pros_interrupt_frame wake_frame;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
@@ -2303,23 +2407,14 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake(&probe) == 0 ||
+    if (process_state(saved_process) != PROS_PROCESS_NEW ||
+        thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
-        probe.wait_channel != &probe)
-        return -6;
-    probe.next = 0;
-    if (thread_wake(&probe) != 0 ||
-        probe.state != PROS_THREAD_READY ||
-        probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
-        probe.wait_channel != 0 ||
-        !thread_is_queued(&probe) ||
-        thread_remove_queued(&probe) != 0)
+        probe.wait_channel != &probe ||
+        probe.next || probe.prev || thread_is_queued(&probe))
         return -6;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;

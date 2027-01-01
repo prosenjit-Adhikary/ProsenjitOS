@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "heap.h"
 #include "vfs_provider.h"
 #include "partition.h"
 #include "prosenjitfs.h"
@@ -213,6 +214,21 @@ static int vfs_permission_policy_selftest(void)
     if (vfs_check_metadata_access(&credentials, &metadata,
                                   PROS_VFS_ACCESS_READ) != PROS_VFS_EPERM)
         return -3;
+
+    /* Execute permission is independent from read permission. */
+    metadata.mode = 0750u;
+    credentials.uid = 1002u;
+    credentials.gid = 20u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK ||
+        vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_READ |
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK)
+        return -7;
+    metadata.mode = 0640u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
+        return -8;
 
     credentials.uid = UINT32_MAX;
     credentials.gid = UINT32_MAX;
@@ -929,6 +945,156 @@ int vfs_file_close(struct pros_vfs_file *file)
 }
 
 
+/*
+ * Snapshot release is intentionally destructive: executable bytes are
+ * sensitive kernel-owned staging material and must not survive reuse.
+ */
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *snapshot)
+{
+    if (!snapshot)
+        return;
+    if (snapshot->data) {
+        volatile uint8_t *bytes = snapshot->data;
+        uint64_t length = snapshot->size;
+        for (uint64_t i = 0u; i < length; ++i)
+            bytes[i] = 0u;
+        __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        kfree(snapshot->data);
+    }
+    snapshot->data = 0;
+    snapshot->size = 0u;
+}
+
+/*
+ * Provider snapshot callbacks serialize the complete read against that
+ * filesystem's write/truncate path. The per-handle gate also excludes close
+ * and cursor operations while the callback consumes the open vnode.
+ */
+int vfs_file_exec_snapshot(struct pros_vfs_file *file, uint64_t max_size,
+                           struct pros_vfs_exec_snapshot *snapshot)
+{
+    int rc;
+
+    if (!snapshot)
+        return PROS_VFS_EINVAL;
+    snapshot->data = 0;
+    snapshot->size = 0u;
+    if (max_size == 0u || max_size > PROS_VFS_EXEC_SNAPSHOT_MAX)
+        return PROS_VFS_EINVAL;
+
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || file->vnode->mount != file->mount ||
+        file->vnode->type != PROS_VFS_NODE_FILE || !file->ops ||
+        (file->flags & (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) !=
+            (PROS_VFS_O_READ | PROS_VFS_O_EXEC) ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+        goto done;
+    }
+    if (!file->ops->exec_snapshot) {
+        rc = PROS_VFS_ENOTSUP;
+        goto done;
+    }
+    rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                 PROS_VFS_ACCESS_READ |
+                                 PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto done;
+
+    rc = file->ops->exec_snapshot(file, max_size,
+                                  &snapshot->data, &snapshot->size);
+    if (rc != PROS_VFS_OK) {
+        if (snapshot->data || snapshot->size != 0u) {
+            /*
+             * Provider contract violation: do not attempt to free a pointer
+             * returned on error because ownership was not transferred.
+             */
+            snapshot->data = 0;
+            snapshot->size = 0u;
+            rc = PROS_VFS_EIO;
+        }
+        goto done;
+    }
+    if (!snapshot->data || snapshot->size == 0u ||
+        snapshot->size > max_size || snapshot->size > PROS_VFS_EXEC_SNAPSHOT_MAX) {
+        rc = PROS_VFS_EIO;
+        goto invalid_snapshot;
+    }
+    goto done;
+
+invalid_snapshot:
+    /*
+     * A successful provider callback transfers a kernel-heap buffer, but an
+     * invalid reported length is not a trustworthy wipe bound. In particular,
+     * clamping an oversized length to max_size can still overrun a smaller
+     * allocation if the provider misreported its capacity. Wipe only when the
+     * reported size is nonzero and within the accepted bound; otherwise free
+     * the transferred allocation without dereferencing an untrusted range.
+     */
+    if (snapshot->data) {
+        if (snapshot->size != 0u && snapshot->size <= max_size) {
+            volatile uint8_t *bytes = snapshot->data;
+            for (uint64_t i = 0u; i < snapshot->size; ++i)
+                bytes[i] = 0u;
+            __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        }
+        kfree(snapshot->data);
+        snapshot->data = 0;
+        snapshot->size = 0u;
+    }
+done:
+    vfs_file_operation_leave(file);
+    if (rc != PROS_VFS_OK)
+        vfs_health_error(rc);
+    return rc;
+}
+
+static int vfs_64bit_test_exec_snapshot(struct pros_vfs_file *file,
+                                             uint64_t max_size,
+                                             uint8_t **data_out,
+                                             uint64_t *size_out)
+{
+    static const uint8_t expected[4] = { 0x45u, 0x4Cu, 0x46u, 0x21u };
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size < sizeof(expected))
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(sizeof(expected));
+    if (!copy)
+        return PROS_VFS_EIO;
+    for (uint32_t i = 0u; i < sizeof(expected); ++i)
+        copy[i] = expected[i];
+    *data_out = copy;
+    *size_out = sizeof(expected);
+    return PROS_VFS_OK;
+}
+
+static int vfs_64bit_test_exec_snapshot_bad_length(
+    struct pros_vfs_file *file, uint64_t max_size,
+    uint8_t **data_out, uint64_t *size_out)
+{
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size == UINT64_MAX)
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(4u);
+    if (!copy)
+        return PROS_VFS_EIO;
+    copy[0] = 0x45u;
+    copy[1] = 0x4Cu;
+    copy[2] = 0x46u;
+    copy[3] = 0x21u;
+    *data_out = copy;
+    /* Deliberately lie about capacity to exercise malformed-provider cleanup. */
+    *size_out = max_size + 1u;
+    return PROS_VFS_OK;
+}
+
 static uint64_t vfs_64bit_test_offset;
 
 static int vfs_64bit_test_read(struct pros_vfs_file *file, uint32_t offset,
@@ -967,6 +1133,16 @@ int vfs_file_64bit_selftest(void)
         .read = vfs_64bit_test_read,
         .close = vfs_64bit_test_close
     };
+    static const struct pros_vfs_file_ops snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot
+    };
+    static const struct pros_vfs_file_ops malformed_snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot_bad_length
+    };
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode;
@@ -1001,6 +1177,45 @@ int vfs_file_64bit_selftest(void)
     if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
+
+    struct pros_vfs_exec_snapshot snapshot = { 0 };
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -5;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, PROS_VFS_EXEC_SNAPSHOT_MAX,
+                               &snapshot) != PROS_VFS_OK ||
+        !snapshot.data || snapshot.size != 4u ||
+        snapshot.data[0] != 0x45u || snapshot.data[1] != 0x4Cu ||
+        snapshot.data[2] != 0x46u || snapshot.data[3] != 0x21u)
+        return -6;
+    vfs_exec_snapshot_release(&snapshot);
+    if (snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -7;
+
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &malformed_snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &malformed_snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -8;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, 4u, &snapshot) != PROS_VFS_EIO ||
+        snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -9;
     return PROS_VFS_OK;
 }
 
@@ -1450,6 +1665,224 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
         return rc;
     return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
                                        path, result, &auth);
+}
+
+/*
+ * Root-confined executable open. Keep namespace admission held from ancestry
+ * validation through path resolution and execute authorization so rename or
+ * chmod cannot change the object between those checks and the open.
+ */
+static int vfs_process_open_ctx(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file,
+    const struct pros_vfs_credentials *auth,
+    uint8_t required_access,
+    uint32_t open_flags)
+{
+    struct pros_vfs_vnode *vnode = 0;
+    struct pros_vfs_vnode *start;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !path || !file ||
+        !auth || path[0] == '\0')
+        return PROS_VFS_EINVAL;
+    if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+
+    rc = vfs_namespace_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+
+    start = path[0] == '/' ? process_root : process_cwd;
+    rc = vfs_path_lookup_impl(mount, path, &vnode, auth,
+                              start, process_root);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (!vnode || vnode->type != PROS_VFS_NODE_FILE ||
+        !vnode->file_ops || (!vnode->file_ops->read &&
+                             !vnode->file_ops->read64) ||
+        !vnode->file_ops->close) {
+        rc = PROS_VFS_EISDIR;
+        goto release_vnode;
+    }
+
+    rc = vfs_vnode_authorize(vnode, auth, required_access);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        goto release_vnode;
+    }
+
+    rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
+                       open_flags);
+    if (rc != PROS_VFS_OK)
+        goto release_vnode;
+    file->vnode = vnode;
+    file->auth = *auth;
+    if (file->ops->open) {
+        rc = file->ops->open(file);
+        if (rc != PROS_VFS_OK) {
+            file->open = 0u;
+            file->vnode = 0;
+            file->mount = 0;
+            file->ops = 0;
+            file->private_data = 0;
+            file->auth.uid = UINT32_MAX;
+            file->auth.gid = UINT32_MAX;
+            file->auth.valid = 0u;
+            file->auth.privileged = 0u;
+            file->auth.reserved[0] = 0u;
+            file->auth.reserved[1] = 0u;
+            rc = rc < 0 ? rc : PROS_VFS_EIO;
+            goto release_vnode;
+        }
+    }
+    vnode = 0; /* ownership transferred to the open file */
+
+out:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vfs_namespace_operation_leave(mount);
+    return rc;
+
+release_vnode:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vnode = 0;
+    goto out;
+}
+
+static int vfs_process_exec_open_ctx(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file,
+    const struct pros_vfs_credentials *auth)
+{
+    return vfs_process_open_ctx(mount, process_root, process_cwd, path, file,
+        auth, PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+        PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+}
+
+int vfs_process_exec_open(struct pros_vfs_mount *mount,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *path,
+                          struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    int rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+                                path, file, &auth,
+                                PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+                                PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+}
+
+/*
+ * Kernel launchers may load a child before it is the CPU-current process.
+ * Derive credentials from that exact, live process rather than temporarily
+ * changing the CPU-local current-process/CR3 state or borrowing the parent.
+ */
+int vfs_process_exec_open_for_process(
+    struct pros_process *process,
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    uint32_t state;
+
+    if (!process || !mount || !process_root || !process_cwd)
+        return PROS_VFS_EPERM;
+
+    state = process_state(process);
+    int staged_child_exec = state == PROS_PROCESS_NEW &&
+        __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u &&
+        process->parent != 0 &&
+        process->parent->pid == PROS_INIT_SUPERVISOR_PID &&
+        __atomic_load_n(&process->parent->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u &&
+        process_exec_state(process->parent) == PROS_EXEC_SPENT;
+    if (process->root_mount != mount || process->root_vnode != process_root ||
+        process->cwd_vnode != process_cwd ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        ((state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING) &&
+         !staged_child_exec) ||
+        !process->fs_identity_valid ||
+        process->fs_uid == UINT32_MAX || process->fs_gid == UINT32_MAX)
+        return PROS_VFS_EPERM;
+
+    auth.uid = process->fs_uid;
+    auth.gid = process->fs_gid;
+    auth.valid = 1u;
+    auth.privileged = 0u;
+    auth.reserved[0] = 0u;
+    auth.reserved[1] = 0u;
+    if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+                                path, file, &auth,
+                                PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+                                PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+}
+
+/* Open a process-rooted read-only file for a kernel launcher. */
+int vfs_process_read_open_for_process(
+    struct pros_process *process,
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    uint32_t state;
+    if (!process || !mount || !process_root || !process_cwd)
+        return PROS_VFS_EPERM;
+    state = process_state(process);
+    int staged_child_read = state == PROS_PROCESS_NEW &&
+        __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u &&
+        process->parent != 0 &&
+        process->parent->pid == PROS_INIT_SUPERVISOR_PID &&
+        __atomic_load_n(&process->parent->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u &&
+        process_exec_state(process->parent) == PROS_EXEC_SPENT;
+    if (process->root_mount != mount || process->root_vnode != process_root ||
+        process->cwd_vnode != process_cwd ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        ((state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING) &&
+         !staged_child_read) ||
+        !process->fs_identity_valid || process->fs_uid == UINT32_MAX ||
+        process->fs_gid == UINT32_MAX)
+        return PROS_VFS_EPERM;
+    auth.uid = process->fs_uid;
+    auth.gid = process->fs_gid;
+    auth.valid = 1u;
+    auth.privileged = 0u;
+    auth.reserved[0] = 0u;
+    auth.reserved[1] = 0u;
+    if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+    return vfs_process_open_ctx(mount, process_root, process_cwd,
+        path, file, &auth, PROS_VFS_ACCESS_READ, PROS_VFS_O_READ);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
@@ -2050,8 +2483,11 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
     int rc;
     if (!file || (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
                             PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                            PROS_VFS_O_APPEND)) != 0u ||
-        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+                            PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u ||
+        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                  PROS_VFS_O_EXEC)) == 0u ||
+        ((flags & PROS_VFS_O_EXEC) != 0u &&
+         (flags & PROS_VFS_O_READ) == 0u) ||
         (flags & PROS_VFS_O_DIRECTORY) != 0u)
         return PROS_VFS_EINVAL;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
@@ -2130,6 +2566,8 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
             access |= PROS_VFS_ACCESS_READ;
         if ((flags & PROS_VFS_O_WRITE) != 0u)
             access |= PROS_VFS_ACCESS_WRITE;
+        if ((flags & PROS_VFS_O_EXEC) != 0u)
+            access |= PROS_VFS_ACCESS_EXECUTE;
         rc = vfs_vnode_authorize(vnode, auth, (uint8_t)access);
         if (rc != PROS_VFS_OK) {
             vfs_health_error(rc);
@@ -2584,6 +3022,9 @@ static int vfs_vnode_api_selftest(void)
     struct pros_vfs_vnode *found = 0;
     uint8_t output[16];
     uint32_t done;
+    struct pros_vfs_credentials exec_test_auth = {
+        1001u, 1001u, 1u, 0u, {0u, 0u}
+    };
     uint32_t root_refs_before_lookup;
 
     root_data = (struct vfs_selftest_node){
@@ -2738,6 +3179,58 @@ static int vfs_vnode_api_selftest(void)
                                     &vfs_kernel_credentials) !=
             PROS_VFS_ENOENT || found != &hello_node)
         return -10491;
+    /*
+     * Executable open must resolve inside the process root, use cwd for
+     * relative names, and authorize READ|EXEC on the final inode.
+     */
+    config_data.mode = 0750u;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "/config", &file,
+                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+        !file.open || file.vnode != &config_node ||
+        file.flags != (PROS_VFS_O_READ | PROS_VFS_O_EXEC))
+        return -10494;
+    done = 0u;
+    if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
+            PROS_VFS_OK || done != sizeof(config) - 1u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10495;
+    for (uint32_t i = 0u; i < sizeof(config) - 1u; ++i)
+        if (output[i] != config[i])
+            return -10496;
+
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "/hello.txt", &file,
+                                  &vfs_kernel_credentials) !=
+            PROS_VFS_ENOENT || file.open)
+        return -10497;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &root,
+                                  "/config", &file,
+                                  &vfs_kernel_credentials) !=
+            PROS_VFS_EPERM || file.open)
+        return -10498;
+    config_data.mode = 0640u;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../config", &file,
+                                  &exec_test_auth) !=
+            PROS_VFS_EPERM || file.open)
+        return -10499;
+    /* Manifest metadata needs process-rooted READ, not EXEC permission. */
+    if (vfs_process_open_ctx(&mount, &etc_node, &nested_node,
+                             "/config", &file, &vfs_kernel_credentials,
+                             PROS_VFS_ACCESS_READ, PROS_VFS_O_READ) !=
+            PROS_VFS_OK ||
+        !file.open || file.flags != PROS_VFS_O_READ ||
+        file.vnode != &config_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10501;
+    config_data.mode = 0750u;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../config", &file,
+                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+        !file.open || file.vnode != &config_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10500;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
                                     "/config", &found,
                                     &vfs_kernel_credentials) !=

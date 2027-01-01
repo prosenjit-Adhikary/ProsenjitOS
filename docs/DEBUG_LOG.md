@@ -2565,3 +2565,133 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
 - Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
 - This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.
+
+
+## 2027-01-01 — Manifest v2 signer parity and verified-boot boundary audit
+
+- Audited PR #1029 at pre-fix head 6d2b8a674c5a055c8b6bc324ee6f822c47493c22. The kernel parser and manifest header require the fixed 192-byte v2 format (128-byte canonical prefix plus 64-byte Ed25519 signature), but the offline signing utility and its host tests still emitted and expected the obsolete 160-byte v1 format. This was a production release-artifact mismatch, not a documentation-only discrepancy.
+- Updated scripts/create_init_manifest.py to emit v2 INIT_IMAGE manifests, bind the immutable artifact ID and requested held-capability/syscall masks, use the purpose-separated v2 domain tag, enforce unsigned-64-bit bounds and ABI 1.0, derive and compare the owner public-key ID before signing, locally verify the Ed25519 signature, and retain atomic no-replace publication by default. The private key remains a local input and is never copied into repository content.
+- Reworked tests/test_create_init_manifest.py for the v2 wire layout and signature domain, including missing/zero artifact identity, malformed IDs, out-of-range masks, zero release sequence, wrong public-key ID, temporary-file ownership, no-clobber and atomic replace cases. OpenSSL is now an explicit build prerequisite so this cryptographic test cannot be silently skipped when the tool is absent.
+- Corrected docs/ROOTFS-ARCHITECTURE.md so the root image size, manifest length and format agree with the v2 parser; removed the obsolete v1/160-byte claim. Added an explicit boundary: signed /init admission is not firmware-to-kernel Secure Boot.
+- Source audit confirms that the kernel's release-sequence minimum is a compile-time floor, not persistent anti-rollback storage. Current sources do not provide an authenticated UEFI loader, firmware Secure Boot integration, pre-execution signatures for Stage-1/Stage-2/kernel, a TPM measured-boot event log/PCR chain, or a signed recovery path. These Boot Architecture Stage D items remain open and must not be marked complete.
+- The current #1029 branch already carries the corrected owner-supplied public key from the trust-anchor correction work. PR #1028 is a separate, diverged three-commit branch touching the same trust files; no merge or history rewrite was performed.
+- Validation status at this documentation checkpoint: GitHub Actions for the newly updated head have not yet been observed. No build, host test, BIOS/UEFI boot, Secure Boot, measured-boot, anti-rollback, or physical-hardware PASS is claimed here. Exact-head Build/Boot and Security workflows must complete; no required check may be inferred from an earlier SHA or a skipped step.
+
+
+## 2027-01-01 — Staged-process abort versus execution-load race
+
+- Cross-checked the PR #1030 staged child teardown against the serialized execution lifecycle. `process_exec_load_begin()` and `process_abort_staged()` both use `process_registry_lock`, but abort previously checked only process state/reaping/thread ownership and did not reject `LOADING`, `AUTHORIZED`, `SPENT`, or `POISONED` execution states. A staged child could therefore be torn down while an authorization/load transaction was in flight.
+- Hardened `process_abort_staged()` to require `PROS_EXEC_EMPTY` under the same registry lock before it can publish `DEAD` and release address-space/VFS resources. This preserves fail-closed retention for `POISONED` state and serializes abort against a loader that has already claimed `LOADING`.
+- Extended the kernel process lifecycle self-test to prove abort is rejected during `LOADING` and `AUTHORIZED`, then succeeds only after the execution transaction is explicitly returned to `EMPTY`; PID lookup remains hidden and the address space is reclaimed after a safe abort. `kernel.c` invokes this process self-test during boot.
+- No lock-order change or new lock was introduced. No staged process API was made externally visible. A failed/poisoned rollback remains retained rather than force-freed.
+- Exact-head Build/Boot and Security Architecture workflows are required after this code change; prior runs for older branch SHAs do not validate this commit. No build, boot, or cryptographic runtime PASS is claimed in this entry.
+
+
+## 2027-01-01 — Supervisor delegation admission self-test alignment
+
+- The latest code hardening requires the `/init` supervisor execution state to be `PROS_EXEC_SPENT` before child authority can be delegated. This correctly prevents a newly created process with pre-assigned artifact authority from spawning before its own authenticated first-user-thread publication.
+- Updated the process lifecycle self-test to assert delegation is denied while the supervisor is still `PROS_EXEC_EMPTY`, then drive the existing `EMPTY -> LOADING -> AUTHORIZED -> PUBLISHING -> SPENT` transition before testing the delegated-mask rejection and valid child-rights intersection. The production guard is unchanged.
+- The test models the lifecycle state transition, not a release-signed `/init` launch or real user-thread runtime; positive production signed-init acceptance remains a separate gate.
+
+
+## 2027-01-01 — Registry-lifetime guard for staged abort
+
+- Reviewed the subsequent process admission hardening that changed `process_exec_load_begin()` to check registry membership before dereferencing a process pointer. Applied the same lifetime rule to `process_abort_staged()`: it now determines membership under `process_registry_lock` and reads the process state only after membership is confirmed. An unregistered/stale pointer is rejected without dereferencing its object fields.
+- This complements the `PROS_EXEC_EMPTY` requirement added above: the registry lock serializes lifetime admission and execution-state admission before any resource release. The address space cannot be reclaimed while an admitted loader owns `LOADING`/`AUTHORIZED`, and stale process references are rejected before reads.
+- Exact-head workflows were triggered for the current PR branch; the newest Build/Boot run is pending and the Security Architecture run is queued. Earlier successful security-design runs validate their recorded SHAs only.
+
+
+## 2027-01-01 — One-shot executable snapshot ownership closure
+
+- Source audit found that `pros_init_manifest_authorize()` transfers exclusive ownership of the VFS executable snapshot allocation into the one-shot authorization record on success, while `pros_native_load()` still called `vfs_exec_snapshot_release()` unconditionally at function exit. This could wipe/free the same allocation after `pros_elf_load_authorized()` had already consumed and released it.
+- Added the public `pros_init_authorization_clear()` retirement operation as a narrow wrapper over the existing atomic handle-clear path. It clears an unconsumed token, zeroizes/frees its verified snapshot, releases the retained process reference, and is safe for empty/already-consumed handles.
+- On successful authorization, `pros_native_load()` now clears the VFS snapshot wrapper's data/size immediately to record the ownership transfer. Common cleanup first retires any still-unconsumed token, then releases the remaining VFS snapshot (a no-op after transfer). Failed authorization retains caller ownership and follows the normal VFS release path.
+- Extended `pros_init_manifest_snapshot_selftest()` to issue and clear an unconsumed token twice, verify the handle is zeroed, reuse the released token slot, and consume/release a new token successfully. The production ownership contract is unchanged; this tests cleanup and slot reuse.
+- Active candidate is PR #1033, branch `feat/native-app-loader-acceptance-final3-20270101`. This log entry is source-audit evidence only; no compiler, QEMU, UEFI, BIOS, SMP or production-link PASS is claimed until exact-head workflows complete.
+- Firmware-to-kernel verified boot remains a separate, incomplete architecture stage: there is no native UEFI application/ExitBootServices producer, firmware Secure Boot integration, TPM measured-boot chain, persistent hardware-backed anti-rollback, or signed recovery path. The signed `/init` manifest does not authenticate preceding boot stages.
+
+
+## 2027-01-01 — Wire authorization snapshot cleanup self-test into kernel boot
+
+- Verified the snapshot lifecycle self-test was only defined under `PROSENJIT_TEST_BOOT` and had no call site. Added `init_manifest.h` to `kernel/kernel.c` and invoke `pros_init_manifest_snapshot_selftest(&init_process)` after `process_selftest()` completes and the boot process has been re-registered.
+- The test-boot path now halts with an explicit serial diagnostic if unconsumed-token clear, snapshot release, idempotent double clear, authorization-slot reuse or subsequent token consumption fails. Production selector-off builds do not include this test invocation.
+- Source check confirms `process_authorization_retain()` validates the registered process by PID and rejects only DEAD/ZOMBIE/reaping states; the restored boot `init_process` is a valid test target at this location. Exact-head Build/Boot must still compile and reach the PASS marker; this entry alone does not claim runtime success.
+
+
+## 2027-01-01 — Exclusive staged-abort teardown and retry ownership
+
+- A second source cross-check found that `process_abort_staged()` previously set the child to DEAD and dropped `process_registry_lock` before releasing handles, root/cwd vnode references and the address space, but did not claim the existing `reaping` state. A second abort could therefore observe DEAD with `reaping=IDLE` and concurrently execute the same resource teardown.
+- Reworked abort to pin the process object under `process_registry_lock`, atomically claim `PROS_PROCESS_REAP_ACTIVE`, and publish DEAD before running resource teardown outside the lock. A competing abort rejects ACTIVE. A failed partial teardown or failed final unregister becomes `PROS_PROCESS_REAP_RETRYABLE`; a later call may resume it.
+- Final unlink is performed under the same registry lock with the existing reap-owner invariants: registered DEAD staged process, ACTIVE claim, zero address-space/root/cwd resources, exactly the registry plus abort-owner object references, and no children/live/current threads. Both references are dropped outside the lock after unlink. No new lock or lock-order edge was introduced.
+- Extended the process lifecycle self-test to model a concurrent abort observing DEAD+ACTIVE (must reject without touching the address space), then DEAD+RETRYABLE (may safely resume and release the PID/storage). The earlier LOADING/AUTHORIZED abort denials remain in the same test.
+- This is deterministic state-machine regression coverage; exact-head kernel compile and boot are still needed to establish the code compiles and the in-kernel marker executes. Do not infer an SMP concurrency stress PASS from this fixture alone.
+
+
+## 2027-01-01 — Staged abort preflight, exclusive teardown and retry closure
+
+- Re-audited the active acceptance branch after the previous staged-abort work was superseded. The active implementation had an `ACTIVE/RETRYABLE` claim, but lacked a first-attempt address-space preflight and allowed teardown to proceed with extra object references.
+- `process_abort_staged()` now takes a temporary object reference while holding `process_registry_lock` and requires exactly the registry reference plus that temporary pin before it starts destructive cleanup. A concurrent external object owner therefore prevents teardown and the extra pin is dropped without changing process resources.
+- On the first attempt, the new non-mutating `address_space_teardown_preflight()` runs before `handle_table_close_all()`, vnode puts or page-table destruction. It rejects active CPU residency, user-range pins, a concurrent destroy and the current CR3, but deliberately permits a pending-unmap queue because `address_space_destroy()` owns draining that queue and can return a retryable error while remote TLB acknowledgements are outstanding. The existing stricter `address_space_can_destroy()` remains unchanged for callers that require the address space to be fully quiescent before continuing.
+- A failed partial resource release changes the claim to RETRYABLE. A retry skips the first-attempt preflight, lets the address-space destroy path finish its pending TLB reclamation, and checks `address_space.root`: root zero means resource release already completed, so it proceeds directly to final unlink instead of calling `address_space_destroy()` a second time.
+- The process lifecycle self-test now covers active-CPU preflight rejection with resource/root preservation, DEAD+ACTIVE competing-abort rejection, an extra retained object owner blocking retry, and successful RETRYABLE resumption/PID reuse. These are deterministic state-machine tests; they are not a substitute for real multicore contention stress.
+- No new lock was added. The existing process registry lock, object reference count, address-space preflight, and `REAP_ACTIVE/RETRYABLE` state are used. Exact-head Build/Boot is required to compile and run the new assertions.
+
+- Added `address_space_teardown_preflight()` in `kernel/address_space.c` and its public prototype; updated the process-reap host fixture with a matching stub. The boot lifecycle self-test now proves active-CPU rejection preserves the address-space root and REAP_IDLE state, while a non-null pending-unmap marker is accepted by the non-mutating preflight without being dereferenced.
+
+## 2027-01-01 — v2 NATIVE_APP authorization-token purpose gate
+
+- Cross-checked the v2 execution-manifest verifier, artifact-policy lookup, authorization-token issuer and consumer.
+- Found a reachable design mismatch: verification/authorization had an explicit NATIVE_APP branch, but the one-shot token issuer rejected every purpose except INIT_IMAGE, and token consumption independently hard-coded INIT_IMAGE. A future correctly provisioned NATIVE_APP policy could therefore verify and derive child authority but could never transfer the verified image snapshot to the application loader.
+- Updated both issuer and consumer to accept only the two implemented execution purposes (INIT_IMAGE and NATIVE_APP), while requiring exact purpose equality between the token and the consumer. DRIVER and PACKAGE remain rejected; a NATIVE_APP token cannot be consumed as INIT_IMAGE or vice versa.
+- Added a TEST_BOOT self-test that issues a NATIVE_APP-purpose snapshot, verifies that consuming it as INIT_IMAGE is rejected and retires its token/pin, then issues and successfully consumes a fresh NATIVE_APP token through the same pin/snapshot transfer path. It uses the test-only token primitive and does not add or provision any production application signing key.
+- Production trust remains fail-closed: the current trust-policy table has no NATIVE_APP artifact/key policy, and the INIT_IMAGE public key remains purpose-restricted. This change does not enable application launch or reuse the /init key.
+- Changes: kernel/init_manifest.c, kernel/include/init_manifest.h. Exact-head Build/Boot and Security Architecture validation required; no pass is claimed before completion.
+
+## 2027-01-01 — Production trust-store self-test symbol leak
+
+- Exact production-link validation found the test-only symbol pros_init_trust_store_selftest in the production ELF. The function body and public declaration were not guarded by PROSENJIT_TEST_BOOT, even though the only call site was guarded.
+- Wrapped the self-test definition and declaration in #if defined(PROSENJIT_TEST_BOOT). Production trust lookup and artifact-policy code remain compiled; only the test fixture entry point is excluded.
+- Applied the same correction to the parallel PR #1039 trust-store branch so the production-link gate cannot regress there.
+- Exact-head production-link and full Build/Boot reruns are required; the earlier run failed at the production symbol audit and is not a pass.
+
+## 2027-01-01 — Security execution self-test must register its process fixtures
+
+- QEMU boot on the v2 manifest branch reported security-manager stage -10002. The stage mapping identifies pros_security_exec_selftest() returning -2 because its synthetic process was never registered; process_set_state() correctly rejects state changes on unregistered objects.
+- Reworked the self-test to register both synthetic process fixtures, publish their READY/ZOMBIE test states directly (without weakening the production NEW-to-READY thread-publication gate), and destroy/unregister each fixture on success and failure.
+- The zombie case now observes a registered ZOMBIE through process_state(), rather than accidentally testing the unregistered-object DEAD view.
+- Exact-head QEMU and production-link reruns are required; no pass is claimed yet.
+
+## 2027-01-01 — Pre-execution supervisor delegation regression ordering
+
+- QEMU reached process_selftest() and reported rc=-44. The implementation correctly allowed child authority only after the /init supervisor had consumed its own execution authorization, but the self-test set the supervisor exec_state to SPENT before asserting the pre-execution denial.
+- Reordered the fixture: create the staged child, assert delegation is denied while the supervisor is still pre-execution, then model successful /init execution and verify the one-shot authority cannot be widened or replaced.
+- This corrects the test sequence without weakening process_set_child_execution_authority() or changing production policy.
+- Fix commit: bf46b21. Exact-head QEMU/UEFI/SMP validation is required; no runtime pass is claimed yet.
+
+## 2027-01-01 — Process lifecycle self-test must use real exec transitions
+
+- The first QEMU boot after the pre-exec delegation test reorder advanced past the old -44 assertion and exposed the next stale fixture assumption: process_selftest() returned -45 because it force-stored exec_state=SPENT and then called process_exec_load_begin(), which correctly accepts only EMPTY.
+- Replaced the direct state mutation with the real sequence: process_exec_load_begin(), successful load_finish(), user_claim(), user_finish(), and SPENT verification. The one-shot authority-widening rejection now runs after this legitimate transition.
+- No production execution-state policy was weakened. Exact-head QEMU/UEFI/SMP reruns are required.
+- Fix commit: 15ff480.
+
+
+## Process lifecycle self-test must retire the previous image
+
+The staged-child first-user-thread case reuses the process fixture after a
+separate READY-process publication test. That earlier test correctly leaves
+the execution state at `PROS_EXEC_SPENT`. A later `process_exec_load_begin()`
+must reject that state; the test must not bypass the one-shot lifecycle gate.
+
+Before starting the staged-child case, the self-test now performs the real
+`process_exec_unload_begin()` / `process_exec_unload_finish(success=1)`
+transition and asserts `PROS_EXEC_EMPTY`. The staged-child load and
+first-thread publication then exercise the same lifecycle rules as production.
+
+## Native authorized ELF argv/envp loading
+
+- Added a production authorized-load entry point that consumes the one-shot v2 manifest authorization and builds the initial user stack from bounded kernel-supplied argv/envp vectors.
+- The legacy authorized-load entry point now delegates to the same implementation with empty argv/envp, producing a valid argc/argv/envp terminator layout.
+- Stack construction failure rolls back the mapped image and initial stack; incomplete rollback poisons the execution lifecycle instead of publishing a partially loaded child.
+- Extended the authorized snapshot regression to validate argc, argv strings, envp strings, and both terminating null pointers using the production authorization path.
+- This does not provision an application signer: NATIVE_APP remains fail-closed until a separate approved public trust key and artifact policy exist.

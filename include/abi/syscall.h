@@ -48,8 +48,31 @@ enum pros_syscall_number {
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ))
 
 /* Input is a privileged event stream; ordinary processes do not receive it by default. */
+/*
+ * Test completion is compiled only into the dedicated boot-test image.
+ * Handle transfer is never enabled by default; a future signed artifact policy
+ * must explicitly authorize it. Production also withholds the test syscall.
+ */
+#if defined(PROSENJIT_TEST_BOOT)
 #define PROSENJIT_SYSCALL_POLICY_DEFAULT \
     (PROSENJIT_SYSCALL_POLICY_ALL & \
-     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ))
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ) & \
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER))
+#else
+#define PROSENJIT_SYSCALL_POLICY_DEFAULT \
+    (PROSENJIT_SYSCALL_POLICY_ALL & \
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ) & \
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_USER_TEST_COMPLETE) & \
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER))
+#endif
+
+_Static_assert((PROSENJIT_SYSCALL_POLICY_DEFAULT &
+                PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER)) == 0u,
+               "handle transfer must not be enabled by default");
+#if !defined(PROSENJIT_TEST_BOOT)
+_Static_assert((PROSENJIT_SYSCALL_POLICY_DEFAULT &
+                PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_USER_TEST_COMPLETE)) == 0u,
+               "test completion syscall must be absent from production policy");
+#endif
 
 #endif
