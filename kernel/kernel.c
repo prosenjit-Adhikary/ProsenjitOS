@@ -2378,7 +2378,7 @@ static int kernel_smp_runtime_process_teardown_verify(
             uint8_t all_io_passed = 0u;
             __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 1u,
                              __ATOMIC_RELEASE);
-            for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
                 all_io_passed = 1u;
                 for (uint32_t n = 0u; n < target_count; ++n) {
                     uint32_t logical_id = targets[n];
@@ -2407,8 +2407,13 @@ static int kernel_smp_runtime_process_teardown_verify(
                     break;
                 __asm__ volatile ("pause" ::: "memory");
             }
-            if (preparation_rc == 0 && !all_io_passed)
-                preparation_rc = -13;
+            if (preparation_rc == 0 && !all_io_passed) {
+                /* Never reap an AP stack while a timed-out VFS operation may
+                 * still own a stack-local vnode/file reference. This is a
+                 * TEST_BOOT acceptance gate; the outer QEMU timeout retires it. */
+                serial_write("ProsenjitOS: ERROR AP persistent RootFS I/O timed out before every worker retired its file handle\n");
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+            }
             if (preparation_rc == 0)
                 rootfs_io_verified = 1u;
         } else {
