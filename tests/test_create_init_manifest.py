@@ -59,7 +59,7 @@ class ManifestToolTests(unittest.TestCase):
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
         self.assertEqual(manifest[92:108], bytes.fromhex("50524f53454e4a49544f53494e495401"))
         self.assertEqual(struct.unpack_from("<QQ", manifest, 108), (0x03, 0x09))
-        self.assertEqual(manifest[124:128], b"\0" * 8)
+        self.assertEqual(manifest[124:128], b"\0" * 4)
         self.assertEqual(len(manifest[128:]), 64)
         self.assertIn("locally verified", result.stdout)
 
