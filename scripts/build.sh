@@ -10,10 +10,11 @@ ISO="$BUILD/prosenjitOS.iso"
 # incomplete. Keep this list aligned with every external command used below.
 BUILD_ISO="${PROSENJITOS_BUILD_ISO:-1}"
 BUILD_NATIVE_BIOS="${PROSENJITOS_BUILD_NATIVE_BIOS:-1}"
+BUILD_UEFI="${PROSENJITOS_BUILD_UEFI:-1}"
 TEST_BOOT="${PROSENJITOS_TEST_BOOT:-0}"
-for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$TEST_BOOT"; do
+for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$BUILD_UEFI" "$TEST_BOOT"; do
     if [[ "$value" != "0" && "$value" != "1" ]]; then
-        echo "PROSENJITOS_BUILD_ISO, PROSENJITOS_BUILD_NATIVE_BIOS and PROSENJITOS_TEST_BOOT must be 0 or 1" >&2
+        echo "PROSENJITOS_BUILD_ISO, PROSENJITOS_BUILD_NATIVE_BIOS, PROSENJITOS_BUILD_UEFI and PROSENJITOS_TEST_BOOT must be 0 or 1" >&2
         exit 2
     fi
 done
@@ -26,6 +27,9 @@ if [[ "$BUILD_ISO" == "1" ]]; then
 fi
 if [[ "$BUILD_NATIVE_BIOS" == "1" ]]; then
     required_tools+=(mkfifo)
+fi
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    required_tools+=(objdump)
 fi
 for tool in "${required_tools[@]}"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -450,6 +454,46 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pe_inspect.c" -o "$BUILD/obj/pe_inspect.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
 ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_long_mode_transition.o" "$BUILD/obj/ap_trampoline_blob.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/dma.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/smp_ipi.o" "$BUILD/obj/tlb_shootdown.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o" "$BUILD/obj/ap_cpu_prepare.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/init_manifest.o" "$BUILD/obj/init_trust_store.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o" "$BUILD/obj/usb_hid.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/rootfs.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
+
+# Build a relocatable PE32+ UEFI application. It uses only the UEFI ABI and
+# freestanding code; no host libc or gnu-efi runtime is linked into the image.
+if [[ "$BUILD_UEFI" == "1" ]]; then
+    UEFI_CFLAGS=(-m64 -march=x86-64 -ffreestanding -fPIC -fno-builtin
+        -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
+        -fno-ident -fshort-wchar -mno-red-zone -mno-sse -mno-mmx
+        -I"$ROOT/include" -Wall -Wextra -Werror -O2)
+    gcc "${UEFI_CFLAGS[@]}" -c "$ROOT/boot/uefi_loader.c" \
+        -o "$BUILD/obj/uefi_loader.o"
+    ld -mi386pep --subsystem 10 --entry efi_main --image-base 0x100000 \
+        --enable-reloc-section -Bsymbolic \
+        -o "$BUILD/BOOTX64.EFI" "$BUILD/obj/uefi_loader.o"
+    python3 - "$BUILD/BOOTX64.EFI" <<'PY'
+import pathlib
+import struct
+import sys
+
+image = pathlib.Path(sys.argv[1]).read_bytes()
+if len(image) < 0x100 or image[:2] != b"MZ":
+    raise SystemExit("UEFI loader is not a DOS/PE image")
+pe = struct.unpack_from("<I", image, 0x3C)[0]
+if pe > len(image) - 24 or image[pe:pe + 4] != b"PE\0\0":
+    raise SystemExit("UEFI loader has no valid PE signature")
+machine, sections, _, _, _, optional_size, _ = struct.unpack_from(
+    "<HHIIIHH", image, pe + 4
+)
+if machine != 0x8664 or optional_size < 112:
+    raise SystemExit("UEFI loader is not PE32+ x86-64")
+optional = pe + 24
+if struct.unpack_from("<H", image, optional)[0] != 0x20B:
+    raise SystemExit("UEFI loader optional header is not PE32+")
+if struct.unpack_from("<H", image, optional + 68)[0] != 10:
+    raise SystemExit("UEFI loader subsystem is not EFI application")
+reloc = struct.unpack_from("<II", image, optional + 112 + 5 * 8)
+if not sections or not reloc[0] or not reloc[1]:
+    raise SystemExit("UEFI loader has no base-relocation directory")
+print("Native PE32+ EFI application header and relocation directory verified.")
+PY
+fi
 
 # Keep a narrow diagnostic for the last known ISO #GP address. This does not
 # affect the image; it makes the exact faulting symbol/instruction visible in
