@@ -1588,6 +1588,12 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         if (rc == 0)
             rc = process_release_resources(&slot->process);
         if (rc == 0) {
+            /* This pre-registration child can no longer be observed by a loader. */
+            vfs_exec_snapshot_release(&slot->image_snapshot);
+            volatile uint8_t *manifest = slot->manifest_bytes;
+            for (uint32_t i = 0u; i < sizeof(slot->manifest_bytes); ++i)
+                manifest[i] = 0u;
+            __asm__ volatile ("" : : "r"(slot) : "memory");
             /*
              * Object finalization may release nested kernel resources. Keep
              * the cleanup slot exclusively claimed, but never run it under
