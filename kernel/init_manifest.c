@@ -61,16 +61,6 @@ static int init_manifest_purpose_known(uint16_t purpose)
            purpose == PROS_INIT_MANIFEST_PURPOSE_PACKAGE;
 }
 
-static uint64_t init_manifest_minimum_release_sequence(uint16_t purpose)
-{
-    switch (purpose) {
-    case PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE:
-        return PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE;
-    default:
-        return UINT64_MAX;
-    }
-}
-
 int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
                              struct pros_init_manifest *manifest)
 {
@@ -249,9 +239,19 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
      * remain denied until their corresponding loader and policy gates exist. */
     if (verified.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE)
         return PROS_INIT_MANIFEST_EKEY_POLICY;
-    if (verified.release_sequence <
-        init_manifest_minimum_release_sequence(verified.purpose))
+    struct pros_init_artifact_policy artifact_policy;
+    int policy_rc = pros_init_artifact_policy_lookup(
+        verified.artifact_id, verified.key_id, verified.purpose,
+        verified.release_sequence, verified.requested_held_capabilities,
+        verified.requested_delegable_capabilities, verified.requested_syscalls,
+        &artifact_policy);
+    if (policy_rc == PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
+        return PROS_INIT_MANIFEST_EIDENTITY;
+    if (policy_rc == PROS_INIT_ARTIFACT_POLICY_ROLLBACK)
         return PROS_INIT_MANIFEST_EANTIROLLBACK;
+    if (policy_rc != PROS_INIT_ARTIFACT_POLICY_OK)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    public_key = artifact_policy.public_key;
 
     /* A valid signature cannot authorize an ABI this kernel does not implement. */
     if (verified.abi_major != PROS_INIT_ABI_MAJOR ||
@@ -259,12 +259,6 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
         return PROS_INIT_MANIFEST_EABI_UNSUPPORTED;
     if (!pros_init_manifest_matches_image(&verified, image, image_length))
         return PROS_INIT_MANIFEST_EIMAGE_MISMATCH;
-    int trust_rc = pros_init_trust_key_lookup(verified.key_id,
-        (enum pros_init_key_purpose)verified.purpose, &public_key);
-    if (trust_rc == PROS_INIT_TRUST_KEY_UNKNOWN)
-        return PROS_INIT_MANIFEST_EKEY_UNKNOWN;
-    if (trust_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
-        return PROS_INIT_MANIFEST_EKEY_POLICY;
     if (pros_init_manifest_signature_message(&verified, message, sizeof(message),
                                              &message_length) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
