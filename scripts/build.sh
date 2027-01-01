@@ -170,6 +170,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
+python3 "$ROOT/tests/test_init_trust_anchor.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
 bash "$ROOT/scripts/test_rootfs_architecture_contract.sh"
