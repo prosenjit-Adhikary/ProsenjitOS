@@ -2237,7 +2237,8 @@ int process_grant_handle_staged(struct pros_process *process,
      * the grant. Normal callers must continue using process_grant_handle().
      */
     flags = pros_ticket_lock_acquire(&process_registry_lock);
-    if (!process_is_registered_locked(process) ||
+    if (!process_is_registered_locked(process) || process->pid != 1u ||
+        process->parent != 0 ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_NEW ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
