@@ -726,7 +726,7 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
     uint8_t second_other[sizeof(expected_image)];
     uint8_t *second_snapshot = (uint8_t *)kmalloc(sizeof(second_source));
     if (!second_snapshot)
-        return -8;
+        return -14;
     for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
         second_source[i] = expected_image[i];
         second_other[i] = expected_image[i];
@@ -739,7 +739,7 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
             init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
             PROS_INIT_ABI_MINOR) != 0) {
         init_auth_snapshot_free(second_snapshot, sizeof(second_source));
-        return -9;
+        return -15;
     }
     verified_image = 0;
     verified_length = 0u;
@@ -748,7 +748,7 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
             &verified_image, &verified_length) != 0 ||
         verified_image != 0 || verified_length != 0u)
-        return -10;
+        return -16;
 
     /* Effective held/delegable authority is part of the one-shot token. */
     uint8_t third_source[sizeof(expected_image)];
