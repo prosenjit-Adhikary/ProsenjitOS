@@ -45,3 +45,5 @@ jobs:
           bash -n scripts/test_pkg.sh
       - name: Strict host, kernel crypto, fault-injection and CLI tests
         run: bash scripts/test_pkg.sh
+
+# Exact-head verification after import-staging cleanup.
