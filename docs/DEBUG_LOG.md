@@ -2592,3 +2592,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The latest code hardening requires the `/init` supervisor execution state to be `PROS_EXEC_SPENT` before child authority can be delegated. This correctly prevents a newly created process with pre-assigned artifact authority from spawning before its own authenticated first-user-thread publication.
 - Updated the process lifecycle self-test to assert delegation is denied while the supervisor is still `PROS_EXEC_EMPTY`, then drive the existing `EMPTY -> LOADING -> AUTHORIZED -> PUBLISHING -> SPENT` transition before testing the delegated-mask rejection and valid child-rights intersection. The production guard is unchanged.
 - The test models the lifecycle state transition, not a release-signed `/init` launch or real user-thread runtime; positive production signed-init acceptance remains a separate gate.
+
+
+## 2027-01-01 — Registry-lifetime guard for staged abort
+
+- Reviewed the subsequent process admission hardening that changed `process_exec_load_begin()` to check registry membership before dereferencing a process pointer. Applied the same lifetime rule to `process_abort_staged()`: it now determines membership under `process_registry_lock` and reads the process state only after membership is confirmed. An unregistered/stale pointer is rejected without dereferencing its object fields.
+- This complements the `PROS_EXEC_EMPTY` requirement added above: the registry lock serializes lifetime admission and execution-state admission before any resource release. The address space cannot be reclaimed while an admitted loader owns `LOADING`/`AUTHORIZED`, and stale process references are rejected before reads.
+- Exact-head workflows were triggered for the current PR branch; the newest Build/Boot run is pending and the Security Architecture run is queued. Earlier successful security-design runs validate their recorded SHAs only.
