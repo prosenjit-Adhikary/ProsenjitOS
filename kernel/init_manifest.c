@@ -683,6 +683,42 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
         return -7;
 
     /*
+     * N-11: a token issued for one process cannot be consumed by another.
+     * The failed attempt retires the original token and releases its pin.
+     */
+    {
+        struct pros_process other_process = {0};
+        uint8_t wrong_process_source[sizeof(expected_image)];
+        uint8_t *wrong_process_snapshot =
+            (uint8_t *)kmalloc(sizeof(wrong_process_source));
+        if (!wrong_process_snapshot)
+            return -8;
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+            wrong_process_source[i] = expected_image[i];
+            wrong_process_snapshot[i] = expected_image[i];
+        }
+        pros_sha256(wrong_process_snapshot, sizeof(wrong_process_source), digest);
+        if (init_auth_issue(&authorization, target_process,
+                wrong_process_source, wrong_process_snapshot,
+                sizeof(wrong_process_source), digest, 2u,
+                PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+                init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+                PROS_INIT_ABI_MINOR) != 0) {
+            init_auth_snapshot_free(wrong_process_snapshot,
+                                    sizeof(wrong_process_source));
+            return -9;
+        }
+        verified_image = (const uint8_t *)(uintptr_t)1u;
+        verified_length = UINT64_MAX;
+        if (pros_init_authorization_consume(&authorization, &other_process,
+                wrong_process_source, sizeof(wrong_process_source),
+                PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+                &verified_image, &verified_length) != 0 ||
+            verified_image != 0 || verified_length != 0u)
+            return -10;
+    }
+
+    /*
      * A different caller buffer cannot consume a token, even when its bytes
      * are identical. Failure retires the snapshot and process reference.
      */
