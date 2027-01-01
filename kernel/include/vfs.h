@@ -244,6 +244,12 @@ int vfs_process_exec_open_for_process(struct pros_process *,
                                       struct pros_vfs_vnode *process_root,
                                       struct pros_vfs_vnode *process_cwd,
                                       const char *, struct pros_vfs_file *);
+/* Process-rooted READ-only open for manifests and metadata. */
+int vfs_process_read_open_for_process(struct pros_process *,
+                                      struct pros_vfs_mount *,
+                                      struct pros_vfs_vnode *process_root,
+                                      struct pros_vfs_vnode *process_cwd,
+                                      const char *, struct pros_vfs_file *);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
