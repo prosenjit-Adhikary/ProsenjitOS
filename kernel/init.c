@@ -65,7 +65,8 @@ static int pros_native_load(struct pros_process *process,
                !process->parent ||
                process->parent->pid != PROS_INIT_SUPERVISOR_PID ||
                __atomic_load_n(&process->parent->execution_authority_valid,
-                               __ATOMIC_ACQUIRE) == 0u) {
+                               __ATOMIC_ACQUIRE) == 0u ||
+               process_exec_state(process->parent) != PROS_EXEC_SPENT) {
         return PROS_INIT_EINVAL;
     }
 
@@ -266,6 +267,7 @@ int pros_native_spawn(struct pros_process *parent,
         process_state(parent) == PROS_PROCESS_DEAD ||
         __atomic_load_n(&parent->execution_authority_valid,
                         __ATOMIC_ACQUIRE) == 0u ||
+        process_exec_state(parent) != PROS_EXEC_SPENT ||
         (process_state(parent) != PROS_PROCESS_READY &&
          process_state(parent) != PROS_PROCESS_RUNNING))
         return PROS_INIT_EINVAL;
