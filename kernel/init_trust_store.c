@@ -28,10 +28,22 @@ static const struct pros_init_trust_key kernel_trust_keys[] = {
         0x12u, 0x67u, 0x16u, 0x03u, 0x43u, 0xe9u, 0x18u, 0xc7u,
         0x6du, 0x85u, 0x66u, 0xb1u, 0x72u, 0x29u, 0xb5u, 0xd5u
     }, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, 1u, 0u},
+#if defined(PROSENJIT_TEST_BOOT)
+    /* Synthetic state fixtures exist only in the test boot; never in release. */
+    {{
+        0xa1u, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u, 0xa8u,
+        0xa9u, 0xaau, 0xabu, 0xacu, 0xadu, 0xaeu, 0xafu, 0xb0u
+    }, {0u}, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, 0u, 0u},
+    {{
+        0xb1u, 0xb2u, 0xb3u, 0xb4u, 0xb5u, 0xb6u, 0xb7u, 0xb8u,
+        0xb9u, 0xbau, 0xbbu, 0xbcu, 0xbdu, 0xbeu, 0xbfu, 0xc0u
+    }, {0u}, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, 1u, 1u},
+#define PROS_INIT_TRUST_KEY_COUNT 3u
+#else
+#define PROS_INIT_TRUST_KEY_COUNT 1u
+#endif
     {{0u}, {0u}, 0u, 0u, 0u}
 };
-
-#define PROS_INIT_TRUST_KEY_COUNT 1u
 
 /* Artifact ceilings and system policy are independent intersections. */
 #define INIT_ARTIFACT_HELD_CAPS \
@@ -272,5 +284,23 @@ int pros_init_trust_store_selftest(void)
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
             0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_KEY)
         return -15;
+#if defined(PROSENJIT_TEST_BOOT)
+    static const uint8_t disabled_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0xa1u, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u, 0xa8u,
+        0xa9u, 0xaau, 0xabu, 0xacu, 0xadu, 0xaeu, 0xafu, 0xb0u
+    };
+    static const uint8_t revoked_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0xb1u, 0xb2u, 0xb3u, 0xb4u, 0xb5u, 0xb6u, 0xb7u, 0xb8u,
+        0xb9u, 0xbau, 0xbbu, 0xbcu, 0xbdu, 0xbeu, 0xbfu, 0xc0u
+    };
+    const uint8_t *fixture_key = 0;
+    if (pros_init_trust_key_lookup(disabled_key_id,
+            PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &fixture_key) !=
+            PROS_INIT_TRUST_KEY_DISABLED ||
+        pros_init_trust_key_lookup(revoked_key_id,
+            PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &fixture_key) !=
+            PROS_INIT_TRUST_KEY_REVOKED)
+        return -16;
+#endif
     return 0;
 }
