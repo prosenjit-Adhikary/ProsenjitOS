@@ -2,6 +2,7 @@ name: Native package-manager host tests
 
 on:
   push:
+    branches: [main]
     paths:
       - "user/pkg/**"
       - "kernel/pkg_selftest.c"
