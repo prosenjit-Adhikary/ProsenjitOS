@@ -260,7 +260,7 @@ int pros_init_start(struct pros_process *process,
 }
 
 /*
- * Kernel-internal v1 spawn transaction. The only permitted caller is the
+ * Kernel-internal Manifest v2 spawn transaction. The only permitted caller is the
  * authenticated /init supervisor. Artifact verification and parent-delegated
  * authority are completed before the first user thread is published.
  */
