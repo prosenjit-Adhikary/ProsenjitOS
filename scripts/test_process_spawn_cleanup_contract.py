@@ -13,7 +13,7 @@ manifest_guard = source[manifest_open:manifest_read]
 for fragment in (
     "!slot->manifest_file.vnode",
     "slot->manifest_file.vnode->type != PROS_VFS_NODE_FILE",
-    "slot->manifest_file.vnode->size != sizeof(slot->manifest_bytes)",
+    "slot->manifest_file.vnode->size != PROS_APP_MANIFEST_BYTES",
     "goto spawn_finish;",
 ):
     if fragment not in manifest_guard:
