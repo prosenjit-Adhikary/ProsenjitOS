@@ -2667,3 +2667,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Reordered the fixture: create the staged child, assert delegation is denied while the supervisor is still pre-execution, then model successful /init execution and verify the one-shot authority cannot be widened or replaced.
 - This corrects the test sequence without weakening process_set_child_execution_authority() or changing production policy.
 - Fix commit: bf46b21. Exact-head QEMU/UEFI/SMP validation is required; no runtime pass is claimed yet.
+
+## 2027-01-01 — Process lifecycle self-test must use real exec transitions
+
+- The first QEMU boot after the pre-exec delegation test reorder advanced past the old -44 assertion and exposed the next stale fixture assumption: process_selftest() returned -45 because it force-stored exec_state=SPENT and then called process_exec_load_begin(), which correctly accepts only EMPTY.
+- Replaced the direct state mutation with the real sequence: process_exec_load_begin(), successful load_finish(), user_claim(), user_finish(), and SPENT verification. The one-shot authority-widening rejection now runs after this legitimate transition.
+- No production execution-state policy was weakened. Exact-head QEMU/UEFI/SMP reruns are required.
+- Fix commit: 15ff480.
