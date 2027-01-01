@@ -526,12 +526,41 @@ static void capture_rsdp(struct efi_context *c)
     if (alloc_low_pages(c,EFI_LOADER_DATA,length,&phys,&copy)!=EFI_SUCCESS) return;
     mem_copy(copy,rsdp,length); c->rsdp_phys=phys; c->rsdp_size=length;
 }
-static void sort_map(struct pros_boot_v1_mmap_entry *e,uint32_t n)
+static uint64_t uefi_map_boundaries[
+    PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES * 2u];
+
+static void heap_sift_down(uint64_t *values, uint32_t root, uint32_t count)
 {
-    for (uint32_t i=1;i<n;i++) {
-        struct pros_boot_v1_mmap_entry x=e[i]; uint32_t j=i;
-        while (j && e[j-1].base>x.base) { e[j]=e[j-1]; j--; }
-        e[j]=x;
+    while (root < count / 2u) {
+        uint32_t child = root * 2u + 1u;
+        uint32_t largest = root;
+        uint64_t swap;
+        if (values[child] > values[largest])
+            largest = child;
+        if (child + 1u < count && values[child + 1u] > values[largest])
+            largest = child + 1u;
+        if (largest == root)
+            return;
+        swap = values[root];
+        values[root] = values[largest];
+        values[largest] = swap;
+        root = largest;
+    }
+}
+
+static void sort_boundaries(uint64_t *values, uint32_t count)
+{
+    for (uint32_t start = count / 2u; start > 0u; ) {
+        --start;
+        heap_sift_down(values, start, count);
+    }
+    for (uint32_t end = count; end > 1u; ) {
+        uint64_t swap;
+        --end;
+        swap = values[0];
+        values[0] = values[end];
+        values[end] = swap;
+        heap_sift_down(values, 0u, end);
     }
 }
 static int reserved_range(const struct pros_boot_v1_mmap_entry *e,uint32_t n,
@@ -566,30 +595,101 @@ static int build_v1(struct efi_context *c,EFI_UINTN map_size,
         !map_size || map_size%stride) return 0;
     uint64_t n64=map_size/stride;
     if (!n64 || n64>PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES) return 0;
-    uint32_t n=(uint32_t)n64;
+    uint32_t input_count=(uint32_t)n64;
+    uint32_t boundary_count=0u;
+    uint32_t n=0u;
+    uint8_t usable=0u;
     struct pros_boot_v1_header *h=(struct pros_boot_v1_header *)c->boot_info;
     struct pros_boot_v1_mmap_entry *e=(struct pros_boot_v1_mmap_entry *)
         ((uint8_t *)c->boot_info+PROSENJIT_BOOT_V1_HEADER_SIZE);
     const uint8_t *raw=(const uint8_t *)c->map_buffer;
-    mem_zero(e,(uint64_t)n*sizeof(*e));
-    for (uint32_t i=0;i<n;i++) {
-        const struct efi_memory_descriptor *d=(const struct efi_memory_descriptor *)(const void *)(raw+(uint64_t)i*stride);
-        uint64_t len,end; uint32_t type;
-        if (!d->pages || d->pages>UINT64_MAX/EFI_PAGE_SIZE) return 0;
-        len=d->pages*EFI_PAGE_SIZE;
+
+    /*
+     * UEFI descriptors are expected to be disjoint, but firmware corruption
+     * or forward-compatibility bugs must never turn an overlapping reserved
+     * range into allocator-usable RAM. Sweep every descriptor boundary and
+     * publish only non-overlapping output intervals. Any overlap with a
+     * reserved descriptor or any conflicting memory classes resolves to
+     * RESERVED. The output stays sorted and adjacent equal classes coalesce.
+     */
+    for (uint32_t i=0u;i<input_count;i++) {
+        const struct efi_memory_descriptor *d=
+            (const struct efi_memory_descriptor *)(const void *)(
+                raw+(uint64_t)i*stride);
+        uint64_t length,end;
+        uint32_t ignored_type;
+        if (!d->pages || d->pages>UINT64_MAX/EFI_PAGE_SIZE)
+            return 0;
+        length=d->pages*EFI_PAGE_SIZE;
         if ((d->physical_start&(EFI_PAGE_SIZE-1u)) ||
             d->physical_start>=c->physical_limit ||
-            !add64(d->physical_start,len,&end) || end>c->physical_limit ||
-            !descriptor_type(d,&type)) return 0;
-        e[i].base=d->physical_start; e[i].length=len; e[i].type=type; e[i].attributes=0;
+            !add64(d->physical_start,length,&end) ||
+            end>c->physical_limit ||
+            !descriptor_type(d,&ignored_type) ||
+            boundary_count > (PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES*2u)-2u)
+            return 0;
+        uefi_map_boundaries[boundary_count++]=d->physical_start;
+        uefi_map_boundaries[boundary_count++]=end;
     }
-    sort_map(e,n);
-    uint64_t prev=0; uint8_t usable=0;
-    for (uint32_t i=0;i<n;i++) {
-        uint64_t end;
-        if (e[i].base<prev || !add64(e[i].base,e[i].length,&end)) return 0;
-        prev=end; if (e[i].type==PROSENJIT_BOOT_MEMORY_USABLE) usable=1;
+    sort_boundaries(uefi_map_boundaries,boundary_count);
+    uint32_t unique_count=0u;
+    for (uint32_t i=0u;i<boundary_count;i++) {
+        if (unique_count==0u ||
+            uefi_map_boundaries[i]!=uefi_map_boundaries[unique_count-1u])
+            uefi_map_boundaries[unique_count++]=uefi_map_boundaries[i];
     }
+
+    for (uint32_t boundary=0u;boundary+1u<unique_count;boundary++) {
+        uint64_t start=uefi_map_boundaries[boundary];
+        uint64_t end=uefi_map_boundaries[boundary+1u];
+        uint32_t selected_type=0u;
+        uint8_t covered=0u, conflicting=0u, reserved=0u;
+        if (start>=end)
+            return 0;
+        for (uint32_t i=0u;i<input_count;i++) {
+            const struct efi_memory_descriptor *d=
+                (const struct efi_memory_descriptor *)(const void *)(
+                    raw+(uint64_t)i*stride);
+            uint64_t descriptor_end=d->physical_start+
+                d->pages*EFI_PAGE_SIZE;
+            uint32_t descriptor_type_value;
+            if (d->physical_start>start || descriptor_end<end)
+                continue;
+            if (!descriptor_type(d,&descriptor_type_value))
+                return 0;
+            if (!covered) {
+                selected_type=descriptor_type_value;
+                covered=1u;
+            } else if (descriptor_type_value!=selected_type) {
+                conflicting=1u;
+            }
+            if (descriptor_type_value==PROSENJIT_BOOT_MEMORY_RESERVED)
+                reserved=1u;
+        }
+        if (!covered)
+            continue;
+        if (reserved || conflicting)
+            selected_type=PROSENJIT_BOOT_MEMORY_RESERVED;
+        if (n && e[n-1u].type==selected_type &&
+            e[n-1u].base<=UINT64_MAX-e[n-1u].length &&
+            e[n-1u].base+e[n-1u].length==start) {
+            if (end-start>UINT64_MAX-e[n-1u].length)
+                return 0;
+            e[n-1u].length+=end-start;
+        } else {
+            if (n>=PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES)
+                return 0;
+            e[n].base=start;
+            e[n].length=end-start;
+            e[n].type=selected_type;
+            e[n].attributes=0u;
+            ++n;
+        }
+        if (selected_type==PROSENJIT_BOOT_MEMORY_USABLE)
+            usable=1u;
+    }
+    if (!n || !usable)
+        return 0;
     uint64_t dev_off=PROSENJIT_BOOT_V1_HEADER_SIZE+(uint64_t)n*sizeof(*e);
     uint64_t dev_size=sizeof(struct pros_boot_v1_uefi_path_locator)+c->device_path_size;
     uint64_t raw_total,total;
