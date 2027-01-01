@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Static contract for retryable pre-registration native-spawn cleanup."""
+from pathlib import Path
+
+source = Path("kernel/process.c").read_text(encoding="utf-8")
+start = source.index("if (cleanup_mode == 3u && slot->process_initialized &&")
+end = source.index("\n    rc = process_spawn_close_files(slot);", start)
+body = source[start:end]
+
+required = [
+    "slot->cleanup_busy = 1u",
+    "process_spawn_close_files(slot)",
+    "process_release_resources(&slot->process)",
+    "pros_ticket_lock_release(&process_registry_lock, flags)",
+    "vfs_exec_snapshot_release(&slot->image_snapshot)",
+    "slot->manifest_bytes",
+    "object_release(&slot->process.object)",
+    "flags = pros_ticket_lock_acquire(&process_registry_lock)",
+    "slot->cleanup_token == token",
+    "memset(slot, 0, sizeof(*slot))",
+]
+for fragment in required:
+    if fragment not in body:
+        raise SystemExit(f"missing spawn cleanup contract fragment: {fragment}")
+
+unlock = body.index("pros_ticket_lock_release(&process_registry_lock, flags)")
+snapshot = body.index("vfs_exec_snapshot_release(&slot->image_snapshot)")
+wipe = body.index("slot->manifest_bytes")
+finalize = body.index("object_release(&slot->process.object)")
+relock = body.index("flags = pros_ticket_lock_acquire(&process_registry_lock)")
+revalidate = body.index("slot->cleanup_token == token")
+clear = body.index("memset(slot, 0, sizeof(*slot))")
+if not (unlock < snapshot < wipe < finalize < relock < revalidate < clear):
+    raise SystemExit("spawn cleanup ownership/lock ordering is invalid")
+
+print("Native spawn cleanup contract passed (retry ownership, snapshot wipe, finalizer outside registry lock).")
