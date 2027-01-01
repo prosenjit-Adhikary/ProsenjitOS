@@ -336,6 +336,14 @@ int main(int argc, char **argv)
         total += runs;
     }
     printf("RESULT runs=%ld failures=%ld success-durability-failures=%ld\n", total, failures, success_fail);
+    if (failures || success_fail) {
+        char line[768];
+        fflush(logf);
+        rewind(logf);
+        puts("---- package durability failure detail ----");
+        while (fgets(line, sizeof(line), logf)) fputs(line, stdout);
+        puts("---- end package durability failure detail ----");
+    }
     fclose(logf);
     return failures || success_fail;
 }
