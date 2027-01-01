@@ -1096,9 +1096,8 @@ int process_abort_staged(struct pros_process *child)
         : PROS_PROCESS_REAP_ACTIVE;
 
     /*
-     * RETRYABLE is an earlier abort attempt that released some resources but
-     * could not finish. ACTIVE is an exclusive teardown claim: a second CPU
-     * must never enter process_release_resources() concurrently.
+     * RETRYABLE resumes a previous partial teardown. ACTIVE is an exclusive
+     * claim: another CPU must not enter resource release concurrently.
      */
     if (!registered ||
         (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
@@ -1113,14 +1112,49 @@ int process_abort_staged(struct pros_process *child)
         return -1;
     }
 
-    /* Pin object lifetime and claim teardown before dropping the registry lock. */
+    /*
+     * The registry owns one reference and this abort operation owns the
+     * second. Refuse teardown while any other object owner can still touch
+     * process resources; a later retry can proceed after that pin is gone.
+     */
+    if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
+        return -1;
+    }
+
+    int first_attempt = reaping == PROS_PROCESS_REAP_IDLE;
     __atomic_store_n(&child->reaping, PROS_PROCESS_REAP_ACTIVE,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
     uint64_t child_pid = child->pid;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
-    if (process_release_resources(child) != 0) {
+    /*
+     * Preflight before closing handles or dropping vnode references. A
+     * RETRYABLE attempt skips this check because address_space_destroy()
+     * itself must be allowed to finish any pending TLB reclamation from the
+     * previous partial attempt.
+     */
+    if (first_attempt && child->address_space.root != 0 &&
+        address_space_can_destroy(&child->address_space) != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(child) &&
+            __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE)
+            __atomic_store_n(&child->reaping, PROS_PROCESS_REAP_IDLE,
+                             __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
+        return -1;
+    }
+
+    /*
+     * root==0 records that handle, vnode and address-space release completed.
+     * Do not call address_space_destroy() twice on a completed teardown.
+     */
+    if (child->address_space.root != 0 &&
+        process_release_resources(child) != 0) {
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(child) &&
             __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) ==
@@ -1134,9 +1168,10 @@ int process_abort_staged(struct pros_process *child)
 
     /*
      * Complete unregister as the teardown owner. This mirrors the existing
-     * process_unregister_internal(..., reap_owner=1) contract, but keeps a
-     * failed final admission RETRYABLE under the same lock so another abort
-     * cannot race between clearing ACTIVE and publishing the retry state.
+     * process_unregister_internal(..., reap_owner=1) invariants. The resource
+     * preflight and exclusive pin make final admission non-racing; if a
+     * defensive invariant still fails, RETRYABLE will resume at final unlink
+     * without repeating an already-completed address-space destroy.
      */
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_process **link = &process_list;
@@ -2139,6 +2174,15 @@ static int process_selftest_run(void)
 
     __atomic_store_n(&aborted_child.reaping, PROS_PROCESS_REAP_RETRYABLE,
                      __ATOMIC_RELEASE);
+    if (object_retain(&aborted_child.object) != 0 ||
+        process_abort_staged(&aborted_child) == 0 ||
+        process_lookup(1004u) != 0 ||
+        aborted_child.address_space.root == 0 ||
+        __atomic_load_n(&aborted_child.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_RETRYABLE ||
+        object_release(&aborted_child.object) != 0)
+        return -76; /* An extra object owner blocks destructive abort. */
+
     if (process_abort_staged(&aborted_child) != 0 ||
         process_lookup(1004u) != 0 ||
         aborted_child.address_space.root != 0 ||
@@ -2146,7 +2190,7 @@ static int process_selftest_run(void)
                               PROS_SECURITY_LIMITED) != 0 ||
         process_abort_staged(&aborted_child) != 0 ||
         process_lookup(1004u) != 0)
-        return -76;
+        return -77;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||
