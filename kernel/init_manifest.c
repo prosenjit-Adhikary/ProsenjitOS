@@ -80,12 +80,6 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
         !bytes_are_zero(bytes + 92u, 4u))
         return PROS_INIT_MANIFEST_ERESERVED;
 
-    uint64_t requested_held_capabilities = read_le64(bytes + 108u);
-    uint64_t requested_syscalls = read_le64(bytes + 116u);
-    if ((requested_held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        (requested_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
-        return PROS_APP_MANIFEST_EIDENTITY;
-
     uint64_t image_bytes = read_le64(bytes + 20u);
     uint32_t abi_major = read_le32(bytes + 28u);
     uint32_t abi_minor = read_le32(bytes + 32u);
@@ -449,6 +443,12 @@ int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
         return PROS_APP_MANIFEST_EPURPOSE;
     if (!bytes_are_zero(bytes + 124u, 4u))
         return PROS_APP_MANIFEST_ERESERVED;
+
+    uint64_t requested_held_capabilities = read_le64(bytes + 108u);
+    uint64_t requested_syscalls = read_le64(bytes + 116u);
+    if ((requested_held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return PROS_APP_MANIFEST_EIDENTITY;
 
     uint64_t image_bytes = read_le64(bytes + 20u);
     uint32_t abi_major = read_le32(bytes + 28u);
