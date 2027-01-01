@@ -1081,6 +1081,7 @@ int process_abort_staged(struct pros_process *child)
     uint32_t state = __atomic_load_n(&child->state, __ATOMIC_ACQUIRE);
     if (!process_is_registered_locked(child) ||
         (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
+        process_exec_state(child) != PROS_EXEC_EMPTY ||
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(child) || thread_process_has_live(child) ||
         thread_process_is_current(child)) {
@@ -1988,16 +1989,34 @@ static int process_selftest_run(void)
         process_wait(&parent, 1003u, &exit_code) != 0 || exit_code != 33)
         return -73;
 
-    /* Abort releases a hidden PID and its owned resources for safe reuse. */
+    /*
+     * A staged child cannot be aborted while an image load or authorized
+     * mapping is in flight. The same registry lock serializes the abort
+     * claim with process_exec_load_begin(), so neither teardown order can
+     * reclaim the address space under the loader.
+     */
     if (process_create_staged(&parent, &aborted_child, 1004u,
                               PROS_SECURITY_LIMITED) != 0 ||
         process_lookup(1004u) != 0 ||
+        process_exec_load_begin(&aborted_child) != 0 ||
+        process_abort_staged(&aborted_child) == 0 ||
+        process_exec_state(&aborted_child) != PROS_EXEC_LOADING ||
+        process_exec_load_finish(&aborted_child, 0) != 0 ||
+        process_exec_state(&aborted_child) != PROS_EXEC_EMPTY ||
+        process_exec_load_begin(&aborted_child) != 0 ||
+        process_exec_load_finish(&aborted_child, 1) != 0 ||
+        process_abort_staged(&aborted_child) == 0 ||
+        process_exec_state(&aborted_child) != PROS_EXEC_AUTHORIZED ||
+        process_exec_unload_begin(&aborted_child) != 0 ||
+        process_exec_unload_finish(&aborted_child, 1) != 0 ||
+        process_exec_state(&aborted_child) != PROS_EXEC_EMPTY ||
         process_abort_staged(&aborted_child) != 0 ||
         process_lookup(1004u) != 0 ||
         aborted_child.address_space.root != 0 ||
         process_create_staged(&parent, &aborted_child, 1004u,
                               PROS_SECURITY_LIMITED) != 0 ||
-        process_abort_staged(&aborted_child) != 0)
+        process_abort_staged(&aborted_child) != 0 ||
+        process_lookup(1004u) != 0)
         return -74;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
