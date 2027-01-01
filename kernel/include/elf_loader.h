@@ -48,6 +48,13 @@ int pros_elf_load_authorized(
     uint16_t expected_purpose,
     struct pros_init_authorization *authorization,
     struct pros_elf_load_result *result);
+int pros_elf_load_authorized_with_args(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    uint16_t expected_purpose,
+    struct pros_init_authorization *authorization,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    struct pros_elf_load_result *result);
 int pros_elf_load_init_authorized(
     struct pros_process *process, const uint8_t *image, uint64_t size,
     struct pros_init_authorization *authorization,
