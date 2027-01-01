@@ -3290,8 +3290,8 @@ permission_actor_restore:
              */
             int32_t actor_exit_code = 0;
             int teardown_rc;
-            uint64_t saved_irq_flags = 0u;
 #ifndef PROSENJIT_HOST_TEST
+            uint64_t saved_irq_flags;
             __asm__ volatile ("pushfq; popq %0; cli"
                               : "=r"(saved_irq_flags) :: "memory");
 #endif
