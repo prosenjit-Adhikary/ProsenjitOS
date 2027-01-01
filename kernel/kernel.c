@@ -4972,7 +4972,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             {
                 int package_rc = pros_pkg_service_init();
                 if (package_rc == PROS_PKG_SERVICE_OK) {
+#ifdef PROSENJIT_TEST_BOOT
+                    int service_test_rc = pros_pkg_service_selftest();
+                    if (service_test_rc != 0) {
+                        serial_write("ProsenjitOS: ERROR native package service RootFS self-test rc=");
+                        serial_hex64((uint64_t)(int64_t)service_test_rc);
+                        serial_write("\n");
+                        for (;;) __asm__ volatile ("cli; hlt");
+                    }
+                    serial_write("ProsenjitOS: native package service real-RootFS install/verify/upgrade/rollback/remove passed\n");
+#else
                     serial_write("ProsenjitOS: native package VFS store ready; publisher trust is fail-closed until provisioned\n");
+#endif
                 } else {
                     serial_write("ProsenjitOS: native package service disabled; stage=");
                     serial_hex64(pros_pkg_service_failure_stage());
@@ -4985,6 +4996,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     serial_write("; detail rc=");
                     serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_detail_rc());
                     serial_write("\n");
+#ifdef PROSENJIT_TEST_BOOT
+                    native_storage_fail("native package service initialization", package_rc);
+#endif
                 }
             }
         }
