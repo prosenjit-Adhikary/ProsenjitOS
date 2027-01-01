@@ -83,6 +83,16 @@ void process_test_fail_next_root_vnode_put(void)
     __atomic_store_n(&process_test_fail_root_vnode_put, 1u, __ATOMIC_RELEASE);
 }
 #endif
+#if defined(PROSENJIT_TEST_BOOT)
+static void process_test_vnode_release(struct pros_vfs_vnode *vnode)
+{
+    if (vnode)
+        __atomic_store_n(&vnode->initialized, 0u, __ATOMIC_RELEASE);
+}
+static const struct pros_vfs_vnode_ops process_test_vnode_ops = {
+    .release = process_test_vnode_release
+};
+#endif
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
