@@ -1653,7 +1653,11 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     child->parent = parent;
     child->parent_pid = parent->pid;
     atomic_store_explicit(&child->spawn_staged, 1u, memory_order_release);
-    child->application_exec_authorized = 1u;
+    /*
+     * The staged child is not yet authorized to execute. The manifest-bound
+     * one-shot token gates ELF loading; do not pre-mark this state as granted.
+     */
+    child->application_exec_authorized = 0u;
 
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
