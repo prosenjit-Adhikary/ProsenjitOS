@@ -120,7 +120,7 @@ for invariant in \
     'ownership_claimed' \
     'legacy_smi_disabled' \
     'reset_complete' \
-    'pci_get_bar(&controller->pci, 0u, &bar)' \
+    'pci_get_bar_quiesced(&controller->pci, 0u, &proof, &bar)' \
     'pci_map_mmio_bar_resource(&controller->pci, &bar, &mapped)' \
     'pros_xhci_parse_capabilities('; do
     grep -Fq "$invariant" <<<"$finalize" || {
@@ -128,12 +128,12 @@ for invariant in \
         exit 1
     }
 done
-[[ "$(grep -Fc 'pci_get_bar(' <<<"$finalize")" -eq 1 ]] || {
+[[ "$(grep -Fc 'pci_get_bar_quiesced(' <<<"$finalize")" -eq 1 ]] || {
     echo "xHCI full BAR must be sized exactly once after verified halt" >&2
     exit 1
 }
 final_unmap="$(grep -nF 'pci_unmap_mmio_bar(&controller->bar)' <<<"$finalize" | head -n1 | cut -d: -f1)"
-final_size="$(grep -nF 'pci_get_bar(&controller->pci, 0u, &bar)' <<<"$finalize" | head -n1 | cut -d: -f1)"
+final_size="$(grep -nF 'pci_get_bar_quiesced(&controller->pci, 0u, &proof, &bar)' <<<"$finalize" | head -n1 | cut -d: -f1)"
 final_map="$(grep -nF 'pci_map_mmio_bar_resource(&controller->pci, &bar, &mapped)' <<<"$finalize" | head -n1 | cut -d: -f1)"
 final_parse="$(grep -nF 'pros_xhci_parse_capabilities(' <<<"$finalize" | head -n1 | cut -d: -f1)"
 [[ -n "$final_unmap" && -n "$final_size" && -n "$final_map" && -n "$final_parse" ]] && \
@@ -184,20 +184,18 @@ while IFS= read -r source; do
             exit 1
             ;;
     esac
-done < <(grep -RIlF --include='*.c' 'pci_get_bar(' "$ROOT/kernel")
+done < <(grep -RIlF --include='*.c' 'pci_get_bar_quiesced(' "$ROOT/kernel")
 
-xhci_sizing_calls="$(grep -Fc 'pci_get_bar(' "$XHCI")"
+xhci_sizing_calls="$(grep -Fc 'pci_get_bar_quiesced(' "$XHCI")"
 [[ "$xhci_sizing_calls" -eq 1 ]] || {
     echo "xHCI must have exactly one sizing call, in its post-halt finalizer" >&2
     exit 1
 }
-# The legacy convenience wrapper must not be used outside its PCI implementation.
-while IFS= read -r source; do
-    [[ "$source" == "$ROOT/kernel/pci.c" ]] || {
-        echo "pci_map_mmio_bar() convenience wrapper used outside pci.c: $source" >&2
-        exit 1
-    }
-done < <(grep -RIlF --include='*.c' 'pci_map_mmio_bar(' "$ROOT/kernel")
+# No unguarded compatibility sizing wrapper is exported or used.
+if grep -RIlF --include='*.c' 'pci_map_mmio_bar(' "$ROOT/kernel"; then
+    echo "unguarded pci_map_mmio_bar() compatibility wrapper remains" >&2
+    exit 1
+fi
 
 echo "ProsenjitOS: destructive BAR caller audit passed (only post-halt xHCI finalization)"
 echo "ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed"
