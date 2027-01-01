@@ -1,6 +1,7 @@
 #include "process.h"
 #include <string.h>
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/capability.h"
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
@@ -741,6 +742,9 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
+    atomic_init(&process->execution_authority_valid, 0u);
+    process->delegable_capability_policy = 0u;
+    process->delegable_syscall_policy = 0u;
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -1338,6 +1342,55 @@ uint64_t process_allowed_capabilities(const struct pros_process *process) {
 uint64_t process_allowed_syscalls(const struct pros_process *process) {
     if (!process_registry_cpu_allowed()) return 0u;
     return process_is_live(process) ? process->syscall_policy : 0;
+}
+
+uint64_t process_allowed_delegable_capabilities(
+    const struct pros_process *process)
+{
+    if (!process_registry_cpu_allowed()) return 0u;
+    return process_is_live(process) ? process->delegable_capability_policy : 0u;
+}
+
+uint64_t process_allowed_delegable_syscalls(const struct pros_process *process)
+{
+    if (!process_registry_cpu_allowed()) return 0u;
+    return process_is_live(process) ? process->delegable_syscall_policy : 0u;
+}
+
+int process_set_execution_authority(struct pros_process *process,
+                                    uint64_t held_capabilities,
+                                    uint64_t delegable_capabilities,
+                                    uint64_t held_syscalls,
+                                    uint64_t delegable_syscalls)
+{
+    if (!process || !process_registry_cpu_allowed() ||
+        (held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (delegable_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (held_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u ||
+        (delegable_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return -1;
+
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int valid = process_is_registered_locked(process) &&
+        process_is_active(process) && process->pid == 1u &&
+        process->parent_pid == 0u &&
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+            PROS_PROCESS_READY &&
+        process_exec_state(process) == PROS_EXEC_EMPTY &&
+        process->user_entry == 0u && process->user_stack_top == 0u &&
+        thread_process_has_live(process) == 0 &&
+        __atomic_load_n(&process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) == 0u;
+    if (valid) {
+        process->capability_policy = held_capabilities;
+        process->delegable_capability_policy = delegable_capabilities;
+        process->syscall_policy = held_syscalls;
+        process->delegable_syscall_policy = delegable_syscalls;
+        __atomic_store_n(&process->execution_authority_valid, 1u,
+                         __ATOMIC_RELEASE);
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return valid ? 0 : -1;
 }
 
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
