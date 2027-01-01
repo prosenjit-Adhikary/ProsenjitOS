@@ -260,7 +260,7 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0x20u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
+            0x20u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
         return -12;
     if (pros_init_artifact_policy_lookup(
             init_artifact_id, project_key_id,
