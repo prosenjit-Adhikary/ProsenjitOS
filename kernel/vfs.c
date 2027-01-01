@@ -3060,6 +3060,13 @@ static int vfs_vnode_api_selftest(void)
     {
         static struct pros_process actor;
         struct pros_process *previous = process_current();
+        /*
+         * vfs_security_selftest() deliberately clears process_current() while
+         * running kernel-only provider checks. Use a retained reference to the
+         * registered /init supervisor as the synthetic actor's parent instead
+         * of treating that temporary NULL context as a parent process.
+         */
+        struct pros_process *actor_parent = process_lookup_retain(1u);
         struct pros_vfs_file actor_file = {0};
         struct pros_vfs_dir actor_dir = {0};
         struct pros_vfs_vnode *actor_found = 0;
@@ -3076,8 +3083,8 @@ static int vfs_vnode_api_selftest(void)
          * used by production rather than unregistering a partially cleaned
          * test process.
          */
-        if (!previous ||
-            process_create(previous, &actor, 1002u,
+        if (!actor_parent ||
+            process_create(actor_parent, &actor, 1002u,
                            PROS_SECURITY_LIMITED) != 0) {
             actor_rc = -120;
             goto permission_actor_out;
@@ -3297,7 +3304,7 @@ permission_actor_restore:
 #endif
             teardown_rc = process_exit(&actor, 0);
             if (teardown_rc == 0)
-                teardown_rc = process_wait(previous, actor.pid,
+                teardown_rc = process_wait(actor_parent, actor.pid,
                                             &actor_exit_code);
 #ifndef PROSENJIT_HOST_TEST
             if (saved_irq_flags & (1ULL << 9))
@@ -3311,6 +3318,9 @@ permission_actor_restore:
             actor_rc = -130;
         }
 permission_actor_out:
+        if (actor_parent &&
+            object_release(&actor_parent->object) != 0 && actor_rc == 0)
+            actor_rc = -144;
         if (actor_rc != 0)
             return actor_rc;
     }
