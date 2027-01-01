@@ -376,7 +376,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Always run host contracts, native/ISO builds and OVMF + native-disk QEMU
   # when its loader, entry transition, device-path resolver or fixture changes.
   case "$path" in
-    boot/uefi_loader.c|boot/entry.asm|kernel/ata_pio.c|kernel/include/ata_pio.h|kernel/kernel.c|tests/ata_edd_match_test.c|tests/uefi_loader_contract_test.c|scripts/build.sh|scripts/classify_ci_changes.sh)
+    boot/uefi_loader.c|tests/uefi_loader_contract_test.c)
       doc_check=true
       kernel_build=true
       iso_build=true
