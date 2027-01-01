@@ -318,6 +318,44 @@ int pros_init_trust_store_selftest(void)
         child_authority.delegable_capabilities != 0u ||
         child_authority.delegable_syscalls != 0u)
         return -17;
+
+    /*
+     * Frozen v1 policy: the parent contributes only its DELEGABLE masks.
+     * Even when the child artifact policy has nonzero delegation ceilings,
+     * children cannot forward authority or spawn a grandchild.
+     */
+    if (pros_init_artifact_derive_child_authority(
+            &child_policy, 0u, 0u, 0x07u, 0x0fu,
+            &child_authority) != PROS_INIT_EXECUTION_POLICY_OK ||
+        child_authority.held_capabilities != 0u ||
+        child_authority.held_syscalls != 0u ||
+        child_authority.delegable_capabilities != 0u ||
+        child_authority.delegable_syscalls != 0u)
+        return -19;
+
+    /* Requests beyond the child's own held ceiling are rejected fail-closed. */
+    child_authority = (struct pros_init_child_authority){
+        UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX
+    };
+    if (pros_init_artifact_derive_child_authority(
+            &child_policy, 0x03u, 0x05u, 0x08u, 0x01u,
+            &child_authority) != PROS_INIT_EXECUTION_POLICY_CAPS ||
+        child_authority.held_capabilities != 0u ||
+        child_authority.held_syscalls != 0u ||
+        child_authority.delegable_capabilities != 0u ||
+        child_authority.delegable_syscalls != 0u)
+        return -20;
+    child_authority = (struct pros_init_child_authority){
+        UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX
+    };
+    if (pros_init_artifact_derive_child_authority(
+            &child_policy, 0x03u, 0x05u, 0x01u, 0x10u,
+            &child_authority) != PROS_INIT_EXECUTION_POLICY_SYSCALLS ||
+        child_authority.held_capabilities != 0u ||
+        child_authority.held_syscalls != 0u ||
+        child_authority.delegable_capabilities != 0u ||
+        child_authority.delegable_syscalls != 0u)
+        return -21;
 #if defined(PROSENJIT_TEST_BOOT)
     static const uint8_t disabled_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
         0xa1u, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u, 0xa8u,

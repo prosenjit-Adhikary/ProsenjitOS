@@ -17,6 +17,31 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 
 These facts are prerequisites and constraints, not proof of a working native application launcher.
 
+## Frozen v1 execution-authority derivation
+
+The root supervisor `/init` is the only v1 process that receives the
+**Parent Held** and **Parent Delegable** authority calculated from its own
+verified `INIT_IMAGE` manifest and the independent artifact/system ceilings.
+Those two masks are distinct: held rights are usable by `/init`; only the
+delegable mask may contribute to a child.
+
+For a child, derive **Child Held** as the intersection of the parent's
+delegable capabilities/syscalls with the child's own artifact-held ceiling
+and system-held ceiling, then narrow it to the child's requested held rights.
+The parent's held mask is never an input to this calculation. In v1 every
+child's delegable capability and syscall masks are empty, even when its
+artifact policy describes a nonzero delegable ceiling. Consequently only
+`/init` can spawn v1 children; a child cannot onward-delegate or spawn a
+grandchild.
+
+The current `pros_init_artifact_derive_child_authority()` helper implements
+the held intersection and empty child-delegable result as a pure policy
+operation. It is not a public spawn path: general native-app/driver/package
+purpose-specific trust entries, a spawn syscall, staged child construction,
+and end-to-end CPL3 child launch remain unimplemented. Unsupported purposes
+must continue to fail closed. This section clarifies the frozen v1 policy; it
+does not widen authority or change the spawn design.
+
 ## Required spawn contract
 
 ### Inputs
