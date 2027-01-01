@@ -1559,14 +1559,18 @@ int process_set_child_execution_authority(struct pros_process *parent,
         return -1;
 
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        parent->pid != PROS_INIT_SUPERVISOR_PID ||
+        __atomic_load_n(&parent->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) == 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
     uint64_t parent_delegable_caps =
         __atomic_load_n(&parent->delegable_capability_policy, __ATOMIC_ACQUIRE);
     uint64_t parent_delegable_syscalls =
         __atomic_load_n(&parent->delegable_syscall_policy, __ATOMIC_ACQUIRE);
-    int valid = process_is_registered_locked(parent) &&
-        process_is_active(parent) && parent->pid == PROS_INIT_SUPERVISOR_PID &&
-        __atomic_load_n(&parent->execution_authority_valid, __ATOMIC_ACQUIRE) != 0u &&
-        process_is_registered_locked(child) && child->parent == parent &&
+    int valid = process_is_registered_locked(child) && child->parent == parent &&
         child->parent_pid == parent->pid &&
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
         __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) == 1u &&
