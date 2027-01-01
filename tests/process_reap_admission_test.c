@@ -193,9 +193,8 @@ static int wait_for_waiters(uint32_t count)
 static int setup_parent(void)
 {
     if (process_manager_init() != 0 ||
-        process_init(&parent_process, 2000u, PROS_SECURITY_SUPER) != 0 ||
-        process_set_state(&parent_process, PROS_PROCESS_READY) != 0 ||
-        process_register(&parent_process) != 0)
+        process_create(0, &parent_process, 2000u,
+                       PROS_SECURITY_SUPER) != 0)
         return -1;
     return 0;
 }
