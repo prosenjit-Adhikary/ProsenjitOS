@@ -2552,7 +2552,7 @@ static int kernel_smp_runtime_exec_trust_race_verify(
     struct pros_process *child = &kernel_exec_race_processes[0];
     struct pros_thread *user_thread = &kernel_exec_race_user_threads[0];
     struct pros_elf_load_result loaded = {0};
-    uint64_t sequence = 0u;
+    uint32_t sequence = 0u;
     uint32_t previous_sequence = 0u, dispatch_sequence = 0u;
     int rc = kernel_exec_race_prepare_child(
         parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 1u,
