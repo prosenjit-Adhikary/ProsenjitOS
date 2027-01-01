@@ -136,6 +136,16 @@ int pros_init_trust_key_lookup(
     return PROS_INIT_TRUST_KEY_UNKNOWN;
 }
 
+int pros_init_artifact_release_sequence_check(uint64_t minimum_release_sequence,
+                                              uint64_t release_sequence)
+{
+    if (minimum_release_sequence == 0u || release_sequence == 0u)
+        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
+    return release_sequence < minimum_release_sequence
+        ? PROS_INIT_ARTIFACT_POLICY_ROLLBACK
+        : PROS_INIT_ARTIFACT_POLICY_OK;
+}
+
 int pros_init_artifact_policy_lookup(
     const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
     const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
@@ -171,8 +181,10 @@ int pros_init_artifact_policy_lookup(
 
     const uint64_t minimum_release_sequence =
         PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE;
-    if (release_sequence < minimum_release_sequence)
-        return PROS_INIT_ARTIFACT_POLICY_ROLLBACK;
+    int release_rc = pros_init_artifact_release_sequence_check(
+        minimum_release_sequence, release_sequence);
+    if (release_rc != PROS_INIT_ARTIFACT_POLICY_OK)
+        return release_rc;
     if ((requested_held_capabilities & ~INIT_POLICY_HELD_CAPS) != 0u)
         return PROS_INIT_ARTIFACT_POLICY_CAPS;
     if ((requested_syscalls & ~INIT_POLICY_HELD_SYSCALLS) != 0u)
@@ -314,6 +326,14 @@ int pros_init_trust_store_selftest(void)
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
             0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
         return -13;
+
+    if (pros_init_artifact_release_sequence_check(7u, 6u) !=
+            PROS_INIT_ARTIFACT_POLICY_ROLLBACK ||
+        pros_init_artifact_release_sequence_check(7u, 7u) !=
+            PROS_INIT_ARTIFACT_POLICY_OK ||
+        pros_init_artifact_release_sequence_check(7u, 0u) !=
+            PROS_INIT_ARTIFACT_POLICY_EINVAL)
+        return -18;
 
     struct pros_init_artifact_policy child_policy = {
         .minimum_release_sequence = 1u,
