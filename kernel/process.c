@@ -559,6 +559,11 @@ static int process_has_children(const struct pros_process *process) {
     for (struct pros_process *child = process_list; child; child = child->next)
         if (child->parent == process && child->state != PROS_PROCESS_DEAD)
             return 1;
+    /* A reserved or retryable spawn slot is also a live child-lifecycle owner. */
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
+        if (process_spawn_slots[i].used &&
+            process_spawn_slots[i].owner_pid == process->pid)
+            return 1;
     return 0;
 }
 
@@ -1061,6 +1066,7 @@ int process_terminate_child(struct pros_process *parent,
         }
     }
     if (!child || child == parent ||
+        process_spawn_staged(child) ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
         (__atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
@@ -1785,8 +1791,14 @@ rollback_spawn:
         (void)object_release(&parent->object);
         return -12;
     }
-    if (slot->process_initialized)
-        (void)process_release_resources(&slot->process);
+    if (slot->process_initialized &&
+        process_release_resources(&slot->process) == 0)
+        slot->process_initialized = 0u;
+    if (slot->process_initialized &&
+        process_spawn_cleanup_defer(slot, cleanup_token_out, 3u) == 0) {
+        (void)object_release(&parent->object);
+        return -11;
+    }
     process_spawn_slot_clear(slot);
     (void)object_release(&parent->object);
     return rc;
@@ -1942,8 +1954,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     *exit_code = child_exit_code;
     /* The registry reference was dropped by unregister; this is the wait pin. */
-    (void)object_release(&child->object);
     process_spawn_slot_reaped(child);
+    (void)object_release(&child->object);
     (void)object_release(&parent->object);
     return 0;
 }
