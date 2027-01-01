@@ -262,7 +262,8 @@ int pros_native_spawn(struct pros_process *parent,
 {
     if (!parent || !child || !image_path || !manifest_path || !result ||
         !thread || tid == 0u || cpu_affinity_mask == 0u ||
-        parent->pid != PROS_INIT_SUPERVISOR_PID ||
+        process_lookup(PROS_INIT_SUPERVISOR_PID) != parent ||
+        process_state(parent) == PROS_PROCESS_DEAD ||
         __atomic_load_n(&parent->execution_authority_valid,
                         __ATOMIC_ACQUIRE) == 0u ||
         (process_state(parent) != PROS_PROCESS_READY &&
