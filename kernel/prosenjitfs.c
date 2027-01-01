@@ -18221,51 +18221,81 @@ pfs_auth_cleanup:
                     uint32_t bitmap_before = prosenjitfs_crc32c(
                         bitmap_probe, (uint32_t)sizeof(bitmap_probe));
                     invalid_fs.sb.block_size = invalid_sizes[i];
+                    /*
+                     * Keep each invariant separately diagnosed. The first
+                     * failing predicate is encoded in selftest_rc so CI logs
+                     * identify the exact guard without weakening coverage.
+                     */
                     if (pfs_bitmap_region_build(
                             bitmap_probe, sizeof(bitmap_probe), 0u, 1u, 0u,
-                            invalid_sizes[i]) != PROSENJITFS_EINVAL ||
-                        bitmap_before != prosenjitfs_crc32c(
-                            bitmap_probe, (uint32_t)sizeof(bitmap_probe)) ||
-                        pfs_find_free_inode(&invalid_fs, &candidate) !=
-                            PROSENJITFS_EINVAL || candidate != UINT64_MAX ||
-                        prosenjitfs_alloc_inode(&invalid_fs, &inode_candidate) !=
-                            PROSENJITFS_EINVAL || inode_candidate != 0u ||
-                        pfs_inode_bitmap_stage_unchecked(&invalid_fs, 1u, 1u) !=
-                            PROSENJITFS_EINVAL ||
-                        pfs_allocator_stage_unchecked(
-                            &invalid_fs, invalid_fs.sb.data_start, 1u, 1u) !=
-                            PROSENJITFS_EINVAL ||
-                        pfs_allocator_range_state(
-                            &invalid_fs, invalid_fs.sb.data_start, 1u, 0u) !=
-                            PROSENJITFS_EINVAL ||
-                        prosenjitfs_check_integrity_report(
-                            &invalid_fs, &integrity_report) !=
-                            PROSENJITFS_ECORRUPT ||
-                        prosenjitfs_free_blocks(&invalid_fs,
-                            invalid_fs.sb.data_start, 1u) != PROSENJITFS_EINVAL ||
-                        prosenjitfs_preallocate_blocks(
-                            &invalid_fs, invalid_fs.sb.root_inode, 0u, 1u) !=
-                            PROSENJITFS_EINVAL ||
-                        pfs_find_free_data_block(&invalid_fs, &candidate) !=
-                            PROSENJITFS_EINVAL || candidate != UINT64_MAX ||
-                        pfs_find_free_data_block_except(
-                            &invalid_fs, UINT64_MAX, &candidate) !=
-                            PROSENJITFS_EINVAL || candidate != UINT64_MAX ||
-                        pfs_find_free_data_block_excluding(
-                            &invalid_fs, UINT64_MAX, &candidate) !=
-                            PROSENJITFS_EINVAL || candidate != UINT64_MAX ||
-                        pfs_inode_block_location(
-                            &invalid_fs, 0u, &block_lba, &offset) !=
-                            PROSENJITFS_EINVAL ||
-                        block_lba != UINT64_MAX || offset != UINT32_MAX ||
-                        pfs_data_block_is_free(
-                            &invalid_fs, invalid_fs.sb.data_start) !=
-                            PROSENJITFS_EINVAL ||
-                        pfs_read_inode_unlocked(&invalid_fs, 0u, &inode) !=
-                            PROSENJITFS_EINVAL ||
-                        prosenjitfs_write_inode(&invalid_fs, 0u, &inode) !=
+                            invalid_sizes[i]) != PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2701);
+                    if (bitmap_before != prosenjitfs_crc32c(
+                            bitmap_probe, (uint32_t)sizeof(bitmap_probe)))
+                        return pfs_selftest_fail(__LINE__, -2702);
+                    if (pfs_find_free_inode(&invalid_fs, &candidate) !=
                             PROSENJITFS_EINVAL)
-                        return pfs_selftest_fail(__LINE__, -27);
+                        return pfs_selftest_fail(__LINE__, -2703);
+                    if (candidate != UINT64_MAX)
+                        return pfs_selftest_fail(__LINE__, -2704);
+                    if (prosenjitfs_alloc_inode(&invalid_fs, &inode_candidate) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2705);
+                    if (inode_candidate != 0u)
+                        return pfs_selftest_fail(__LINE__, -2706);
+                    if (pfs_inode_bitmap_stage_unchecked(
+                            &invalid_fs, 1u, 1u) != PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2707);
+                    if (pfs_allocator_stage_unchecked(
+                            &invalid_fs, invalid_fs.sb.data_start, 1u, 1u) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2708);
+                    if (pfs_allocator_range_state(
+                            &invalid_fs, invalid_fs.sb.data_start, 1u, 0u) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2709);
+                    if (prosenjitfs_check_integrity_report(
+                            &invalid_fs, &integrity_report) !=
+                            PROSENJITFS_ECORRUPT)
+                        return pfs_selftest_fail(__LINE__, -2710);
+                    if (prosenjitfs_free_blocks(&invalid_fs,
+                            invalid_fs.sb.data_start, 1u) != PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2711);
+                    if (prosenjitfs_preallocate_blocks(
+                            &invalid_fs, invalid_fs.sb.root_inode, 0u, 1u) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2712);
+                    if (pfs_find_free_data_block(&invalid_fs, &candidate) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2713);
+                    if (pfs_find_free_data_block_except(
+                            &invalid_fs, UINT64_MAX, &candidate) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2714);
+                    if (candidate != UINT64_MAX)
+                        return pfs_selftest_fail(__LINE__, -2715);
+                    if (pfs_find_free_data_block_excluding(
+                            &invalid_fs, UINT64_MAX, &candidate) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2716);
+                    if (candidate != UINT64_MAX)
+                        return pfs_selftest_fail(__LINE__, -2717);
+                    if (pfs_inode_block_location(
+                            &invalid_fs, 0u, &block_lba, &offset) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2718);
+                    if (block_lba != UINT64_MAX || offset != UINT32_MAX)
+                        return pfs_selftest_fail(__LINE__, -2719);
+                    if (pfs_data_block_is_free(
+                            &invalid_fs, invalid_fs.sb.data_start) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2720);
+                    if (pfs_read_inode_unlocked(&invalid_fs, 0u, &inode) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2721);
+                    if (prosenjitfs_write_inode(&invalid_fs, 0u, &inode) !=
+                            PROSENJITFS_EINVAL)
+                        return pfs_selftest_fail(__LINE__, -2722);
                 }
             }
             if (durable_before != prosenjitfs_crc32c(
