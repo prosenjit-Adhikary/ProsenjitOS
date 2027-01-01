@@ -95,6 +95,20 @@ int pros_ahci_probe_port(struct pros_ahci_controller *controller,
                          struct pros_block_device **block_device);
 
 /*
+ * End-to-end UEFI storage selection: resolve one direct-attach SATA path,
+ * revalidate its PCI AHCI HBA, probe only the selected port, and register the
+ * resulting stable block device. The caller then passes it to
+ * pros_storage_mount_native_root(). The controller object must have static or
+ * otherwise mount-lifetime storage; it owns the block callbacks and DMA state.
+ */
+int pros_ahci_discover_uefi_boot_device(
+    const void *device_path, uint32_t device_path_size,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ahci_pci_config_read_fn read_config32, void *read_context,
+    struct pros_ahci_controller *controller,
+    struct pros_block_device **block_device);
+
+/*
  * Shutdown is permitted only after the caller unmounts the device and
  * guarantees no block I/O can be in flight. DMA is released only after the
  * port engine is stopped and the controller can no longer access the buffers.
