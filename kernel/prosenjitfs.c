@@ -27150,6 +27150,15 @@ pfs_auth_cleanup:
 
     if (prosenjitfs_unmount(&fs) != PROSENJITFS_EINVAL)
         return pfs_selftest_fail(__LINE__, -11);
+
+    /*
+     * Crash injection is process-global test state, not mount state. The
+     * complete self-test must never leak a selected transaction stage into
+     * the real native block device that is exercised immediately afterwards
+     * by the BIOS/UEFI persistence acceptance path.
+     */
+    pfs_crash_inject_stage = 0u;
+    pfs_crash_injected = 0u;
     return PROSENJITFS_OK;
 }
 }
