@@ -2375,8 +2375,9 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
-     * A blocked user syscall must be repaired before queue publication, and
-     * an enqueue rejection must restore the original continuation exactly.
+     * The bootstrap init process remains NEW while its scheduler tasks are
+     * prepared. A process-owned user thread must not be woken/enqueued until
+     * the process's READY publication point.
      */
     static struct pros_interrupt_frame wake_frame;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
@@ -2393,23 +2394,14 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake(&probe) == 0 ||
+    if (process_state(saved_process) != PROS_PROCESS_NEW ||
+        thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
-        probe.wait_channel != &probe)
-        return -6;
-    probe.next = 0;
-    if (thread_wake(&probe) != 0 ||
-        probe.state != PROS_THREAD_READY ||
-        probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
-        probe.wait_channel != 0 ||
-        !thread_is_queued(&probe) ||
-        thread_remove_queued(&probe) != 0)
+        probe.wait_channel != &probe ||
+        probe.next || probe.prev || thread_is_queued(&probe))
         return -6;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
