@@ -1309,20 +1309,13 @@ int thread_terminate_process(struct pros_process *process) {
     }
     thread_runq_lock_release(runq_flags);
 
-    /*
-     * Process reaping admission is already closed. Snapshot the stable registry
-     * head, drop thread_registry_lock, then cancel wait queues. This preserves
-     * the global process-registry -> thread-registry lock order.
-     */
-    struct pros_thread *registry_snapshot = thread_registry;
-    thread_registry_lock_release(registry_flags);
-    for (struct pros_thread *thread = registry_snapshot; thread;
+    /* Cancel IPC pins while holding the registry lifetime guard, but never
+     * acquire process_registry_lock here: parent processes with child waiters
+     * are not eligible for exit/reap (process_has_children fails closed). */
+    for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process)
             continue;
-        if (atomic_load_explicit(&thread->blocked_wait_kind,
-                                 memory_order_acquire) == PROS_THREAD_WAIT_CHILD)
-            process_cancel_child_wait(thread);
         if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
             thread_cancel_ipc_wait(thread);
         else {
@@ -1334,6 +1327,7 @@ int thread_terminate_process(struct pros_process *process) {
                                   memory_order_release);
         }
     }
+    thread_registry_lock_release(registry_flags);
 
     /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
