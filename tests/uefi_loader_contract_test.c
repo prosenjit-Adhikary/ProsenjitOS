@@ -12,6 +12,43 @@
 } } while (0)
 
 static const void *mock_device_path;
+static struct efi_memory_descriptor exit_test_descriptors[2];
+static uint32_t mock_map_calls;
+static uint32_t mock_exit_calls;
+static uint32_t mock_exit_invalid_remaining;
+static EFI_UINTN mock_exit_keys[UEFI_EXIT_RETRIES];
+
+static EFI_STATUS EFIAPI mock_get_memory_map(
+    EFI_UINTN *size, void *buffer, EFI_UINTN *key,
+    EFI_UINTN *descriptor_size, uint32_t *version)
+{
+    uint64_t bytes = sizeof(exit_test_descriptors);
+    if (!size || !buffer || !key || !descriptor_size || !version)
+        return EFI_INVALID_PARAMETER;
+    if (*size < bytes) {
+        *size = bytes;
+        return EFI_BUFFER_TOO_SMALL;
+    }
+    memcpy(buffer, exit_test_descriptors, sizeof(exit_test_descriptors));
+    *size = bytes;
+    *key = ++mock_map_calls;
+    *descriptor_size = sizeof(struct efi_memory_descriptor);
+    *version = EFI_MEMORY_DESCRIPTOR_VERSION;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI mock_exit_boot_services(EFI_HANDLE image, EFI_UINTN key)
+{
+    (void)image;
+    if (mock_exit_calls < UEFI_EXIT_RETRIES)
+        mock_exit_keys[mock_exit_calls] = key;
+    ++mock_exit_calls;
+    if (mock_exit_invalid_remaining) {
+        --mock_exit_invalid_remaining;
+        return EFI_INVALID_PARAMETER;
+    }
+    return EFI_SUCCESS;
+}
 
 static EFI_STATUS EFIAPI mock_handle_protocol(
     EFI_HANDLE handle, struct efi_guid *guid, void **interface_out)
@@ -182,6 +219,53 @@ static int test_boot_v1_normalization(void)
     return 0;
 }
 
+static int test_exit_boot_services_retries(void)
+{
+    static uint8_t map_buffer[2u * sizeof(struct efi_memory_descriptor)];
+    static uint8_t boot_storage[UEFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
+        __attribute__((aligned(4096)));
+    struct efi_context context = {0};
+
+    make_desc(&exit_test_descriptors[0], EFI_LOADER_DATA, 0x6000u,
+              UEFI_BOOTINFO_PAGES, 0u);
+    make_desc(&exit_test_descriptors[1], EFI_CONVENTIONAL_MEMORY,
+              0x4000000u, 4096u, 0u);
+    context.image = (EFI_HANDLE)(uintptr_t)1u;
+    context.get_map = mock_get_memory_map;
+    context.exit_boot = mock_exit_boot;
+    context.map_buffer = map_buffer;
+    context.map_capacity = sizeof(map_buffer);
+    context.boot_info = boot_storage;
+    context.boot_info_phys = 0x6000u;
+    context.physical_limit = 1ULL << 36;
+    context.device_path_size = 4u;
+    context.device_path[0] = 0x7fu;
+    context.device_path[1] = 0xffu;
+    context.device_path[2] = 4u;
+    context.device_path[3] = 0u;
+
+    mock_map_calls = 0u;
+    mock_exit_calls = 0u;
+    mock_exit_invalid_remaining = 1u;
+    memset(mock_exit_keys, 0, sizeof(mock_exit_keys));
+    CHECK(efi_exit_firmware(&context) == EFI_SUCCESS);
+    CHECK(mock_map_calls == 2u && mock_exit_calls == 2u);
+    CHECK(mock_exit_keys[0] == 1u && mock_exit_keys[1] == 2u);
+    CHECK(mock_exit_keys[0] != mock_exit_keys[1]);
+
+    mock_map_calls = 0u;
+    mock_exit_calls = 0u;
+    mock_exit_invalid_remaining = UEFI_EXIT_RETRIES;
+    memset(mock_exit_keys, 0, sizeof(mock_exit_keys));
+    CHECK(efi_exit_firmware(&context) == EFI_INVALID_PARAMETER);
+    CHECK(mock_map_calls == UEFI_EXIT_RETRIES &&
+          mock_exit_calls == UEFI_EXIT_RETRIES);
+    for (uint32_t i = 0u; i < UEFI_EXIT_RETRIES; ++i)
+        CHECK(mock_exit_keys[i] == i + 1u);
+
+    return 0;
+}
+
 static int test_device_path_copy(void)
 {
     struct efi_context context = {0};
@@ -226,6 +310,7 @@ int main(void)
     CHECK(test_descriptor_classification() == 0);
     CHECK(test_boot_v1_normalization() == 0);
     CHECK(test_device_path_copy() == 0);
-    puts("UEFI loader Boot v1 descriptor/device-path contract tests passed");
+    CHECK(test_exit_boot_services_retries() == 0);
+    puts("UEFI loader Boot v1, descriptor/device-path and ExitBootServices contract tests passed");
     return 0;
 }
