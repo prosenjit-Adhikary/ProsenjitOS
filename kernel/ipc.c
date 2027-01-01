@@ -69,7 +69,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     ++channel->count;
     if (channel->waiter_count) {
         struct pros_thread *waiter = channel->waiters[0];
-        if (thread_wake(waiter) == 0) {
+        int wake_rc = thread_wake(waiter);
+        if (wake_rc == 0) {
             for (uint32_t i = 1u; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1u] = channel->waiters[i];
             channel->waiters[--channel->waiter_count] = 0;
@@ -78,7 +79,9 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
              * The receiver releases it only after the resumed receive retry,
              * or teardown cancels it if the process exits first.
              */
-        }
+        } else if (wake_rc < 0) {
+            /* A rejected wake leaves the registered waiter untouched. */
+        } /* wake_rc == 1: deferred until a valid CPL3 frame is published. */
     }
     ipc_unlock(channel, flags);
     return PROSENJIT_IPC_OK;
@@ -257,7 +260,10 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel)
         channel->waiters[--channel->waiter_count] = 0;
     }
     ipc_unlock(channel, flags);
-    if (rc != 0) return PROSENJIT_IPC_EINVAL;
-    /* The receiver owns the waiter pin until its receive retry completes. */
+    if (rc < 0) return PROSENJIT_IPC_EINVAL;
+    /*
+     * rc == 1 means the wake is safely deferred until syscall-frame
+     * publication; retain the waiter in the channel for scheduler retry.
+     */
     return PROSENJIT_IPC_OK;
 }
