@@ -39,7 +39,7 @@ class ManifestToolTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--image", str(self.image),
              "--private-key", str(self.key), "--key-id", self.key_id,
-             "--artifact-id", "00112233445566778899aabbccddeeff",
+             "--artifact-id", "50524f53454e4a49544f53494e495401",
              "--held-capabilities", "0x03", "--delegable-capabilities", "0x04",
              "--syscalls", "0x09", "--release-sequence", "7",
              "--output", str(self.output), *extra],
@@ -57,7 +57,7 @@ class ManifestToolTests(unittest.TestCase):
                          (len(self.payload), 1, 0, 7))
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
-        self.assertEqual(manifest[92:108], bytes.fromhex("00112233445566778899aabbccddeeff"))
+        self.assertEqual(manifest[92:108], bytes.fromhex("50524f53454e4a49544f53494e495401"))
         self.assertEqual(struct.unpack_from("<III", manifest, 108), (0x03, 0x04, 0x09))
         self.assertEqual(manifest[120:128], b"\0" * 8)
         self.assertEqual(len(manifest[128:]), 64)
@@ -104,7 +104,7 @@ class ManifestToolTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def test_rejects_key_id_not_bound_to_public_key(self):
-        wrong_id = "00112233445566778899aabbccddeeff"
+        wrong_id = "50524f53454e4a49544f53494e495401"
         if wrong_id == self.key_id:
             wrong_id = "ffeeddccbbaa99887766554433221100"
         result = self.run_tool("--key-id", wrong_id)
