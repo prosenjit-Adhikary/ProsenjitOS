@@ -29,3 +29,6 @@ grep -Fq 'pros_boot_v1_decode_bios_edd_path_locator' "$PARSER"
 grep -Fq 'BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)' "$ROOT/.github/workflows/build.yml"
 
 echo "ProsenjitOS: boot architecture/documentation contract passed"
+grep -Fq 'PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1' "$ABI"
+grep -Fq 'pros_boot_v1_decode_uefi_path_locator' "$PARSER"
+grep -Fq 'UEFI device-path handoff payload' "$DOC"

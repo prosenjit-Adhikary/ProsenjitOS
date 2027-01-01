@@ -50,6 +50,22 @@ static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
     refresh_edd_path_checksum(p);
 }
 
+
+static void make_valid_uefi_path(struct pros_boot_v1_uefi_path_locator *p)
+{
+    static const uint8_t path[] = {
+        1u, 2u, 4u, 0u,       /* bounded hardware node */
+        0x7fu, 0xffu, 4u, 0u  /* End Entire */
+    };
+    memset(p, 0, sizeof(*p) + sizeof(path));
+    p->magic = PROSENJIT_BOOT_UEFI_PATH_MAGIC;
+    p->size = (uint16_t)(sizeof(*p) + sizeof(path));
+    p->version = 1u;
+    p->source = PROSENJIT_BOOT_DEVICE_SOURCE_UEFI;
+    p->path_size = sizeof(path);
+    memcpy(p->path_bytes, path, sizeof(path));
+}
+
 static void make_rsdp_v0(uint8_t rsdp[20])
 {
     memset(rsdp, 0, 20u);
@@ -137,6 +153,36 @@ int main(void)
     make_valid();
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     CHECK(view.header->mmap_count == 2u && view.modules == 0 && view.boot_device == 0);
+
+    /* UEFI device paths are copied opaque bytes with strict node framing. */
+    make_valid();
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        struct pros_boot_v1_uefi_path_locator *p =
+            (struct pros_boot_v1_uefi_path_locator *)(block + 176u);
+        const struct pros_boot_v1_uefi_path_locator *decoded = 0;
+        make_valid_uefi_path(p);
+        h->boot_device_offset = 176u;
+        h->boot_device_size = sizeof(*p) + p->path_size;
+        h->boot_device_kind = PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1;
+        h->total_size = 200u;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_decode_uefi_path_locator(
+                  view.boot_device, h->boot_device_size, &decoded) == 0);
+        CHECK(decoded == (const struct pros_boot_v1_uefi_path_locator *)view.boot_device);
+        p->path_bytes[6] = 3u; /* malformed End Entire length */
+        CHECK(pros_boot_v1_decode_uefi_path_locator(
+                  p, h->boot_device_size, &decoded) != 0);
+        make_valid_uefi_path(p);
+        p->path_bytes[5] = 1u; /* End Instance is ambiguous and rejected */
+        CHECK(pros_boot_v1_decode_uefi_path_locator(
+                  p, h->boot_device_size, &decoded) != 0);
+        make_valid_uefi_path(p);
+        p->flags = 1u;
+        CHECK(pros_boot_v1_decode_uefi_path_locator(
+                  p, h->boot_device_size, &decoded) != 0);
+    }
+
 
     /* The handoff block is early-dereferenced below 1 GiB, but a framebuffer
      * may live above that window when it remains within CPU MAXPHYADDR. */
