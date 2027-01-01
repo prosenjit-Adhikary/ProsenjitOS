@@ -295,9 +295,8 @@ int main(void)
         CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
-        uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
-        uefi->path_bytes[12u + 6u + 4u] = 0u;
-        uefi_fake.class_word = 0x01010E00u; /* Primary channel in native mode. */
+        uefi = make_uefi_locator(storage, sizeof(storage), 1u, 0u, 0u);
+        uefi_fake.class_word = 0x01010E00u; /* Secondary channel in native mode. */
         uefi_device.prog_if = 0x0Eu;
         CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
