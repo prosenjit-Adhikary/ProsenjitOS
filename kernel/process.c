@@ -810,6 +810,7 @@ int process_init(struct pros_process *process,
     atomic_init(&process->quarantined, 0u);
     atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
     atomic_init(&process->execution_authority_valid, 0u);
+    atomic_init(&process->staged, 0u);
     process->delegable_capability_policy = 0u;
     process->delegable_syscall_policy = 0u;
     process->quarantine_previous_state = 0;
