@@ -2609,3 +2609,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Extended `pros_init_manifest_snapshot_selftest()` to issue and clear an unconsumed token twice, verify the handle is zeroed, reuse the released token slot, and consume/release a new token successfully. The production ownership contract is unchanged; this tests cleanup and slot reuse.
 - Active candidate is PR #1033, branch `feat/native-app-loader-acceptance-final3-20270101`. This log entry is source-audit evidence only; no compiler, QEMU, UEFI, BIOS, SMP or production-link PASS is claimed until exact-head workflows complete.
 - Firmware-to-kernel verified boot remains a separate, incomplete architecture stage: there is no native UEFI application/ExitBootServices producer, firmware Secure Boot integration, TPM measured-boot chain, persistent hardware-backed anti-rollback, or signed recovery path. The signed `/init` manifest does not authenticate preceding boot stages.
+
+
+## 2027-01-01 — Wire authorization snapshot cleanup self-test into kernel boot
+
+- Verified the snapshot lifecycle self-test was only defined under `PROSENJIT_TEST_BOOT` and had no call site. Added `init_manifest.h` to `kernel/kernel.c` and invoke `pros_init_manifest_snapshot_selftest(&init_process)` after `process_selftest()` completes and the boot process has been re-registered.
+- The test-boot path now halts with an explicit serial diagnostic if unconsumed-token clear, snapshot release, idempotent double clear, authorization-slot reuse or subsequent token consumption fails. Production selector-off builds do not include this test invocation.
+- Source check confirms `process_authorization_retain()` validates the registered process by PID and rejects only DEAD/ZOMBIE/reaping states; the restored boot `init_process` is a valid test target at this location. Exact-head Build/Boot must still compile and reach the PASS marker; this entry alone does not claim runtime success.
