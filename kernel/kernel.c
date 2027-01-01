@@ -100,6 +100,7 @@ static volatile uint8_t health_previous_crash_pending;
 static volatile uint32_t exception_dispatch_active;
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
+static volatile uint8_t *kernel_rootfs_syscall_marker;
 
 /* Static storage keeps SMP teardown fixtures alive until every AP drops its
  * current-thread, TSS RSP0 and deferred stack-release ownership. */
@@ -124,6 +125,8 @@ static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
 static uint8_t native_storage_boot;
+/* TEST_BOOT sets this only after a persistent-root file fixture is seeded. */
+static uint8_t native_rootfs_syscall_fixture_ready;
 /* The first signed native process and its thread outlive kernel_main's stack. */
 #ifndef PROSENJIT_TEST_BOOT
 static struct pros_process native_init_process;
@@ -3086,6 +3089,18 @@ void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 exit restored kernel GS/FS state; user entry count = ");
     serial_hex64(pros_segment_state_user_entry_count());
     serial_write("\n");
+    if (native_rootfs_syscall_fixture_ready) {
+        uint8_t stage = kernel_rootfs_syscall_marker
+            ? __atomic_load_n(kernel_rootfs_syscall_marker, __ATOMIC_ACQUIRE)
+            : 0u;
+        if (stage != 0xA5u) {
+            serial_write("ProsenjitOS: ERROR CPL3 persistent RootFS syscall acceptance failed at stage=");
+            serial_hex64(stage);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed\n");
+    }
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -4061,7 +4076,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t slot_base = stack_base - PROSENJIT_PAGE_SIZE;
         uint64_t flags = 0u;
         int stack_pages_valid = 1;
-        for (uint32_t page = 0; page < 4u; ++page) {
+        for (uint32_t page = 0; page < 8u; ++page) {
             if (paging_translate(stack_base + (uint64_t)page * PROSENJIT_PAGE_SIZE) !=
                 guard_thread->kernel_stack_pages[page]) stack_pages_valid = 0;
         }
@@ -4073,7 +4088,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             !(flags & PROSENJIT_PAGE_NX) ||
             (flags & PROSENJIT_PAGE_USER) != 0u ||
             paging_translate(stack_base + guard_thread->kernel_stack_size -
-                             PROSENJIT_PAGE_SIZE) != guard_thread->kernel_stack_pages[3]) {
+                             PROSENJIT_PAGE_SIZE) != guard_thread->kernel_stack_pages[7]) {
             serial_write("ProsenjitOS: ERROR kernel stack guard-page mapping failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -4951,6 +4966,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 native_storage_fail("initial process root/cwd attachment", attach_rc);
             }
         }
+#ifdef PROSENJIT_TEST_BOOT
+        /*
+         * Seed a process-owned file on the real persistent ProsenjitFS root.
+         * The CPL3 fixture below consumes it through the public syscall ABI;
+         * ISO/initramfs boots deliberately leave the feature flag clear.
+         */
+        {
+            static const uint8_t syscall_seed[] = { 'r', 'o', 'o', 't', 'f', 's' };
+            if (!init_process.fs_identity_valid ||
+                vfs_kernel_chown(init_process.root_mount, "/",
+                    init_process.fs_uid, init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount, "/", 0700u) !=
+                    PROS_VFS_OK ||
+                vfs_kernel_file_open(init_process.root_mount,
+                    "/rootfs-syscall-test.txt",
+                    PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
+                    &native_file) != PROS_VFS_OK) {
+                native_storage_fail("RootFS syscall acceptance fixture root permissions/open", -31);
+            }
+            done = 0u;
+            native_rc = vfs_file_write(&native_file, syscall_seed,
+                                       sizeof(syscall_seed), &done);
+            if (native_rc != PROS_VFS_OK || done != sizeof(syscall_seed) ||
+                vfs_file_truncate(&native_file, sizeof(syscall_seed)) !=
+                    PROS_VFS_OK) {
+                (void)vfs_file_close(&native_file);
+                native_storage_fail("RootFS syscall acceptance fixture seed", -32);
+            }
+            if (vfs_file_close(&native_file) != PROS_VFS_OK ||
+                vfs_kernel_chown(init_process.root_mount,
+                    "/rootfs-syscall-test.txt", init_process.fs_uid,
+                    init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount,
+                    "/rootfs-syscall-test.txt", 0600u) != PROS_VFS_OK ||
+                vfs_kernel_mkdir(init_process.root_mount,
+                    "/rootfs-no-search") != PROS_VFS_OK ||
+                vfs_kernel_chown(init_process.root_mount,
+                    "/rootfs-no-search", init_process.fs_uid,
+                    init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount,
+                    "/rootfs-no-search", 0600u) != PROS_VFS_OK) {
+                native_storage_fail("RootFS syscall acceptance fixture metadata/search denial", -33);
+            }
+            native_rootfs_syscall_fixture_ready = 1u;
+        }
+#endif
 
         {
             struct pros_vfs_mount *process_mount = 0;
@@ -5797,6 +5858,50 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    if (native_rootfs_syscall_fixture_ready) {
+        static const char syscall_path[] = "rootfs-syscall-test.txt";
+        static const char syscall_create_path[] = "rootfs-syscall-created.txt";
+        static const char syscall_chdir[] = "/";
+        static const char syscall_dir_path[] = "/";
+        static const char syscall_original[] = "rootfs";
+        static const char syscall_suffix[] = "-io";
+        static const char syscall_create_payload[] = "new";
+        static const char syscall_missing_path[] = "rootfs-syscall-missing.txt";
+        static const char syscall_no_search_path[] = "rootfs-no-search";
+        static const char syscall_mutation_dir[] = "rootfs-syscall-dir";
+        static const char syscall_mutation_abs_dir[] = "/rootfs-syscall-dir";
+        static const char syscall_mutation_file[] = "rootfs-syscall-dir/child.txt";
+        static const char syscall_mutation_rel_file[] = "child.txt";
+        volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
+        fixture[112] = 1u;
+        for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
+            fixture[128u + i] = (uint8_t)syscall_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_original); ++i)
+            fixture[160u + i] = (uint8_t)syscall_original[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_suffix); ++i)
+            fixture[176u + i] = (uint8_t)syscall_suffix[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_chdir); ++i)
+            fixture[192u + i] = (uint8_t)syscall_chdir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_create_path); ++i)
+            fixture[224u + i] = (uint8_t)syscall_create_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_create_payload); ++i)
+            fixture[256u + i] = (uint8_t)syscall_create_payload[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_dir_path); ++i)
+            fixture[300u + i] = (uint8_t)syscall_dir_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_missing_path); ++i)
+            fixture[384u + i] = (uint8_t)syscall_missing_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_no_search_path); ++i)
+            fixture[416u + i] = (uint8_t)syscall_no_search_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_dir); ++i)
+            fixture[1024u + i] = (uint8_t)syscall_mutation_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_abs_dir); ++i)
+            fixture[1056u + i] = (uint8_t)syscall_mutation_abs_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_file); ++i)
+            fixture[1088u + i] = (uint8_t)syscall_mutation_file[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_rel_file); ++i)
+            fixture[1120u + i] = (uint8_t)syscall_mutation_rel_file[i];
+    }
+
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
@@ -5852,6 +5957,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     kernel_user_handoff_probe_counter = user_handoff_counter;
     kernel_user_handoff_worker_marker =
         (volatile uint8_t *)(uintptr_t)user_data_page + 8u;
+    kernel_rootfs_syscall_marker =
+        (volatile uint8_t *)(uintptr_t)user_data_page + 120u;
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {

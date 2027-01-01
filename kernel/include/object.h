@@ -17,6 +17,7 @@
 #define PROS_OBJECT_DEVICE PROSENJIT_OBJECT_DEVICE
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
+#define PROS_OBJECT_DIRECTORY PROSENJIT_OBJECT_DIRECTORY
 
 struct pros_object;
 typedef void (*pros_object_destroy_fn)(struct pros_object *object);

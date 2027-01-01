@@ -1051,16 +1051,31 @@ int process_chdir(struct pros_process *process, const char *path)
     struct pros_vfs_vnode *target = 0;
     struct pros_vfs_vnode *old_owned_cwd = 0;
     uint64_t flags;
-    int rc = -1;
+    uint8_t namespace_locked = 0u;
+    int rc;
 
-    if (!process || !path || process_current() != process ||
-        process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
-        return -1;
+    if (!process || !path)
+        return PROS_VFS_EINVAL;
+    if (process_current() != process)
+        return PROS_VFS_EPERM;
+    if (process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
+        return PROS_VFS_EPERM;
 
-    if (vfs_process_path_lookup(mount, root, cwd, path, &target) != PROS_VFS_OK ||
-        !target || target->type != PROS_VFS_NODE_DIRECTORY)
+    /*
+     * This resolver preserves ENOENT/ENOTDIR and checks execute/search on the
+     * final directory while the VFS namespace mutation gate is still held.
+     */
+    rc = vfs_process_chdir_lookup(mount, root, cwd, path, &target);
+    if (rc != PROS_VFS_OK)
         goto out;
+    namespace_locked = 1u;
 
+    /*
+     * Keep namespace admission through the process-registry commit. This
+     * serializes the final root/permission validation with rename/chmod and
+     * prevents the resolved directory moving outside process_root pre-commit.
+     */
+    rc = PROS_VFS_EBUSY;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
@@ -1069,21 +1084,126 @@ int process_chdir(struct pros_process *process, const char *path)
         old_owned_cwd = process->cwd_vnode;
         process->cwd_vnode = target;
         target = 0; /* Transfer the lookup's owned vnode reference to process. */
-        rc = 0;
+        rc = PROS_VFS_OK;
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 
+    vfs_process_chdir_lookup_end(mount);
+    namespace_locked = 0u;
     if (old_owned_cwd && vfs_vnode_put(old_owned_cwd) != PROS_VFS_OK)
-        rc = -1;
+        rc = PROS_VFS_EIO;
 
 out:
-    if (target)
-        (void)vfs_vnode_put(target);
-    if (cwd)
-        (void)vfs_vnode_put(cwd);
-    if (root)
-        (void)vfs_vnode_put(root);
+    if (namespace_locked)
+        vfs_process_chdir_lookup_end(mount);
+    if (target && vfs_vnode_put(target) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (cwd && vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (root && vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
     return rc;
+}
+
+
+int process_dir_open(struct pros_process *process, const char *path,
+                     struct pros_vfs_dir *dir)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !path || !dir || process_current() != process)
+        return -1;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != 0)
+        return rc;
+
+    rc = vfs_process_dir_open(mount, root, cwd, path, dir);
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_dir_close(dir);
+        rc = -1;
+    }
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_dir_close(dir);
+        rc = -1;
+    }
+    return rc;
+}
+
+int process_file_open(struct pros_process *process, const char *path,
+                      uint32_t flags, struct pros_vfs_file *file)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !path || !file || process_current() != process)
+        return -1;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != 0)
+        return rc;
+
+    rc = vfs_process_file_open(mount, root, cwd, path, flags, file);
+    /* The open file owns its own vnode reference; context refs are temporary. */
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_file_close(file);
+        rc = -1;
+    }
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_file_close(file);
+        rc = -1;
+    }
+    return rc;
+}
+
+
+static int process_rooted_namespace_mutate(struct pros_process *process,
+                                            const char *path,
+                                            uint32_t operation)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !path || process_current() != process)
+        return -1;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != 0)
+        return rc;
+
+    if (operation == 1u)
+        rc = vfs_process_mkdir(mount, root, cwd, path);
+    else if (operation == 2u)
+        rc = vfs_process_unlink(mount, root, cwd, path);
+    else if (operation == 3u)
+        rc = vfs_process_rmdir(mount, root, cwd, path);
+    else
+        rc = PROS_VFS_EINVAL;
+
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    return rc;
+}
+
+int process_mkdir(struct pros_process *process, const char *path)
+{
+    return process_rooted_namespace_mutate(process, path, 1u);
+}
+
+int process_unlink(struct pros_process *process, const char *path)
+{
+    return process_rooted_namespace_mutate(process, path, 2u);
+}
+
+int process_rmdir(struct pros_process *process, const char *path)
+{
+    return process_rooted_namespace_mutate(process, path, 3u);
 }
 
 int process_set_state(struct pros_process *process, uint32_t state)

@@ -8,6 +8,7 @@
 
 struct pros_vfs_mount;
 struct pros_vfs_vnode;
+struct pros_vfs_file;
 
 /* RETRYABLE keeps process admission closed after a bounded CPU-quiescence timeout. */
 enum pros_process_reap_state {
@@ -88,6 +89,16 @@ int process_attach_published_root(struct pros_process *process);
 /* Return owned root/cwd vnode references; caller must put both exactly once. */
 /* Change cwd using the current process identity and its root-bounded VFS view. */
 int process_chdir(struct pros_process *process, const char *path);
+/* Open a directory in the current process root/cwd; caller owns dir storage. */
+struct pros_vfs_dir;
+int process_dir_open(struct pros_process *process, const char *path,
+                     struct pros_vfs_dir *dir);
+/* Open an existing file in the current process root/cwd; caller owns file storage. */
+int process_file_open(struct pros_process *process, const char *path,
+                      uint32_t flags, struct pros_vfs_file *file);
+int process_mkdir(struct pros_process *process, const char *path);
+int process_unlink(struct pros_process *process, const char *path);
+int process_rmdir(struct pros_process *process, const char *path);
 int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_mount **mount_out,
                                 struct pros_vfs_vnode **root_out,

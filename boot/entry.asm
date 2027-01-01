@@ -469,10 +469,11 @@ user_test_entry:
     mov rdi, r12
     mov rax, 3
     int 0x80
-    mov rbx, 0xFFFFFFFFFFFFFFF6
+    mov rbx, 0xFFFFFFFFFFFFFFF7
     cmp rax, rbx
     jne .user_halt
 
+.skip_rootfs_file_syscalls:
     ; AP user workers can publish the shared marker before this BSP
     ; thread resumes. Require both worker startup and two real scheduler-
     ; counted CPL3->CPL3 handoffs before completing the user-mode test.
@@ -495,7 +496,7 @@ user_test_entry:
     ; scenario is intentionally not entered.
     mov r13, [r14 + 40]
     test r13, r13
-    jz .finish_user_test
+    jz .skip_smp_ipc_test
 
     ; Block on a separate channel. The kernel publishes +48 only after this
     ; thread is registered as a waiter; the AP sender then wakes this receiver.
@@ -534,6 +535,379 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .user_halt
+
+.skip_smp_ipc_test:
+    ; Persistent native-root fixture: exercise the filesystem ABI from
+    ; CPL3 only when TEST_BOOT seeded the process-owned file on ProsenjitFS.
+    cmp byte [r14 + 112], 1
+    jne .finish_user_test
+
+    mov byte [r14 + 120], 1 ; stage 1: chdir
+    ; CHDIR to the process root, then open the seeded file by relative path.
+    mov rax, 9
+    lea rdi, [r14 + 192]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    ; A regular file cannot become the process cwd.
+    mov byte [r14 + 120], 2 ; stage 2: reject non-directory cwd
+    mov rax, 9
+    lea rdi, [r14 + 128]
+    int 0x80
+    cmp rax, -20                 ; PROSENJIT_SYSCALL_ENOTDIR
+    jne .rootfs_syscall_fail
+
+    ; A missing path preserves ENOENT instead of collapsing to EPERM.
+    mov rax, 9
+    lea rdi, [r14 + 384]
+    int 0x80
+    cmp rax, -2                  ; PROSENJIT_SYSCALL_ENOENT
+    jne .rootfs_syscall_fail
+
+    ; A directory without execute/search permission cannot become cwd.
+    mov rax, 9
+    lea rdi, [r14 + 416]
+    int 0x80
+    cmp rax, -13                 ; PROSENJIT_SYSCALL_EPERM
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 3 ; stage 3: open/read seeded file
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; PROSENJIT_OPEN_READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+
+    ; Read the exact seeded bytes and compare the contents.
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 320]
+    mov rdx, 6
+    int 0x80
+    cmp rax, 6
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 320], 0x746F6F72 ; "root"
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 324], 0x7366     ; "fs"
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 3 ; stage 3: enforce read-only handle rights
+    ; A read-only handle must not grant write authority.
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 176]
+    mov rdx, 3
+    int 0x80
+    cmp rax, -9                  ; Capability mismatch is reported as EBADF.
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 4 ; stage 4: append
+    ; Append "-io" through an append-only write-capable open.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 18                 ; WRITE | APPEND
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 176]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 5 ; stage 5: verify append contents
+    ; Reopen and verify the full nine-byte result, including append ordering.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 336]
+    mov rdx, 9
+    int 0x80
+    cmp rax, 9
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 336], 0x746F6F72 ; "root"
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 340], 0x692D7366 ; "fs-i"
+    jne .rootfs_syscall_fail
+    cmp byte [r14 + 344], 'o'
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 6 ; stage 6: create/write file
+    ; Create a new process-root-relative file, write it, and read it back.
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 10                 ; WRITE | CREATE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 256]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 7 ; stage 7: verify created file
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 1                  ; READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 352]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 352], 0x0077656E ; "new"
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 8 ; stage 8: enumerate root directory
+    ; Enumerate the process root. A failed user copy must not consume a dirent.
+    mov rax, 13
+    lea rdi, [r14 + 300]
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 14
+    mov rdi, r15
+    xor rsi, rsi
+    int 0x80
+    cmp rax, -14               ; NULL dirent pointer -> EFAULT
+    jne .rootfs_syscall_fail
+    mov rax, 14
+    mov rdi, r15
+    lea rsi, [r14 + 512]
+    int 0x80
+    cmp rax, 1
+    jne .rootfs_syscall_fail
+    mov eax, [r14 + 512 + 256]
+    cmp eax, 1
+    je .rootfs_dirent_type_valid
+    cmp eax, 2
+    jne .rootfs_syscall_fail
+.rootfs_dirent_type_valid:
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 9 ; stage 9: invalid flags/pointers
+    ; Invalid open flags and NULL user pointers fail with ABI errno values.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    xor esi, esi
+    int 0x80
+    cmp rax, -22
+    jne .rootfs_syscall_fail
+    mov rax, 10
+    xor edi, edi
+    mov esi, 1
+    int 0x80
+    cmp rax, -14
+    jne .rootfs_syscall_fail
+
+
+    ; Exercise mkdir/unlink/rmdir using a separate process-rooted directory.
+    mov byte [r14 + 120], 10 ; stage 10: namespace create and type checks
+    mov rax, 17
+    lea rdi, [r14 + 1024]        ; rootfs-syscall-dir
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 17
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -17                 ; EEXIST
+    jne .rootfs_syscall_fail
+    mov rax, 18
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -21                 ; EISDIR
+    jne .rootfs_syscall_fail
+
+    ; Create a nested file from the process root and verify non-empty rmdir.
+    mov rax, 10
+    lea rdi, [r14 + 1088]        ; rootfs-syscall-dir/child.txt
+    mov rsi, 10                  ; WRITE | CREATE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 256]         ; "new"
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -39                 ; ENOTEMPTY
+    jne .rootfs_syscall_fail
+
+    ; Switch cwd into the new directory; all subsequent child paths are relative.
+    mov byte [r14 + 120], 11 ; stage 11: relative path, seek and truncate
+    mov rax, 9
+    lea rdi, [r14 + 1024]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    ; The current directory (and its ancestor) cannot be removed while it is cwd.
+    mov rax, 19
+    lea rdi, [r14 + 1056]        ; /rootfs-syscall-dir
+    int 0x80
+    cmp rax, -16                 ; EBUSY
+    jne .rootfs_syscall_fail
+
+    mov rax, 10
+    lea rdi, [r14 + 1120]        ; child.txt relative to cwd
+    mov rsi, 3                   ; READ | WRITE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+
+    mov rax, 15                  ; FILE_SEEK(handle, absolute offset)
+    mov rdi, r15
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 1200], 0x0077656E ; "new"
+    jne .rootfs_syscall_fail
+
+    mov rax, 16                  ; FILE_TRUNCATE(handle, size=2)
+    mov rdi, r15
+    mov esi, 2
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 15
+    mov rdi, r15
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 2
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 1200], 0x656E ; "ne"
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov rax, 18                  ; UNLINK child.txt relative to cwd
+    lea rdi, [r14 + 1120]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19                  ; still cannot remove current cwd
+    lea rdi, [r14 + 1056]
+    int 0x80
+    cmp rax, -16                 ; EBUSY
+    jne .rootfs_syscall_fail
+
+    mov rax, 9                   ; return to process root
+    lea rdi, [r14 + 192]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19                  ; RMDIR rootfs-syscall-dir
+    lea rdi, [r14 + 1024]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -2                  ; ENOENT after successful removal
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 0xA5 ; all persistent-root syscall checks passed
+.rootfs_syscall_fail:
+    jmp .finish_user_test
 
 .finish_user_test:
     mov rax, 2
