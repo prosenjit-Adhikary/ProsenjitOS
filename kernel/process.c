@@ -1828,13 +1828,21 @@ spawn_finish:
         rc = -9;
         goto rollback_spawn;
     }
+    /*
+     * Publication and run-queue admission are one registry transaction.
+     * A competing PID lookup or scheduler process-current commit cannot
+     * observe READY until enqueue has succeeded.
+     */
     atomic_store_explicit(&slot->process.spawn_staged, 0u, memory_order_release);
     __atomic_store_n(&slot->process.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
-    pros_ticket_lock_release(&process_registry_lock, flags);
     if (thread_enqueue(&slot->thread) != 0) {
+        __atomic_store_n(&slot->process.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
+        atomic_store_explicit(&slot->process.spawn_staged, 1u, memory_order_release);
+        pros_ticket_lock_release(&process_registry_lock, flags);
         rc = -10;
         goto rollback_spawn;
     }
+    pros_ticket_lock_release(&process_registry_lock, flags);
 
     *pid_out = slot->pid;
     vfs_exec_snapshot_release(&slot->image_snapshot);
