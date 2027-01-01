@@ -1762,6 +1762,19 @@ release_vnode:
     goto out;
 }
 
+static int vfs_process_exec_open_ctx(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file,
+    const struct pros_vfs_credentials *auth)
+{
+    return vfs_process_open_ctx(mount, process_root, process_cwd, path, file,
+        auth, PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE,
+        PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+}
+
 int vfs_process_exec_open(struct pros_vfs_mount *mount,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
