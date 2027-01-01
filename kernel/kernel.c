@@ -3902,7 +3902,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: authorized ELF loader mapped only verified snapshot and unloaded to EMPTY\n");
+        serial_write("ProsenjitOS: authorized ELF loader verified snapshot, unload, and POISONED rollback recovery passed\n");
     }
 #endif
 #if defined(PROSENJIT_TEST_BOOT)
