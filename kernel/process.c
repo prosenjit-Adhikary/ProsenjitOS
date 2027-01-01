@@ -2561,8 +2561,12 @@ static int process_selftest_run(void)
      * Internal authorization may retain the exact unpublished staged child,
      * while ordinary PID lookup must continue to hide it.
      */
-    if (process_authorization_retain(&staged) != 0 ||
-        __atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+    if (process_authorization_retain(&staged) != 0) {
+        staged_error = -25;
+        goto staged_cleanup;
+    }
+    if (__atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        (void)object_release(&staged.object);
         staged_error = -25;
         goto staged_cleanup;
     }
