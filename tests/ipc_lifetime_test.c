@@ -7,6 +7,7 @@
 #include "thread.h"
 
 static struct pros_thread test_thread;
+static _Atomic int defer_next_wake;
 
 struct pros_thread *thread_current(void) { return &test_thread; }
 
@@ -24,6 +25,8 @@ int thread_block(void *channel)
 
 int thread_wake(struct pros_thread *thread)
 {
+    if (atomic_exchange_explicit(&defer_next_wake, 0, memory_order_acq_rel))
+        return 1;
     uint32_t expected = PROS_THREAD_BLOCKED;
     if (!thread ||
         !__atomic_compare_exchange_n(&thread->state, &expected,
@@ -192,6 +195,37 @@ int main(void)
         __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
         return 4;
+
+    /*
+     * A deferred CPL3 wake (frame not published yet) must retain FIFO waiter
+     * ownership and the object pin. Once the scheduler retries with a valid
+     * frame, the waiter is dequeued exactly once.
+     */
+    test_thread.state = PROS_THREAD_RUNNING;
+    test_thread.wait_channel = 0;
+    test_thread.blocked_object = 0;
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK)
+        return 5;
+    atomic_store_explicit(&defer_next_wake, 1, memory_order_release);
+    if (ipc_channel_send(&channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        test_thread.state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u || channel.waiters[0] != &test_thread ||
+        test_thread.blocked_object != &channel.object ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return 5;
+    if (ipc_channel_wake_one(&channel) != PROSENJIT_IPC_OK ||
+        test_thread.state != PROS_THREAD_READY ||
+        channel.waiter_count != 0u || test_thread.blocked_object != &channel.object ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return 5;
+    test_thread.state = PROS_THREAD_RUNNING;
+    test_thread.wait_channel = 0;
+    if (ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(payload) ||
+        object_release(&channel.object) != 0)
+        return 5;
 
     /* A failed wake must leave the waiter and its pin available for cancellation. */
     test_thread.state = PROS_THREAD_RUNNING;
