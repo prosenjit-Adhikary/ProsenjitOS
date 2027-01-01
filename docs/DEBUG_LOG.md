@@ -2634,3 +2634,9 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - Root cause: `thread_wake()` returned success (0) when it deferred a blocked syscall wake because the CPL3 frame was not yet published. `ipc_channel_send()` interpreted every zero as a completed enqueue and removed the waiter from the channel. The scheduler's retry therefore no longer had a registered IPC waiter to wake.
 - Correction: deferred `thread_wake()` now returns a distinct positive result (1); IPC send/wake-one retain the waiter on that result and remove it only after a real enqueue (0). When the scheduler publishes a valid USER frame, it retries IPC through `ipc_channel_wake_one()`, preserving channel waiter ownership and the waiter pin until receive retry. Added an explicit boot regression assertion for the pending-wake flag.
 - Changes are in commits `eaca42d7e48a65e00dde1a983de1112086cf3e66`, `5e58f5bc359b7adebeb56bf42a71e7612ab0b366`, `c48d6601307ee90c6b3afc56e7c641e57a91d11c`, and `b68136e4ae343d69c904b86bc8e11e0c43a4ed05`. Exact-head Build/Boot and Security Architecture validation are required; no QEMU pass is claimed yet.
+
+## 2027-01-01 — Production trust-store self-test symbol leak
+
+- Exact production-link validation in the related v2 manifest branch identified pros_init_trust_store_selftest as a test-only symbol that was not guarded by PROSENJIT_TEST_BOOT. Its only call site was already guarded.
+- Wrapped the self-test definition and public declaration in #if defined(PROSENJIT_TEST_BOOT) on this branch as well. Production trust lookup behavior is unchanged.
+- Exact-head production-link and Build/Boot validation are required; no pass is claimed before the rerun.
