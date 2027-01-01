@@ -186,6 +186,25 @@ while IFS= read -r source; do
     esac
 done < <(grep -RIlF --include='*.c' 'pci_get_bar_quiesced(' "$ROOT/kernel")
 
+proof_guard="$(extract_function "$PCI" pci_get_bar_quiesced)"
+for invariant in \
+    'proof->bus != device->bus' \
+    'proof->slot != device->slot' \
+    'proof->function != device->function' \
+    'proof->ownership_claimed != 1u' \
+    'proof->bus_master_disabled != 1u' \
+    'proof->device_halted != 1u' \
+    'pci_get_bar_transaction(device, bar_index, bar)'; do
+    grep -Fq "$invariant" <<<"$proof_guard" || {
+        echo "public BAR sizing API does not enforce explicit quiescence proof: $invariant" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Fc 'pci_get_bar_transaction(' "$PCI")" -eq 2 ]] || {
+    echo "private BAR transaction must be reachable only through the proof-checking wrapper and its definition" >&2
+    exit 1
+}
+
 xhci_sizing_calls="$(grep -Fc 'pci_get_bar_quiesced(' "$XHCI")"
 [[ "$xhci_sizing_calls" -eq 1 ]] || {
     echo "xHCI must have exactly one sizing call, in its post-halt finalizer" >&2
