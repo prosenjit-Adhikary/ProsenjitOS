@@ -614,13 +614,23 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     return 0;
 
 rollback:
-    while (mapped != 0u) {
-        --mapped;
-        paging_unmap_page(stack_base + (uint64_t)mapped * PROSENJIT_PAGE_SIZE);
+    /*
+     * Publish every allocated frame into caller-owned cleanup state before
+     * returning. Successfully mapped pages remain mapped; allocated pages
+     * after the failed map are tagged as already-unmapped. The caller then
+     * uses the same checked/TLB-safe release path as ordinary stack reaping.
+     */
+    thread->kernel_stack_base = (void *)(uintptr_t)stack_base;
+    thread->kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
+    thread->kernel_stack_slot = slot;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
+    for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+        thread->kernel_stack_pages[i] = pages[i];
+        if (pages[i] && i >= mapped)
+            thread->kernel_stack_unmapped_mask |= 1u << i;
     }
-    for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
-        if (pages[i]) physical_page_free(pages[i]);
-    thread_stack_slot_release(slot);
     return -1;
 }
 
@@ -1295,8 +1305,12 @@ static int thread_initialize(struct pros_thread *thread,
     if (duplicate)
         goto fail;
 
-    if (thread_kernel_stack_allocate(thread) != 0)
+    if (thread_kernel_stack_allocate(thread) != 0) {
+        if (thread->kernel_stack_base &&
+            thread_kernel_stack_release(thread) != 0)
+            thread_segment_state_fail_closed();
         goto fail;
+    }
     stack_allocated = 1;
 
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
