@@ -1854,9 +1854,12 @@ static int process_selftest_run(void)
     child.quarantined = 1u;
     child.state = PROS_PROCESS_BLOCKED;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
+    __atomic_store_n(&child.exec_state, PROS_EXEC_EMPTY, __ATOMIC_RELEASE);
     if (process_set_state(&child, PROS_PROCESS_READY) == 0 ||
-        process_state(&child) != PROS_PROCESS_BLOCKED)
-        return -7;
+        process_state(&child) != PROS_PROCESS_BLOCKED ||
+        process_exec_load_begin(&child) == 0)
+        return -7; /* N-13: quarantined processes cannot begin an exec load. */
+    __atomic_store_n(&child.exec_state, PROS_EXEC_SPENT, __ATOMIC_RELEASE);
     child.quarantined = 0u;
     child.quarantine_previous_state = 0u;
     child.state = PROS_PROCESS_READY;
