@@ -40,8 +40,8 @@ class ManifestToolTests(unittest.TestCase):
             [sys.executable, str(SCRIPT), "--image", str(self.image),
              "--private-key", str(self.key), "--key-id", self.key_id,
              "--artifact-id", "50524f53454e4a49544f53494e495401",
-             "--held-capabilities", "0x03", "--delegable-capabilities", "0x04",
-             "--syscalls", "0x09", "--release-sequence", "7",
+             "--held-capabilities", "0x03", "--syscalls", "0x09",
+             "--release-sequence", "7",
              "--output", str(self.output), *extra],
             text=True, capture_output=True, check=check,
         )
@@ -58,8 +58,8 @@ class ManifestToolTests(unittest.TestCase):
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
         self.assertEqual(manifest[92:108], bytes.fromhex("50524f53454e4a49544f53494e495401"))
-        self.assertEqual(struct.unpack_from("<III", manifest, 108), (0x03, 0x04, 0x09))
-        self.assertEqual(manifest[120:128], b"\0" * 8)
+        self.assertEqual(struct.unpack_from("<QQ", manifest, 108), (0x03, 0x09))
+        self.assertEqual(manifest[124:128], b"\0" * 8)
         self.assertEqual(len(manifest[128:]), 64)
         self.assertIn("locally verified", result.stdout)
 
@@ -83,7 +83,6 @@ class ManifestToolTests(unittest.TestCase):
 
     def test_rejects_unknown_authority_bits(self):
         for option, value in (("--held-capabilities", "0x40"),
-                              ("--delegable-capabilities", "0x40"),
                               ("--syscalls", "0x100")):
             with self.subTest(option=option):
                 result = self.run_tool(option, value)
