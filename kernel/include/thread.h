@@ -123,6 +123,8 @@ __attribute__((noreturn)) void thread_scheduler_idle(void);
 /* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
+/* Gate a CPL3 syscall IRET against the scheduler's process-admission predicate. */
+int thread_current_user_return_allowed(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
