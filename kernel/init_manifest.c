@@ -236,8 +236,7 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
     int policy_rc = pros_init_artifact_policy_lookup(
         verified.artifact_id, verified.key_id, verified.purpose,
         verified.release_sequence, verified.requested_held_capabilities,
-        verified.requested_delegable_capabilities, verified.requested_syscalls,
-        &artifact_policy);
+        verified.requested_syscalls, &artifact_policy);
     if (policy_rc == PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
         return PROS_INIT_MANIFEST_EIDENTITY;
     if (policy_rc == PROS_INIT_ARTIFACT_POLICY_ROLLBACK)
