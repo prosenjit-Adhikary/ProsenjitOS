@@ -2133,6 +2133,11 @@ static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
                 ? (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE)
                 : PROS_VFS_O_WRITE,
             &file);
+        /* A create may commit its directory entry before metadata lookup
+         * reports transient EBUSY. On retry, EEXIST means reopen that file. */
+        if (iteration == 0u && rc == PROS_VFS_EEXIST)
+            rc = kernel_smp_rootfs_open_retry(
+                mount, path, PROS_VFS_O_WRITE, &file);
         if (rc != PROS_VFS_OK)
             return -2;
         if (iteration != 0u &&
