@@ -3872,12 +3872,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
-        process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
-        process_state(&init_process) != PROS_PROCESS_RUNNING ||
-        process_set_state(&init_process, PROS_PROCESS_NEW) != 0 ||
+        process_set_state(&init_process, PROS_PROCESS_RUNNING) == 0 ||
         process_state(&init_process) != PROS_PROCESS_NEW ||
         process_lookup(1u) != 0) {
-        serial_write("ProsenjitOS: ERROR initial process lifecycle test failed\n");
+        serial_write("ProsenjitOS: ERROR NEW process escaped staged publication gate\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
