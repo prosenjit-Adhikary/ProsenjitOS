@@ -3213,6 +3213,15 @@ static int vfs_vnode_api_selftest(void)
                                   &exec_test_auth) !=
             PROS_VFS_EPERM || file.open)
         return -10499;
+    /* Manifest metadata needs process-rooted READ, not EXEC permission. */
+    if (vfs_process_open_ctx(&mount, &etc_node, &nested_node,
+                             "/config", &file, &vfs_kernel_credentials,
+                             PROS_VFS_ACCESS_READ, PROS_VFS_O_READ) !=
+            PROS_VFS_OK ||
+        !file.open || file.flags != PROS_VFS_O_READ ||
+        file.vnode != &config_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10501;
     config_data.mode = 0750u;
     if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "../config", &file,
