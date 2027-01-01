@@ -207,7 +207,9 @@ int pros_init_artifact_derive_child_authority(
     uint64_t requested_syscalls,
     struct pros_init_child_authority *authority_out)
 {
-    if (!child_policy || !authority_out)
+    if (!child_policy || !authority_out ||
+        child_policy->minimum_release_sequence == 0u ||
+        !child_policy->public_key)
         return PROS_INIT_ARTIFACT_POLICY_EINVAL;
     *authority_out = (struct pros_init_child_authority){0};
     if ((requested_held_capabilities &
