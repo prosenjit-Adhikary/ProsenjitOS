@@ -161,3 +161,15 @@ The historical gaps recorded above are superseded only for the bounded scenarios
 - Define explicit user-page lifetime/pinning for asynchronous I/O/DMA and deferred users; the address-space-wide synchronous user-range pin is not a per-page or DMA pin API.
 - x2APIC, CPU hot-plug/stop, more than four vCPUs, Native BIOS AP startup and physical-hardware SMP remain unverified/out of scope. The positive SMP runtime fixture is UEFI/OVMF xAPIC with four vCPUs.
 - No general production userspace process-spawn/exit service is claimed by this staged kernel-worker/supervisor teardown probe.
+
+## 2027-01-01 execution-trust stack-reap lock split
+
+**Implementation branch:** PR #1015. Exact source head and workflow evidence are recorded in the PR body and must be revalidated after subsequent commits.
+
+- Kernel-thread stack registry records are detached only after the process thread-reap claim closes new attachment/publication and the thread/run-queue ownership preflight succeeds.
+- `thread_kernel_stack_release()` is executed after `thread_registry_lock` and `thread_runq_lock` are released. The process-level `thread_reap_claim` serializes the reaper while the process `reaping` state blocks new admission. Direct early `/init` rollback and the TSS guard self-test use the same claim API; they are not required to have already set the process reaping flag.
+- Each stack page is unmapped through `paging_unmap_page_checked()`. The thread record retains its frame and an unmapped-page bit until `pros_tlb_shootdown_start()/wait()` has observed the matching generation ACK from each online target. A failed/ambiguous wait retains its original ticket and cannot free the frame. Only after the ACK ticket is retired does `physical_page_free_checked()` run and the per-page ownership slot clear.
+- A failure after earlier pages were successfully released leaves the remaining mappings/frames and the detached thread record owned. The record is reinserted into the thread registry; a later reaper may resume from the saved per-page mask/ticket. The N-17 test fixture injects a failure on the second stack-page unmap, checks the first frame is not double-freed, the later frame remains allocated/mapped, and retries the reap.
+- The shootdown initiator performs its own INVLPG locally. Remote online CPUs must already have `ipi_ready == 1`; the BSP initiator itself is not incorrectly required to have the AP-only IPI-ready publication bit. Remote send/wait runs with local maskable interrupts disabled and outside process/thread registry locks.
+
+**Not yet proved:** this code has been committed to the PR branch, but exact-head Build/Boot is pending. The injected stack-unmap failure test, thread-specific TLB timeout/late-ACK retry, deterministic N-18b/N-18c winner-order races, and real multi-CPU teardown run must all pass on one final exact head before the lifecycle gate is complete. The generic `tlb_shootdown_test` and old SMP teardown fixture do not substitute for the new per-thread stack-reap path. Process handle/VFS/address-space release still has a separate partial-commit/retry problem recorded in `docs/NATIVE-SPAWN-CONTRACT.md`.
