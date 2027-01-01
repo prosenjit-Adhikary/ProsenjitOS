@@ -395,20 +395,11 @@ static int install_files(struct pros_prosenjitfs *fs,
                          const uint8_t *image, uint64_t image_length,
                          const uint8_t manifest[PROS_INIT_MANIFEST_BYTES])
 {
-    static const struct {
-        const char *path;
-        const uint8_t *data;
-        uint64_t length;
-    } final_files[] = {
-        {INIT_PATH, 0, 0u},
-        {MANIFEST_PATH, 0, PROS_INIT_MANIFEST_BYTES}
-    };
     int final_init = 0, final_manifest = 0;
     int temp_init = 0, temp_manifest = 0;
     enum pros_vfs_node_type type = PROS_VFS_NODE_UNKNOWN;
     int rc;
 
-    (void)final_files;
     rc = path_state(fs, INIT_PATH, &final_init, &type);
     if (rc != PROS_VFS_OK)
         return rc;
@@ -491,6 +482,12 @@ static int install_files(struct pros_prosenjitfs *fs,
         }
         temp_init = 0;
     }
+    if (temp_manifest) {
+        rc = cleanup_vfs_path(fs, MANIFEST_STAGING_PATH);
+        if (rc != PROS_VFS_OK)
+            return rc;
+        temp_manifest = 0;
+    }
 
     if (verify_vfs_file(fs, INIT_PATH, image, image_length) != PROS_VFS_OK ||
         verify_vfs_file(fs, MANIFEST_PATH, manifest,
@@ -550,13 +547,12 @@ int main(int argc, char **argv)
     disk_fd = open(argv[1], O_RDWR | O_NOFOLLOW);
     if (disk_fd < 0 || fstat(disk_fd, &disk_st) != 0 ||
         !S_ISREG(disk_st.st_mode) ||
-        (disk_st.st_dev == disk_path_st.st_dev &&
-         disk_st.st_ino != disk_path_st.st_ino)) {
+        disk_st.st_dev != disk_path_st.st_dev ||
+        disk_st.st_ino != disk_path_st.st_ino) {
         fprintf(stderr, "unable to safely open disposable disk image\n");
         goto out;
     }
-    if ((disk_st.st_dev == (dev_t)0 && disk_st.st_ino == (ino_t)0) ||
-        validate_disk_layout(disk_fd, &image_sectors) != 0) {
+    if (validate_disk_layout(disk_fd, &image_sectors) != 0) {
         fprintf(stderr, "refusing disk image with invalid MBR/ProsenjitFS partition layout\n");
         goto out;
     }
