@@ -110,6 +110,32 @@ static volatile uint8_t *kernel_user_handoff_worker_marker;
 static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
+
+#define KERNEL_EXEC_RACE_TEST_PID_BASE 0x534D5200ULL
+#define KERNEL_EXEC_RACE_TEST_TID_BASE 0x534D5300ULL
+#define KERNEL_EXEC_RACE_TEST_SPINS 100000000u
+#define KERNEL_EXEC_RACE_MODE_IDLE 0u
+#define KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD 1u
+#define KERNEL_EXEC_RACE_MODE_UNLOAD_WINS 2u
+#define KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT 3u
+#define KERNEL_EXEC_RACE_MODE_EXIT_WINS 4u
+
+static struct pros_process kernel_exec_race_processes[4];
+static struct pros_thread kernel_exec_race_user_threads[4];
+static struct pros_thread kernel_exec_race_worker;
+static volatile uint32_t kernel_exec_race_request_sequence;
+static volatile uint32_t kernel_exec_race_completed_sequence;
+static volatile uint32_t kernel_exec_race_worker_online;
+static volatile uint32_t kernel_exec_race_worker_stop;
+static volatile uint32_t kernel_exec_race_pause_user_claim;
+static volatile uint32_t kernel_exec_race_user_claim_paused;
+static volatile uint32_t kernel_exec_race_release_user_claim;
+static volatile uint32_t kernel_exec_race_error;
+static volatile int32_t kernel_exec_race_worker_result;
+static uint32_t kernel_exec_race_mode;
+static struct pros_process *kernel_exec_race_target_process;
+static struct pros_thread *kernel_exec_race_target_thread;
+static uint64_t kernel_exec_race_target_tid;
 #endif
 
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
@@ -2253,6 +2279,427 @@ static int kernel_smp_runtime_process_teardown_verify(
     return (int)prepared_count;
 }
 
+/*
+ * Real SMP execution-trust race harness. A processless kernel worker is pinned
+ * to an admitted AP. The BSP publishes one target at a time and synchronizes
+ * at the exact production claim boundary; the hooks below never hold a
+ * process/thread registry lock while waiting for the remote CPU.
+ */
+static uint32_t kernel_exec_race_submit_worker_request(void)
+{
+    uint32_t sequence =
+        __atomic_load_n(&kernel_exec_race_request_sequence,
+                        __ATOMIC_RELAXED) + 1u;
+    if (sequence == 0u)
+        return 0u;
+    __atomic_store_n(&kernel_exec_race_worker_result, INT32_MIN,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_request_sequence, sequence,
+                     __ATOMIC_RELEASE);
+    return sequence;
+}
+
+static int kernel_exec_race_wait_worker(uint32_t sequence)
+{
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_completed_sequence,
+                            __ATOMIC_ACQUIRE) == sequence)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    return -1;
+}
+
+static int kernel_exec_race_dispatch_worker(struct pros_process *process)
+{
+    uint32_t previous, sequence;
+    if (!process || process != kernel_exec_race_target_process)
+        return -1;
+    previous = __atomic_load_n(&kernel_exec_race_request_sequence,
+                               __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != previous)
+        return -1;
+    sequence = kernel_exec_race_submit_worker_request();
+    if (sequence == 0u || kernel_exec_race_wait_worker(sequence) != 0)
+        return -1;
+    return 0;
+}
+
+void kernel_exec_race_after_user_claim(struct pros_process *process)
+{
+    uint32_t mode;
+    if (!process || process != kernel_exec_race_target_process)
+        return;
+    mode = __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE);
+    if (mode != KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD &&
+        mode != KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT)
+        return;
+    __atomic_store_n(&kernel_exec_race_user_claim_paused, 1u,
+                     __ATOMIC_RELEASE);
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_release_user_claim,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+}
+
+void kernel_exec_race_after_unload_claim(struct pros_process *process)
+{
+    if (process != kernel_exec_race_target_process ||
+        __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE) !=
+            KERNEL_EXEC_RACE_MODE_UNLOAD_WINS)
+        return;
+    if (kernel_exec_race_dispatch_worker(process) != 0)
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+}
+
+void kernel_exec_race_after_exit_claim(struct pros_process *process)
+{
+    if (process != kernel_exec_race_target_process ||
+        __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE) !=
+            KERNEL_EXEC_RACE_MODE_EXIT_WINS)
+        return;
+    if (kernel_exec_race_dispatch_worker(process) != 0)
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+}
+
+static void kernel_exec_race_worker_entry(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || cpu->is_bsp ||
+        cpu->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS) {
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&kernel_exec_race_worker_online, 1u, __ATOMIC_RELEASE);
+    uint32_t handled = 0u;
+    for (;;) {
+        uint32_t request = __atomic_load_n(
+            &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+        if (request != handled) {
+            struct pros_process *process = kernel_exec_race_target_process;
+            struct pros_thread *thread = kernel_exec_race_target_thread;
+            uint64_t tid = kernel_exec_race_target_tid;
+            int rc = (!process || !thread || tid == 0u)
+                ? -1 : thread_init_user(thread, process, tid);
+            __atomic_store_n(&kernel_exec_race_worker_result, rc,
+                             __ATOMIC_RELEASE);
+            handled = request;
+            __atomic_store_n(&kernel_exec_race_completed_sequence, handled,
+                             __ATOMIC_RELEASE);
+            continue;
+        }
+        if (__atomic_load_n(&kernel_exec_race_worker_stop,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+}
+
+static int kernel_exec_race_arm_target(
+    struct pros_process *process, struct pros_thread *thread,
+    uint64_t tid, uint32_t mode, int pause_after_claim)
+{
+    uint32_t requested = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    uint32_t completed = __atomic_load_n(
+        &kernel_exec_race_completed_sequence, __ATOMIC_ACQUIRE);
+    if (!process || !thread || tid == 0u || requested != completed ||
+        __atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+        return -1;
+    kernel_exec_race_target_process = process;
+    kernel_exec_race_target_thread = thread;
+    kernel_exec_race_target_tid = tid;
+    __atomic_store_n(&kernel_exec_race_user_claim_paused, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_pause_user_claim,
+                     pause_after_claim ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_mode, mode, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int kernel_exec_race_request_user_init(int wait_for_claim,
+                                               uint32_t *sequence_out)
+{
+    uint32_t sequence;
+    if (!sequence_out)
+        return -1;
+    sequence = kernel_exec_race_submit_worker_request();
+    if (sequence == 0u)
+        return -1;
+    *sequence_out = sequence;
+    if (!wait_for_claim)
+        return kernel_exec_race_wait_worker(sequence);
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_user_claim_paused,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    return -1;
+}
+
+static int kernel_exec_race_prepare_child(
+    struct pros_process *parent, struct pros_process *child, uint64_t pid,
+    const uint8_t *image, uint64_t image_size,
+    struct pros_elf_load_result *loaded)
+{
+    if (!parent || !child || !image || !image_size || !loaded ||
+        process_create(parent, child, pid, PROS_SECURITY_LIMITED) != 0)
+        return -1;
+    *loaded = (struct pros_elf_load_result){0};
+    if (pros_elf_load(child, image, image_size, loaded) != PROS_ELF_OK ||
+        process_exec_load_begin(child) != 0 ||
+        process_exec_load_finish(child, 1) != 0 ||
+        process_exec_state(child) != PROS_EXEC_AUTHORIZED ||
+        !child->user_entry || !child->user_stack_top)
+        return -2;
+    return 0;
+}
+
+static int kernel_exec_race_reap_child(
+    struct pros_process *parent, struct pros_process *child,
+    uint64_t pid, int32_t exit_code)
+{
+    uint64_t irq_flags;
+    int32_t observed = INT32_MIN;
+    int rc = 0;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    if (process_state(child) != PROS_PROCESS_ZOMBIE &&
+        process_exit(child, exit_code) != 0)
+        rc = -1;
+    if (rc == 0 && process_wait(parent, pid, &observed) != 0)
+        rc = -2;
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    if (rc != 0 || observed != exit_code)
+        return -3;
+    return 0;
+}
+
+static int kernel_smp_runtime_exec_trust_race_verify(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size)
+{
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    struct pros_cpu_local *target_cpu = 0;
+    uint32_t target_id = UINT32_MAX;
+    if (!parent || !image || !image_size || !registry ||
+        registry->count < 2u || registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (cpu->is_bsp ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->logical_id >= 64u)
+            continue;
+        target_cpu = cpu;
+        target_id = cpu->logical_id;
+        break;
+    }
+    if (!target_cpu || target_id >= 64u)
+        return -2;
+
+    __atomic_store_n(&kernel_exec_race_request_sequence, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_completed_sequence, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_worker_online, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_worker_stop, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_error, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELAXED);
+    if (kernel_exec_race_worker.kernel_stack_base ||
+        kernel_exec_race_worker.registry_next ||
+        thread_init_kernel(&kernel_exec_race_worker, 0x534D53FFu,
+            (uint64_t)(uintptr_t)kernel_exec_race_worker_entry) != 0)
+        return -3;
+    kernel_exec_race_worker.cpu_affinity_mask = 1ULL << target_id;
+    if (thread_set_state(&kernel_exec_race_worker, PROS_THREAD_READY) != 0 ||
+        thread_enqueue_first(&kernel_exec_race_worker) != 0 ||
+        pros_smp_ipi_kick_online_cpus() != PROS_SMP_IPI_OK)
+        return -4;
+    uint8_t worker_ready = 0u;
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_worker_online,
+                            __ATOMIC_ACQUIRE) == 1u &&
+            __atomic_load_n(&target_cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)&kernel_exec_race_worker) {
+            worker_ready = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    if (!worker_ready)
+        return -5;
+
+    struct pros_process *child = &kernel_exec_race_processes[0];
+    struct pros_thread *user_thread = &kernel_exec_race_user_threads[0];
+    struct pros_elf_load_result loaded = {0};
+    uint64_t sequence = 0u;
+    int rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 1u,
+        image, image_size, &loaded);
+    if (rc != 0)
+        return -10;
+    if (kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 1u,
+            KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD, 1) != 0 ||
+        kernel_exec_race_request_user_init(1, &sequence) != 0)
+        return -11;
+    int unload_rc = pros_elf_unload(child, &loaded);
+    if (unload_rc == PROS_ELF_OK ||
+        process_exec_state(child) != PROS_EXEC_PUBLISHING ||
+        process_state(child) != PROS_PROCESS_READY)
+        return -12;
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_wait_worker(sequence) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) != 0 ||
+        process_exec_state(child) != PROS_EXEC_SPENT ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != child ||
+        thread_state(user_thread) != PROS_THREAD_NEW ||
+        user_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        thread_is_queued(user_thread))
+        return -13;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 1u, 201) != 0)
+        return -14;
+    if (user_thread->kernel_stack_base || user_thread->registry_next ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -15;
+
+    child = &kernel_exec_race_processes[1];
+    user_thread = &kernel_exec_race_user_threads[1];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 2u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 2u,
+            KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT, 1) != 0 ||
+        kernel_exec_race_request_user_init(1, &sequence) != 0)
+        return -16;
+    uint64_t irq_flags;
+    int competing_exit_rc;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    competing_exit_rc = process_exit(child, 202);
+    if (competing_exit_rc == 0 ||
+        process_exec_state(child) != PROS_EXEC_PUBLISHING ||
+        process_state(child) != PROS_PROCESS_READY ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -17;
+    }
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    int user_init_rc = kernel_exec_race_wait_worker(sequence);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    if (user_init_rc != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) != 0 ||
+        process_exec_state(child) != PROS_EXEC_SPENT ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != child ||
+        thread_state(user_thread) != PROS_THREAD_NEW)
+        return -18;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 2u, 202) != 0)
+        return -19;
+
+    child = &kernel_exec_race_processes[2];
+    user_thread = &kernel_exec_race_user_threads[2];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 3u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 3u,
+            KERNEL_EXEC_RACE_MODE_UNLOAD_WINS, 0) != 0)
+        return -20;
+    unload_rc = pros_elf_unload(child, &loaded);
+    if (unload_rc != PROS_ELF_OK ||
+        kernel_exec_race_wait_worker(
+            __atomic_load_n(&kernel_exec_race_request_sequence,
+                            __ATOMIC_ACQUIRE)) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
+        process_exec_state(child) != PROS_EXEC_EMPTY ||
+        child->user_entry != 0u || child->user_stack_top != 0u ||
+        user_thread->registry_next || user_thread->kernel_stack_base ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -21;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 3u, 203) != 0)
+        return -22;
+
+    child = &kernel_exec_race_processes[3];
+    user_thread = &kernel_exec_race_user_threads[3];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 4u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 4u,
+            KERNEL_EXEC_RACE_MODE_EXIT_WINS, 0) != 0)
+        return -23;
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 4u, 204) != 0 ||
+        kernel_exec_race_wait_worker(
+            __atomic_load_n(&kernel_exec_race_request_sequence,
+                            __ATOMIC_ACQUIRE)) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
+        user_thread->registry_next || user_thread->kernel_stack_base ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -24;
+
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_worker_stop, 1u, __ATOMIC_RELEASE);
+    uint8_t worker_retired = 0u;
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (thread_state(&kernel_exec_race_worker) == PROS_THREAD_DEAD &&
+            __atomic_load_n(&target_cpu->current_thread, __ATOMIC_ACQUIRE) !=
+                (uint64_t)(uintptr_t)&kernel_exec_race_worker) {
+            worker_retired = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    if (!worker_retired || thread_reap_kernel(&kernel_exec_race_worker) != 0 ||
+        __atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+        return -25;
+
+    serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU=");
+    serial_hex64(target_id);
+    serial_write("
+");
+    return (int)target_id + 1;
+}
+
 static int kernel_smp_runtime_reschedule_ipi_verify(void)
 {
     struct pros_cpu_local *coordinator = kernel_cpu_current_local();
@@ -2547,6 +2994,22 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
 }
 
 #endif /* PROSENJIT_TEST_BOOT: embedded SMP acceptance helpers */
+
+#ifndef PROSENJIT_TEST_BOOT
+/* These no-op hooks keep the production-link check independent of test code. */
+void kernel_exec_race_after_user_claim(struct pros_process *process)
+{
+    (void)process;
+}
+void kernel_exec_race_after_unload_claim(struct pros_process *process)
+{
+    (void)process;
+}
+void kernel_exec_race_after_exit_claim(struct pros_process *process)
+{
+    (void)process;
+}
+#endif
 
 static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 {
@@ -6155,6 +6618,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ((volatile uint64_t *)(uintptr_t)user_data_page)[5] = 0u;
             serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test unavailable; no remote AP admitted\n");
         }
+#ifdef PROSENJIT_TEST_BOOT
+        if (ap_admitted > 0) {
+            int race_rc = kernel_smp_runtime_exec_trust_race_verify(
+                &init_process, boot_user_elf,
+                boot_elf_offset + user_text_size);
+            if (race_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c real multi-CPU race failed; rc=");
+                serial_hex64((uint64_t)(int64_t)race_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        } else {
+            serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c race requires an admitted AP\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+#endif
     }
 
     /*

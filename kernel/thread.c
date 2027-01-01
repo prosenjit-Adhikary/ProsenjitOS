@@ -1482,6 +1482,10 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         return -1;
     if (process_exec_user_claim(process) != 0)
         return -1;
+#if defined(PROSENJIT_TEST_BOOT)
+    /* Pause after the real PUBLISHING claim so the BSP can race unload/exit. */
+    kernel_exec_race_after_user_claim(process);
+#endif
 
     /* Every failure after AUTHORIZED -> PUBLISHING consumes the authority. */
     if (process->user_entry == 0u || process->user_stack_top == 0u ||

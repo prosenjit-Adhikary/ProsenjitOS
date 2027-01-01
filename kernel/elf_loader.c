@@ -356,6 +356,10 @@ int pros_elf_unload(struct pros_process *process,
     /* Claim the teardown only after all ownership checks have succeeded. */
     if (process_exec_unload_begin(process) != 0)
         return PROS_ELF_EINVAL;
+#if defined(PROSENJIT_TEST_BOOT)
+    /* A remote first-thread attempt must lose after UNLOADING is published. */
+    kernel_exec_race_after_unload_claim(process);
+#endif
 
     /* Validate the complete owned mapping set before the first unmap. */
     for (uint64_t va = result->image_start; va < result->image_end;

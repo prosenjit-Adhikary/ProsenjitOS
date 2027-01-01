@@ -189,6 +189,12 @@ int process_exec_unload_finish(struct pros_process *process, int success);
 int process_exec_user_claim(struct pros_process *process);
 int process_exec_user_finish(struct pros_process *process);
 uint8_t process_exec_state(const struct pros_process *process);
+#if defined(PROSENJIT_TEST_BOOT)
+/* Deterministic AP/BSP barriers for the real N-18 execution races. */
+void kernel_exec_race_after_user_claim(struct pros_process *process);
+void kernel_exec_race_after_unload_claim(struct pros_process *process);
+void kernel_exec_race_after_exit_claim(struct pros_process *process);
+#endif
 struct pros_process *process_current(void);
 /* Pins the current process across a syscall or other multi-step operation. */
 struct pros_process *process_current_retain(void);

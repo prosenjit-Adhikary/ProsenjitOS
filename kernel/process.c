@@ -1234,6 +1234,10 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_ACTIVE,
                      __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
+#if defined(PROSENJIT_TEST_BOOT)
+    /* The state/reap claim is public before the remote user-init attempt. */
+    kernel_exec_race_after_exit_claim(process);
+#endif
 
     /*
      * The reaping bit prevents new AP scheduling/CR3 admission. If the local
