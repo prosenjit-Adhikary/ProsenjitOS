@@ -102,9 +102,22 @@ class ManifestToolTests(unittest.TestCase):
         manifest = self.output.read_bytes()
         self.assertEqual(struct.unpack_from("<H", manifest, 18)[0], 2)
         message = self.root / "native-app-message"
+        signature = self.root / "native-app-signature"
+        public = self.root / "native-app-public.pem"
         message.write_bytes(
             b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\\0" +
             manifest[:128]
+        )
+        signature.write_bytes(manifest[128:])
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(self.key), "-pubout",
+             "-out", str(public)], check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+             "-inkey", str(public), "-in", str(message),
+             "-sigfile", str(signature)],
+            check=True, capture_output=True,
         )
         self.assertIn("locally verified", result.stdout)
         self.assertEqual(len(manifest), 192)
