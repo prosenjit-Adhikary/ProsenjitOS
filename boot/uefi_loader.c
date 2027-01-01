@@ -273,6 +273,44 @@ static int elf_entry_is_executable(
     }
     return 0;
 }
+static int elf_load_ranges_avoid_image(
+    const struct elf64_phdr *program_headers,
+    uint32_t program_count,
+    uint64_t image_base,
+    uint64_t image_size)
+{
+    uint64_t image_end, image_page_end;
+    uint64_t image_page_start = image_base & ~(EFI_PAGE_SIZE - 1u);
+
+    if (!program_headers || !program_count || program_count > 128u ||
+        !image_base || !image_size ||
+        !add64(image_base, image_size, &image_end) ||
+        !align_up64(image_end, EFI_PAGE_SIZE, &image_page_end) ||
+        image_page_end <= image_page_start)
+        return 0;
+
+    /* EFI LoadedImage reports the exact allocated image range. The kernel's
+     * fixed ELF PT_LOAD pages must not reclaim any page still occupied by the
+     * executing EFI application, even after ExitBootServices succeeds. */
+    for (uint32_t i = 0u; i < program_count; ++i) {
+        const struct elf64_phdr *ph = &program_headers[i];
+        uint64_t segment_end, segment_page_end;
+        uint64_t segment_page_start;
+
+        if (ph->type != 1u)
+            continue;
+        if (!ph->memsz || ph->paddr >= EFI_EARLY_LIMIT ||
+            !add64(ph->paddr, ph->memsz, &segment_end) ||
+            segment_end > EFI_EARLY_LIMIT ||
+            !align_up64(segment_end, EFI_PAGE_SIZE, &segment_page_end))
+            return 0;
+        segment_page_start = ph->paddr & ~(EFI_PAGE_SIZE - 1u);
+        if (segment_page_start < image_page_end &&
+            image_page_start < segment_page_end)
+            return 0;
+    }
+    return 1;
+}
 static int guid_equal(const struct efi_guid *a, const struct efi_guid *b)
 {
     if (!a || !b || a->a != b->a || a->b != b->b || a->c != b->c) return 0;
@@ -503,7 +541,8 @@ static int find_uefi_entry(const uint8_t *bytes,uint64_t size,
     return 0;
 }
 static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
-                              uint64_t size,uint64_t *entry_out)
+                              uint64_t size,uint64_t loader_image_base,
+                              uint64_t loader_image_size,uint64_t *entry_out)
 {
     const struct elf64_header *h=(const struct elf64_header *)(const void *)bytes;
     uint64_t entry=0, ranges[EFI_KERNEL_SEGMENT_MAX][2];
@@ -520,7 +559,9 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
     /* The ELF-declared entry and the private EFI transition symbol are
      * separate control-flow boundaries. Both must land in executable,
      * identity-addressed PT_LOAD memory before any page is allocated. */
-    if (!elf_entry_is_executable(h, ph, h->phnum))
+    if (!elf_entry_is_executable(h, ph, h->phnum) ||
+        !elf_load_ranges_avoid_image(ph, h->phnum,
+                                     loader_image_base, loader_image_size))
         return EFI_LOAD_ERROR;
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
@@ -881,10 +922,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     s=c.handle_protocol(image,(struct efi_guid *)(uintptr_t)&GUID_LOADED_IMAGE,(void **)&loaded);
     if (s!=EFI_SUCCESS || !loaded) return fail(st,"ProsenjitOS: loaded-image protocol unavailable");
     uefi_debug_serial("UEFI: LoadedImage protocol acquired");
+    uefi_debug_serial_hex("UEFI: loaded EFI image base ",
+                          (uint64_t)(uintptr_t)loaded->image_base);
+    uefi_debug_serial_hex("UEFI: loaded EFI image bytes ",loaded->image_size);
     s=read_kernel_file(&c,loaded,&kernel_file,&kernel_size);
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: EFI System Partition kernel read failed");
     uefi_debug_serial_hex("UEFI: kernel bytes ",kernel_size);
-    s=load_kernel(&c,(const uint8_t *)kernel_file,kernel_size,&kernel_entry);
+    s=load_kernel(&c,(const uint8_t *)kernel_file,kernel_size,
+                  (uint64_t)(uintptr_t)loaded->image_base,
+                  loaded->image_size,&kernel_entry);
     (void)c.free_pool(kernel_file); kernel_file=0;
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: kernel ELF admission/loading failed");
     uefi_debug_serial("UEFI: kernel ELF segments loaded");
