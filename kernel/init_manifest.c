@@ -3,6 +3,15 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "heap.h"
+#include "memory.h"
+#include "../../include/abi/capability.h"
+#include "../../include/abi/syscall.h"
+
+_Static_assert(PROSENJIT_CAP_ADMIN < (1ULL << 32),
+               "manifest capability request field is 32-bit");
+_Static_assert(PROSENJIT_SYS_INPUT_READ < 32,
+               "manifest syscall request field is 32-bit");
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -44,6 +53,14 @@ static int bytes_equal(const uint8_t *a, const uint8_t *b,
     return difference == 0u;
 }
 
+static int init_manifest_purpose_known(uint16_t purpose)
+{
+    return purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
+           purpose == PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP ||
+           purpose == PROS_INIT_MANIFEST_PURPOSE_DRIVER ||
+           purpose == PROS_INIT_MANIFEST_PURPOSE_PACKAGE;
+}
+
 int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
                              struct pros_init_manifest *manifest)
 {
@@ -64,9 +81,22 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
         return PROS_INIT_MANIFEST_ELENGTH;
     if (read_le16(bytes + 16u) != PROS_INIT_MANIFEST_ALGORITHM_ED25519)
         return PROS_INIT_MANIFEST_EALGORITHM;
-    if (read_le16(bytes + 18u) != 0u ||
-        !bytes_are_zero(bytes + 92u, 4u))
+    uint16_t purpose = read_le16(bytes + 18u);
+    if (!init_manifest_purpose_known(purpose))
+        return PROS_INIT_MANIFEST_EPURPOSE;
+    if (bytes_are_zero(bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET,
+                        PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES))
+        return PROS_INIT_MANIFEST_EIDENTITY;
+    if (!bytes_are_zero(bytes + PROS_INIT_MANIFEST_RESERVED_OFFSET, 4u))
         return PROS_INIT_MANIFEST_ERESERVED;
+
+    uint64_t requested_held_capabilities =
+        read_le64(bytes + PROS_INIT_MANIFEST_HELD_CAPS_OFFSET);
+    uint64_t requested_syscalls =
+        read_le64(bytes + PROS_INIT_MANIFEST_SYSCALLS_OFFSET);
+    if ((requested_held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (requested_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return PROS_INIT_MANIFEST_EIDENTITY;
 
     uint64_t image_bytes = read_le64(bytes + 20u);
     uint32_t abi_major = read_le32(bytes + 28u);
@@ -83,12 +113,16 @@ int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
 
     manifest->version = PROS_INIT_MANIFEST_VERSION;
     manifest->algorithm = PROS_INIT_MANIFEST_ALGORITHM_ED25519;
+    manifest->purpose = purpose;
     manifest->image_bytes = image_bytes;
     manifest->abi_major = abi_major;
     manifest->abi_minor = abi_minor;
     manifest->release_sequence = release_sequence;
     manifest->key_id = bytes + 44u;
     manifest->image_sha256 = bytes + 60u;
+    manifest->artifact_id = bytes + PROS_INIT_MANIFEST_ARTIFACT_ID_OFFSET;
+    manifest->requested_held_capabilities = requested_held_capabilities;
+    manifest->requested_syscalls = requested_syscalls;
     manifest->signature = bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
     manifest->canonical_bytes = bytes;
     manifest->canonical_length = PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
@@ -116,7 +150,16 @@ int pros_init_manifest_signature_message(
     uint8_t *output, uint32_t output_capacity,
     uint32_t *output_length)
 {
-    static const uint8_t domain[] = "ProsenjitOS:init-manifest:v1";
+    static const uint8_t init_image_domain[] =
+        "ProsenjitOS:execution-manifest:v2:INIT_IMAGE";
+    static const uint8_t native_app_domain[] =
+        "ProsenjitOS:execution-manifest:v2:NATIVE_APP";
+    static const uint8_t driver_domain[] =
+        "ProsenjitOS:execution-manifest:v2:DRIVER";
+    static const uint8_t package_domain[] =
+        "ProsenjitOS:execution-manifest:v2:PACKAGE";
+    const uint8_t *domain = 0;
+    uint32_t domain_length = 0u;
 
     if (!manifest || !manifest->canonical_bytes ||
         manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
@@ -125,21 +168,43 @@ int pros_init_manifest_signature_message(
         !output || !output_length)
         return PROS_INIT_MANIFEST_EINVAL;
 
-    const uint32_t required =
-        (uint32_t)sizeof(domain) + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
-    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
-
     if (manifest->version != PROS_INIT_MANIFEST_VERSION ||
-        manifest->algorithm != PROS_INIT_MANIFEST_ALGORITHM_ED25519)
+        manifest->algorithm != PROS_INIT_MANIFEST_ALGORITHM_ED25519 ||
+        read_le16(manifest->canonical_bytes + 18u) != manifest->purpose)
         return PROS_INIT_MANIFEST_EINVAL;
-    if (output_capacity < required)
+
+    switch (manifest->purpose) {
+    case PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE:
+        domain = init_image_domain;
+        domain_length = (uint32_t)sizeof(init_image_domain);
+        break;
+    case PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP:
+        domain = native_app_domain;
+        domain_length = (uint32_t)sizeof(native_app_domain);
+        break;
+    case PROS_INIT_MANIFEST_PURPOSE_DRIVER:
+        domain = driver_domain;
+        domain_length = (uint32_t)sizeof(driver_domain);
+        break;
+    case PROS_INIT_MANIFEST_PURPOSE_PACKAGE:
+        domain = package_domain;
+        domain_length = (uint32_t)sizeof(package_domain);
+        break;
+    default:
+        return PROS_INIT_MANIFEST_EPURPOSE;
+    }
+
+    const uint32_t required =
+        domain_length + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
+    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
+    if (required > sizeof(message) || output_capacity < required)
         return PROS_INIT_MANIFEST_EOUTPUT;
 
-    for (uint32_t i = 0u; i < (uint32_t)sizeof(domain); ++i)
+    /* sizeof(domain) includes the required terminating NUL byte. */
+    for (uint32_t i = 0u; i < domain_length; ++i)
         message[i] = domain[i];
     for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_SIGNATURE_OFFSET; ++i)
-        message[(uint32_t)sizeof(domain) + i] =
-            manifest->canonical_bytes[i];
+        message[domain_length + i] = manifest->canonical_bytes[i];
     for (uint32_t i = 0u; i < required; ++i)
         output[i] = message[i];
 
@@ -163,18 +228,29 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
     if (pros_init_manifest_parse(manifest->canonical_bytes, PROS_INIT_MANIFEST_BYTES,
                                  &verified) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
+    /* This loader currently enables INIT_IMAGE only. Other purpose tags
+     * remain denied until their corresponding loader and policy gates exist. */
+    if (verified.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    struct pros_init_artifact_policy artifact_policy;
+    int policy_rc = pros_init_artifact_policy_lookup(
+        verified.artifact_id, verified.key_id, verified.purpose,
+        verified.release_sequence, verified.requested_held_capabilities,
+        verified.requested_syscalls, &artifact_policy);
+    if (policy_rc == PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
+        return PROS_INIT_MANIFEST_EIDENTITY;
+    if (policy_rc == PROS_INIT_ARTIFACT_POLICY_ROLLBACK)
+        return PROS_INIT_MANIFEST_EANTIROLLBACK;
+    if (policy_rc != PROS_INIT_ARTIFACT_POLICY_OK)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    public_key = artifact_policy.public_key;
+
     /* A valid signature cannot authorize an ABI this kernel does not implement. */
     if (verified.abi_major != PROS_INIT_ABI_MAJOR ||
         verified.abi_minor > PROS_INIT_ABI_MINOR)
         return PROS_INIT_MANIFEST_EABI_UNSUPPORTED;
     if (!pros_init_manifest_matches_image(&verified, image, image_length))
         return PROS_INIT_MANIFEST_EIMAGE_MISMATCH;
-    int trust_rc = pros_init_trust_key_lookup(verified.key_id,
-        PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key);
-    if (trust_rc == PROS_INIT_TRUST_KEY_UNKNOWN)
-        return PROS_INIT_MANIFEST_EKEY_UNKNOWN;
-    if (trust_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
-        return PROS_INIT_MANIFEST_EKEY_POLICY;
     if (pros_init_manifest_signature_message(&verified, message, sizeof(message),
                                              &message_length) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
@@ -192,9 +268,18 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
 struct init_auth_record {
     uint64_t id;
     const struct pros_process *target_process;
-    const uint8_t *image;
+    const uint8_t *source_image;
+    uint8_t *verified_snapshot;
     uint64_t image_length;
     uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES];
+    uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES];
+    uint64_t held_capabilities;
+    uint64_t delegable_capabilities;
+    uint64_t held_syscalls;
+    uint64_t delegable_syscalls;
+    uint8_t execution_authority_valid;
+    uint16_t purpose;
     uint64_t release_sequence;
     uint32_t abi_major;
     uint32_t abi_minor;
@@ -222,47 +307,102 @@ static int init_auth_equal(const uint8_t *a, const uint8_t *b, uint32_t n)
 }
 static void init_auth_record_clear(struct init_auth_record *r)
 {
-    r->id = 0u; r->target_process = 0; r->image = 0; r->image_length = 0u;
-    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = 0u;
-    r->release_sequence = 0u; r->abi_major = 0u; r->abi_minor = 0u;
+    r->id = 0u;
+    r->target_process = 0;
+    r->source_image = 0;
+    r->verified_snapshot = 0;
+    r->image_length = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        r->digest[i] = 0u;
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_KEY_ID_BYTES; ++i)
+        r->key_id[i] = 0u;
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES; ++i)
+        r->artifact_id[i] = 0u;
+    r->held_capabilities = 0u;
+    r->delegable_capabilities = 0u;
+    r->held_syscalls = 0u;
+    r->delegable_syscalls = 0u;
+    r->execution_authority_valid = 0u;
+    r->purpose = 0u;
+    r->release_sequence = 0u;
+    r->abi_major = 0u;
+    r->abi_minor = 0u;
     r->active = 0u;
 }
+
+static void init_auth_snapshot_free(uint8_t *snapshot, uint64_t length)
+{
+    if (!snapshot)
+        return;
+    /*
+     * Volatile stores prevent the compiler from eliding the wipe before the
+     * allocation is returned to the kernel heap.
+     */
+    volatile uint8_t *bytes = (volatile uint8_t *)snapshot;
+    for (uint64_t i = 0u; i < length; ++i)
+        bytes[i] = 0u;
+    __asm__ volatile ("" : : "r"(snapshot) : "memory");
+    kfree(snapshot);
+}
+
 static void init_auth_handle_clear(struct pros_init_authorization *a)
 {
     const struct pros_process *retained_process = 0;
-    if (!a) return;
-    uint64_t id = a->id;
-    a->id = 0u;
-    if (!id) return;
+    uint8_t *snapshot = 0;
+    uint64_t snapshot_length = 0u;
+    if (!a)
+        return;
+    uint64_t id = __atomic_exchange_n(&a->id, 0u, __ATOMIC_ACQ_REL);
+    if (!id)
+        return;
     init_auth_lock_acquire();
     for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
         if (init_auth_records[i].active && init_auth_records[i].id == id) {
             retained_process = init_auth_records[i].target_process;
+            snapshot = init_auth_records[i].verified_snapshot;
+            snapshot_length = init_auth_records[i].image_length;
             init_auth_record_clear(&init_auth_records[i]);
             break;
         }
     }
     init_auth_lock_release();
-    /* Object destruction must never run while the authorization spinlock is held. */
+    /* Never free memory or release an object while the authorization lock is held. */
+    init_auth_snapshot_free(snapshot, snapshot_length);
     if (retained_process)
         (void)object_release((struct pros_object *)&retained_process->object);
 }
 static int init_auth_issue(struct pros_init_authorization *a,
-    const struct pros_process *target_process, const uint8_t *image,
-    uint64_t length, const uint8_t digest[32], uint64_t sequence,
+    const struct pros_process *target_process, const uint8_t *source_image,
+    uint8_t *verified_snapshot, uint64_t length,
+    const uint8_t digest[PROS_FILE_SHA256_BYTES], uint64_t sequence,
+    uint16_t purpose,
+    const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
+    const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
     uint32_t abi_major, uint32_t abi_minor)
 {
-    if (!a || !target_process || !image || !length || !digest ||
-        !sequence || !abi_major)
+    if (!a || !target_process || !source_image || !verified_snapshot ||
+        !length || !digest || !sequence ||
+        purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
+        !key_id || bytes_are_zero(key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES) ||
+        !artifact_id || bytes_are_zero(artifact_id, PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES) ||
+        !abi_major)
         return -1;
     init_auth_handle_clear(a);
-    /* Pin the process object until this one-shot authorization is consumed or cleared. */
+    /*
+     * The caller retains snapshot ownership unless this function publishes a
+     * token successfully. Once active, the registry owns it until consume or
+     * explicit clear; the snapshot is never freed on an unsuccessful issue.
+     */
     if (process_authorization_retain((struct pros_process *)target_process) != 0)
         return -3;
     init_auth_lock_acquire();
     uint32_t slot = PROS_INIT_AUTH_SLOTS;
-    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i)
-        if (!init_auth_records[i].active) { slot = i; break; }
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
+        if (!init_auth_records[i].active) {
+            slot = i;
+            break;
+        }
+    }
     if (slot == PROS_INIT_AUTH_SLOTS ||
         init_auth_next_id == 0u || init_auth_next_id == UINT64_MAX) {
         init_auth_lock_release();
@@ -271,67 +411,379 @@ static int init_auth_issue(struct pros_init_authorization *a,
     }
     uint64_t id = init_auth_next_id++;
     struct init_auth_record *r = &init_auth_records[slot];
-    r->id = id; r->target_process = target_process;
-    r->image = image; r->image_length = length;
-    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = digest[i];
-    r->release_sequence = sequence; r->abi_major = abi_major;
-    r->abi_minor = abi_minor; r->active = 1u; a->id = id;
+    r->id = id;
+    r->target_process = target_process;
+    r->source_image = source_image;
+    r->verified_snapshot = verified_snapshot;
+    r->image_length = length;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        r->digest[i] = digest[i];
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_KEY_ID_BYTES; ++i)
+        r->key_id[i] = key_id[i];
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES; ++i)
+        r->artifact_id[i] = artifact_id[i];
+    r->held_capabilities = process_allowed_capabilities(target_process);
+    r->delegable_capabilities =
+        process_allowed_delegable_capabilities(target_process);
+    r->held_syscalls = process_allowed_syscalls(target_process);
+    r->delegable_syscalls = process_allowed_delegable_syscalls(target_process);
+    r->execution_authority_valid =
+        __atomic_load_n(&target_process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE);
+    r->purpose = purpose;
+    r->release_sequence = sequence;
+    r->abi_major = abi_major;
+    r->abi_minor = abi_minor;
+    r->active = 1u;
+    __atomic_store_n(&a->id, id, __ATOMIC_RELEASE);
     init_auth_lock_release();
     return 0;
 }
 
 int pros_init_authorization_consume(struct pros_init_authorization *a,
                                     const struct pros_process *target_process,
-                                    const uint8_t *image, uint64_t length)
+                                    const uint8_t *source_image, uint64_t length,
+                                    uint16_t expected_purpose,
+                                    const uint8_t **verified_image_out,
+                                    uint64_t *verified_length_out)
 {
     struct init_auth_record copy = {0};
-    if (!a) return 0;
-    uint64_t id = a->id; a->id = 0u;
-    if (!id) return 0;
+    if (verified_image_out)
+        *verified_image_out = 0;
+    if (verified_length_out)
+        *verified_length_out = 0u;
+    if (!a || !verified_image_out || !verified_length_out)
+        return 0;
+    uint64_t id = __atomic_exchange_n(&a->id, 0u, __ATOMIC_ACQ_REL);
+    if (!id)
+        return 0;
+
     int found = 0;
     init_auth_lock_acquire();
     for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
         if (init_auth_records[i].active && init_auth_records[i].id == id) {
             copy = init_auth_records[i];
             init_auth_record_clear(&init_auth_records[i]);
-            found = 1; break;
+            found = 1;
+            break;
         }
     }
     init_auth_lock_release();
     if (!found)
         return 0;
+
     int valid = target_process && copy.target_process == target_process &&
-        image && copy.image == image && copy.image_length == length && length;
+        source_image && copy.source_image == source_image &&
+        copy.image_length == length && length != 0u &&
+        copy.verified_snapshot != 0 &&
+        expected_purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE &&
+        copy.purpose == expected_purpose &&
+        !bytes_are_zero(copy.key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES) &&
+        !bytes_are_zero(copy.artifact_id, PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES) &&
+        process_allowed_capabilities(target_process) == copy.held_capabilities &&
+        process_allowed_delegable_capabilities(target_process) ==
+            copy.delegable_capabilities &&
+        process_allowed_syscalls(target_process) == copy.held_syscalls &&
+        process_allowed_delegable_syscalls(target_process) ==
+            copy.delegable_syscalls &&
+        __atomic_load_n(&target_process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) == copy.execution_authority_valid;
     if (valid) {
         uint8_t digest[PROS_FILE_SHA256_BYTES];
-        pros_sha256(image, length, digest);
+        /* Re-check the private snapshot, never the caller-owned source buffer. */
+        pros_sha256(copy.verified_snapshot, copy.image_length, digest);
         valid = init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
     }
+
+    if (!valid) {
+        init_auth_snapshot_free(copy.verified_snapshot, copy.image_length);
+        if (copy.target_process)
+            (void)object_release((struct pros_object *)&copy.target_process->object);
+        return 0;
+    }
+
     /*
-     * On success, transfer the registry-held process reference to the
-     * authorized ELF-loader caller. It must release the reference only after
-     * the loader has finished touching the process object.
+     * Transfer both the process lifetime pin and immutable verified snapshot
+     * to the authorized ELF loader. It must release them after mapping ends.
      */
-    if (copy.target_process && !valid)
-        (void)object_release((struct pros_object *)&copy.target_process->object);
-    return valid;
+    *verified_image_out = copy.verified_snapshot;
+    *verified_length_out = copy.image_length;
+    return 1;
 }
 
 int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
-    struct pros_process *target_process, const uint8_t *image,
+    struct pros_process *target_process, uint8_t *image,
     uint64_t image_length, struct pros_init_authorization *authorization)
 {
     struct pros_init_manifest verified;
-    if (!authorization || !target_process) return PROS_INIT_MANIFEST_EINVAL;
-    init_auth_handle_clear(authorization);
-    int rc = pros_init_manifest_verify(manifest, image, image_length);
-    if (rc != PROS_INIT_MANIFEST_OK) return rc;
-    if (!manifest || !manifest->canonical_bytes ||
-        pros_init_manifest_parse(manifest->canonical_bytes,
-            PROS_INIT_MANIFEST_BYTES, &verified) != PROS_INIT_MANIFEST_OK)
+    uint8_t manifest_snapshot[PROS_INIT_MANIFEST_BYTES];
+
+    if (authorization)
+        init_auth_handle_clear(authorization);
+    if (!authorization || !target_process || !manifest ||
+        !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        image == 0 || image_length == 0u ||
+        image_length > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES)
         return PROS_INIT_MANIFEST_EINVAL;
-    return init_auth_issue(authorization, target_process, image, image_length,
-        verified.image_sha256, verified.release_sequence,
-        verified.abi_major, verified.abi_minor) == 0
-        ? PROS_INIT_MANIFEST_OK : PROS_INIT_MANIFEST_ECRYPTO;
+
+    /*
+     * The image arrived in a kernel-owned staging allocation. Verify it in
+     * place, then transfer its exclusive ownership into the one-shot token.
+     * The caller must not read, write, or free it after success. This avoids a
+     * second image-sized heap allocation while preserving the exact-byte
+     * evidence boundary: only this verifier can issue the token, and the
+     * caller relinquishes its sole image pointer before the loader maps it.
+     */
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_BYTES; ++i)
+        manifest_snapshot[i] = manifest->canonical_bytes[i];
+    int rc = pros_init_manifest_parse(manifest_snapshot,
+        sizeof(manifest_snapshot), &verified);
+    if (rc != PROS_INIT_MANIFEST_OK)
+        return rc;
+
+    rc = pros_init_manifest_verify(&verified, image, image_length);
+    if (rc != PROS_INIT_MANIFEST_OK)
+        return rc;
+
+    /*
+     * Apply the kernel-selected root artifact ceilings exactly once before
+     * minting the token. Manifest bits can only narrow held rights; delegable
+     * rights remain a separate kernel-controlled authority domain.
+     */
+    struct pros_init_artifact_policy artifact_policy;
+    if (pros_init_artifact_policy_lookup(
+            verified.artifact_id, verified.key_id, verified.purpose,
+            verified.release_sequence, verified.requested_held_capabilities,
+            verified.requested_syscalls, &artifact_policy) !=
+            PROS_INIT_ARTIFACT_POLICY_OK)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    uint64_t held_capabilities =
+        (uint64_t)verified.requested_held_capabilities &
+        artifact_policy.held_capability_ceiling;
+    uint64_t delegable_capabilities =
+        artifact_policy.delegable_capability_ceiling;
+    uint64_t held_syscalls =
+        (uint64_t)verified.requested_syscalls &
+        artifact_policy.held_syscall_ceiling;
+    if (process_set_execution_authority(
+            target_process, held_capabilities, delegable_capabilities,
+            held_syscalls, artifact_policy.delegable_syscall_ceiling) != 0)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+
+    if (init_auth_issue(authorization, target_process, image, image,
+            image_length, verified.image_sha256, verified.release_sequence,
+            verified.purpose, verified.key_id, verified.artifact_id,
+            verified.abi_major, verified.abi_minor) != 0)
+        return PROS_INIT_MANIFEST_ECRYPTO;
+    return PROS_INIT_MANIFEST_OK;
 }
+
+/*
+ * TEST_BOOT regression for the verified-snapshot ownership boundary.
+ * The signature path is not bypassed in production; this test exercises the
+ * private token primitive with a known digest so that source-buffer mutation
+ * and token substitution are deterministic.
+ */
+#if defined(PROSENJIT_TEST_BOOT)
+static const uint8_t init_auth_test_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+    0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+    0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
+};
+static const uint8_t init_auth_test_artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
+    0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
+    0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
+};
+
+int pros_init_manifest_test_issue_snapshot(
+    struct pros_init_authorization *authorization,
+    struct pros_process *target_process,
+    const uint8_t *source_image, uint8_t *verified_snapshot,
+    uint64_t image_length)
+{
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    if (!authorization || !target_process || !source_image ||
+        !verified_snapshot || image_length == 0u)
+        return -1;
+    pros_sha256(verified_snapshot, image_length, digest);
+    return init_auth_issue(authorization, target_process, source_image,
+        verified_snapshot, image_length, digest, 1u,
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+        init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR);
+}
+
+int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
+{
+    static const uint8_t expected_image[] = {
+        0x7Fu, 'E', 'L', 'F', 0x02u, 0x01u, 0x03u, 0x04u
+    };
+    uint8_t source_image[sizeof(expected_image)];
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    struct pros_init_authorization authorization = {0};
+    const uint8_t *verified_image = 0;
+    uint64_t verified_length = 0u;
+
+    if (!target_process)
+        return -1;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i)
+        source_image[i] = expected_image[i];
+
+    uint8_t *snapshot = (uint8_t *)kmalloc(sizeof(source_image));
+    if (!snapshot)
+        return -2;
+    for (uint32_t i = 0u; i < sizeof(source_image); ++i)
+        snapshot[i] = source_image[i];
+    pros_sha256(snapshot, sizeof(source_image), digest);
+
+    if (init_auth_issue(&authorization, target_process, source_image,
+            snapshot, sizeof(source_image), digest, 1u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(snapshot, sizeof(source_image));
+        return -3;
+    }
+
+    /* Alter the original after verification/token issue. Mapping must not see it. */
+    source_image[0] ^= 0xFFu;
+    if (!pros_init_authorization_consume(&authorization, target_process,
+            source_image, sizeof(source_image),
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            &verified_image, &verified_length)) {
+        return -4;
+    }
+
+    int snapshot_matches = verified_image != 0 &&
+        verified_length == sizeof(expected_image);
+    if (snapshot_matches) {
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+            if (verified_image[i] != expected_image[i]) {
+                snapshot_matches = 0;
+                break;
+            }
+        }
+    }
+
+    /* Consume transfers the process pin and snapshot to this test caller. */
+    init_auth_snapshot_free((uint8_t *)(uintptr_t)verified_image,
+                            verified_length);
+    if (object_release(&target_process->object) != 0)
+        return -5;
+    if (!snapshot_matches)
+        return -6;
+
+    /* A second consume of the same token is denied and returns no ownership. */
+    verified_image = (const uint8_t *)(uintptr_t)1u;
+    verified_length = UINT64_MAX;
+    if (pros_init_authorization_consume(&authorization, target_process,
+            source_image, sizeof(source_image),
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            &verified_image, &verified_length) != 0 ||
+        verified_image != 0 || verified_length != 0u)
+        return -7;
+
+    /*
+     * N-11: a token issued for one process cannot be consumed by another.
+     * The failed attempt retires the original token and releases its pin.
+     */
+    {
+        struct pros_process other_process = {0};
+        uint8_t wrong_process_source[sizeof(expected_image)];
+        uint8_t *wrong_process_snapshot =
+            (uint8_t *)kmalloc(sizeof(wrong_process_source));
+        if (!wrong_process_snapshot)
+            return -8;
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+            wrong_process_source[i] = expected_image[i];
+            wrong_process_snapshot[i] = expected_image[i];
+        }
+        pros_sha256(wrong_process_snapshot, sizeof(wrong_process_source), digest);
+        if (init_auth_issue(&authorization, target_process,
+                wrong_process_source, wrong_process_snapshot,
+                sizeof(wrong_process_source), digest, 2u,
+                PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+                init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+                PROS_INIT_ABI_MINOR) != 0) {
+            init_auth_snapshot_free(wrong_process_snapshot,
+                                    sizeof(wrong_process_source));
+            return -9;
+        }
+        verified_image = (const uint8_t *)(uintptr_t)1u;
+        verified_length = UINT64_MAX;
+        if (pros_init_authorization_consume(&authorization, &other_process,
+                wrong_process_source, sizeof(wrong_process_source),
+                PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+                &verified_image, &verified_length) != 0 ||
+            verified_image != 0 || verified_length != 0u)
+            return -10;
+    }
+
+    /*
+     * A different caller buffer cannot consume a token, even when its bytes
+     * are identical. Failure retires the snapshot and process reference.
+     */
+    uint8_t second_source[sizeof(expected_image)];
+    uint8_t second_other[sizeof(expected_image)];
+    uint8_t *second_snapshot = (uint8_t *)kmalloc(sizeof(second_source));
+    if (!second_snapshot)
+        return -14;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        second_source[i] = expected_image[i];
+        second_other[i] = expected_image[i];
+        second_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(second_snapshot, sizeof(second_source), digest);
+    if (init_auth_issue(&authorization, target_process, second_source,
+            second_snapshot, sizeof(second_source), digest, 2u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(second_snapshot, sizeof(second_source));
+        return -15;
+    }
+    verified_image = 0;
+    verified_length = 0u;
+    if (pros_init_authorization_consume(&authorization, target_process,
+            second_other, sizeof(second_other),
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            &verified_image, &verified_length) != 0 ||
+        verified_image != 0 || verified_length != 0u)
+        return -16;
+
+    /* Effective held/delegable authority is part of the one-shot token. */
+    uint8_t third_source[sizeof(expected_image)];
+    uint8_t *third_snapshot = (uint8_t *)kmalloc(sizeof(third_source));
+    if (!third_snapshot)
+        return -11;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        third_source[i] = expected_image[i];
+        third_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(third_snapshot, sizeof(third_source), digest);
+    if (init_auth_issue(&authorization, target_process, third_source,
+            third_snapshot, sizeof(third_source), digest, 3u,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(third_snapshot, sizeof(third_source));
+        return -12;
+    }
+    uint64_t saved_held = target_process->capability_policy;
+    uint64_t saved_delegable = target_process->delegable_capability_policy;
+    target_process->capability_policy ^= PROSENJIT_CAP_READ;
+    target_process->delegable_capability_policy ^= PROSENJIT_CAP_EXECUTE;
+    verified_image = (const uint8_t *)(uintptr_t)1u;
+    verified_length = UINT64_MAX;
+    int authority_rejected = !pros_init_authorization_consume(
+        &authorization, target_process, third_source, sizeof(third_source),
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+        &verified_image, &verified_length) &&
+        verified_image == 0 && verified_length == 0u;
+    target_process->capability_policy = saved_held;
+    target_process->delegable_capability_policy = saved_delegable;
+    if (!authority_rejected)
+        return -13;
+
+    return 0;
+}
+#endif
