@@ -1,4 +1,5 @@
 #include "ahci.h"
+#include "memory.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -118,14 +119,6 @@ _Static_assert(offsetof(struct ahci_command_table, prdt) == 128u,
 static uint16_t ahci_load_le16(const uint8_t *bytes)
 {
     return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8);
-}
-
-static int ahci_path_all_zero(const uint8_t *bytes, uint32_t size)
-{
-    for (uint32_t i = 0u; i < size; ++i)
-        if (bytes[i] != 0u)
-            return 0;
-    return 1;
 }
 
 int pros_ahci_resolve_uefi_sata_path(
@@ -396,6 +389,7 @@ static int ahci_port_release_dma(struct pros_ahci_port *port)
 static int ahci_port_allocate_dma(struct pros_ahci_port *port)
 {
     const struct pros_dma_device *device = &port->controller->dma_device;
+    port->resources_live = 1u;
     if (ahci_dma_alloc_pinned(device, AHCI_COMMAND_LIST_BYTES,
                               &port->command_list) != PROS_AHCI_OK)
         goto fail;
@@ -411,10 +405,7 @@ static int ahci_port_allocate_dma(struct pros_ahci_port *port)
     port->resources_live = 1u;
     return PROS_AHCI_OK;
 fail:
-    (void)ahci_dma_release_one(device, &port->data_buffer);
-    (void)ahci_dma_release_one(device, &port->command_table);
-    (void)ahci_dma_release_one(device, &port->received_fis);
-    (void)ahci_dma_release_one(device, &port->command_list);
+    (void)ahci_port_release_dma(port);
     return PROS_AHCI_ENOMEM;
 }
 
@@ -501,8 +492,8 @@ static int ahci_execute_locked(struct pros_ahci_port *port,
     volatile uint32_t *interrupt_status;
     volatile uint32_t *command_issue;
 
-    if (!port || !port->active || port->faulted ||
-        !port->resources_live || data_bytes > PROS_AHCI_TRANSFER_BYTES)
+    if (!port || port->faulted || !port->resources_live ||
+        data_bytes > PROS_AHCI_TRANSFER_BYTES)
         return PROS_AHCI_ESTATE;
     registers = ahci_port_registers(port->controller, port->port_number);
     if (!registers)
@@ -901,6 +892,11 @@ int pros_ahci_probe_port(struct pros_ahci_controller *controller,
     rc = ahci_parse_identify(port, identify);
     if (rc != PROS_AHCI_OK)
         goto fail_stop;
+    /* A writable native root must have a real ATA flush command. */
+    if (port->flush_command == 0u) {
+        rc = PROS_AHCI_ENOTSUP;
+        goto fail_stop;
+    }
     rc = block_device_init(&port->block, 512u, port->sector_count,
                            ahci_port_read, ahci_port_write, port);
     if (rc != PROS_BLOCK_OK)
@@ -936,8 +932,8 @@ int pros_ahci_controller_shutdown(struct pros_ahci_controller *controller)
         volatile uint32_t *registers;
         if (!port->resources_live)
             continue;
-        if (port->active && !port->faulted)
-            return PROS_AHCI_EBUSY;
+        /* The caller promises the mounted root is detached and no I/O
+         * is in flight. Stop the engine before releasing any DMA pin. */
         registers = ahci_port_registers(controller, i);
         if (!registers || ahci_stop_port(registers) != PROS_AHCI_OK)
             return PROS_AHCI_EIO;
