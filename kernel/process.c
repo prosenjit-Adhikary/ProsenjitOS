@@ -293,8 +293,10 @@ int process_exec_user_claim(struct pros_process *process)
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) && process_is_active(process) &&
-        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
-            PROS_PROCESS_READY &&
+        (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+             PROS_PROCESS_READY ||
+         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+             PROS_PROCESS_NEW) &&
         process_exec_state(process) == PROS_EXEC_AUTHORIZED &&
         thread_process_has_live(process) == 0) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_PUBLISHING,
@@ -1829,6 +1831,33 @@ static int process_selftest_run(void)
     if (process_exec_user_finish(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_SPENT)
         return -70;
+
+    /*
+     * Staged children must build their first CPL3 thread while still NEW.
+     * The thread remains scheduler-ineligible until process_commit_staged()
+     * publishes READY, so the one-shot claim must accept NEW as well as READY.
+     */
+    __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
+    if (process_exec_load_begin(&child) != 0 ||
+        process_exec_load_finish(&child, 1) != 0 ||
+        process_exec_user_claim(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
+        process_thread_attach_begin_user(&child) != 0)
+        return -71;
+    {
+        uint64_t staged_attach_flags = 0u;
+        if (process_thread_attach_lock_user(&child, &staged_attach_flags) != 0) {
+            (void)object_release(&child.object);
+            return -72;
+        }
+        process_thread_attach_unlock(staged_attach_flags);
+        if (object_release(&child.object) != 0)
+            return -73;
+    }
+    if (process_exec_user_finish(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_SPENT)
+        return -74;
+    __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
         process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
