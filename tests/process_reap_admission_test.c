@@ -346,6 +346,9 @@ int main(void)
     struct pros_process root_owner;
     struct pros_process root_child;
     struct pros_process duplicate_storage;
+    struct pros_process staged_process;
+    struct pros_object staged_object;
+    uint64_t staged_handle = PROSENJIT_HANDLE_INVALID;
     struct pros_object root_child_handle_object;
     uint64_t root_child_handle = PROSENJIT_HANDLE_INVALID;
     struct pros_process *retained;
@@ -356,6 +359,48 @@ int main(void)
 
     if (setup_parent() != 0) {
         fprintf(stderr, "process registry setup failed\n");
+        return 1;
+    }
+
+    /*
+     * A registered NEW process may receive only kernel-staged handles. It must
+     * remain hidden from PID lookup and normal handle checks until publication.
+     */
+    if (process_init(&staged_process, 2010u, PROS_SECURITY_LIMITED) != 0)
+        return 1;
+    object_init(&staged_object, PROS_OBJECT_IPC);
+    if (process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ, &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_register(&staged_process) != 0 ||
+        process_grant_handle(&staged_process, &staged_object,
+                             PROSENJIT_CAP_READ, &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN,
+                                    &staged_handle) == 0 ||
+        staged_handle != PROSENJIT_HANDLE_INVALID ||
+        process_lookup(2010u) != 0 ||
+        process_grant_handle_staged(&staged_process, &staged_object,
+                                    PROSENJIT_CAP_READ, &staged_handle) != 0 ||
+        staged_handle == PROSENJIT_HANDLE_INVALID ||
+        process_lookup(2010u) != 0 ||
+        process_check_handle(&staged_process, staged_handle,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0) {
+        fprintf(stderr, "staged NEW-process handle grant/visibility checks failed\n");
+        return 1;
+    }
+    if (process_set_state(&staged_process, PROS_PROCESS_READY) != 0 ||
+        process_lookup(2010u) != &staged_process ||
+        process_check_handle(&staged_process, staged_handle,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&staged_process, staged_handle) != 0 ||
+        handle_table_close_all(&staged_process.handles) != 0 ||
+        process_set_state(&staged_process, PROS_PROCESS_DEAD) != 0 ||
+        address_space_destroy(&staged_process.address_space) != 0 ||
+        process_unregister(&staged_process) != 0 ||
+        object_release(&staged_object) != 0) {
+        fprintf(stderr, "staged NEW-process handle publication/cleanup failed\n");
         return 1;
     }
 
