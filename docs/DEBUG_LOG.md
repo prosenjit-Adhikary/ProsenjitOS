@@ -2626,3 +2626,11 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The unregistered process fixture now checks the documented public `DEAD` view and verifies that wake rejection leaves the blocked thread and saved user frame unchanged.
 - The remaining `process_set_current(0)` and restore checks previously shared return code `-6` with that fixture. They now report distinct `-61` and `-62` codes so the next exact-head QEMU run identifies which process-context transition failed. This is diagnostic isolation only; no production process-switch policy was changed.
 - Commit: `0b1f5d1502fbadbdd59699080fc2032d4307ed88`. Security Architecture passed on this source head; Build/Boot is pending. No QEMU pass is claimed.
+
+
+### IPC early-wakeup ownership regression — 2027-01-01
+
+- Exact-head Build/Boot run `53127275327` on `a7130765c671a20a839c52b346eb9ae0c095f069` reached the runtime IPC regressions and emitted `ERROR early IPC wake was not deferred safely`. The same run's 4-vCPU and 8-vCPU SMP serial markers showed AP startup, periodic AP timers, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, and deferred process/thread stack reclamation had executed; the job was subsequently cancelled before later acceptance stages.
+- Root cause: `thread_wake()` returned success (0) when it deferred a blocked syscall wake because the CPL3 frame was not yet published. `ipc_channel_send()` interpreted every zero as a completed enqueue and removed the waiter from the channel. The scheduler's retry therefore no longer had a registered IPC waiter to wake.
+- Correction: deferred `thread_wake()` now returns a distinct positive result (1); IPC send/wake-one retain the waiter on that result and remove it only after a real enqueue (0). When the scheduler publishes a valid USER frame, it retries IPC through `ipc_channel_wake_one()`, preserving channel waiter ownership and the waiter pin until receive retry. Added an explicit boot regression assertion for the pending-wake flag.
+- Changes are in commits `eaca42d7e48a65e00dde1a983de1112086cf3e66`, `5e58f5bc359b7adebeb56bf42a71e7612ab0b366`, `c48d6601307ee90c6b3afc56e7c641e57a91d11c`, and `b68136e4ae343d69c904b86bc8e11e0c43a4ed05`. Exact-head Build/Boot and Security Architecture validation are required; no QEMU pass is claimed yet.
