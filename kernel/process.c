@@ -251,7 +251,10 @@ int process_exec_load_begin(struct pros_process *process)
     if (!process || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
     if (process_is_registered_locked(process) && process_is_active(process) &&
+        atomic_load_explicit(&process->quarantined, memory_order_acquire) == 0u &&
+        (state == PROS_PROCESS_READY || state == PROS_PROCESS_NEW) &&
         process_exec_state(process) == PROS_EXEC_EMPTY &&
         thread_process_has_live(process) == 0) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_LOADING,
@@ -361,6 +364,7 @@ int process_exec_user_claim(struct pros_process *process)
              PROS_PROCESS_READY ||
          __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
              PROS_PROCESS_NEW) &&
+        atomic_load_explicit(&process->quarantined, memory_order_acquire) == 0u &&
         process_exec_state(process) == PROS_EXEC_AUTHORIZED &&
         thread_process_has_live(process) == 0) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_PUBLISHING,
@@ -1437,6 +1441,75 @@ int process_set_state(struct pros_process *process, uint32_t state)
     return 0;
 }
 
+/*
+ * Serialize quarantine state with exec admission under the process registry
+ * lock. If quarantine arrives during an executable load, poison the exec
+ * transaction: its partially/fully mapped image must not become runnable.
+ */
+int process_set_quarantined(struct pros_process *process, int quarantined)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed() ||
+        (quarantined != 0 && quarantined != 1))
+        return -1;
+
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+    uint8_t was_quarantined =
+        atomic_load_explicit(&process->quarantined, memory_order_acquire);
+
+    if (!process_is_live(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE ||
+        state == PROS_PROCESS_ZOMBIE || state == PROS_PROCESS_DEAD)
+        goto out;
+
+    if (quarantined) {
+        if (was_quarantined) {
+            rc = 0;
+            goto out;
+        }
+        if (state != PROS_PROCESS_READY &&
+            state != PROS_PROCESS_RUNNING &&
+            state != PROS_PROCESS_BLOCKED)
+            goto out;
+
+        process->quarantine_previous_state =
+            (state == PROS_PROCESS_READY || state == PROS_PROCESS_RUNNING)
+                ? (uint8_t)(state + 1u) : 0u;
+        atomic_store_explicit(&process->quarantined, 1u,
+                              memory_order_release);
+        if (state == PROS_PROCESS_READY || state == PROS_PROCESS_RUNNING)
+            __atomic_store_n(&process->state, PROS_PROCESS_BLOCKED,
+                             __ATOMIC_RELEASE);
+        if (process_exec_state(process) == PROS_EXEC_LOADING)
+            __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                             __ATOMIC_RELEASE);
+        rc = 0;
+        goto out;
+    }
+
+    if (!was_quarantined || state != PROS_PROCESS_BLOCKED)
+        goto out;
+
+    uint8_t previous_state = process->quarantine_previous_state;
+    if (previous_state != 0u &&
+        previous_state != (uint8_t)(PROS_PROCESS_READY + 1u) &&
+        previous_state != (uint8_t)(PROS_PROCESS_RUNNING + 1u))
+        goto out;
+
+    atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
+    process->quarantine_previous_state = 0u;
+    if (previous_state != 0u)
+        __atomic_store_n(&process->state, (uint32_t)previous_state - 1u,
+                         __ATOMIC_RELEASE);
+    rc = 0;
+
+out:
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
 uint32_t process_state(const struct pros_process *process) {
     if (!process_registry_cpu_allowed()) return PROS_PROCESS_DEAD;
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
@@ -1484,7 +1557,9 @@ int process_set_execution_authority(struct pros_process *process,
 
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     int valid = process_is_registered_locked(process) &&
-        process_is_active(process) && process->pid == PROS_INIT_SUPERVISOR_PID &&
+        process_is_active(process) &&
+        atomic_load_explicit(&process->quarantined, memory_order_acquire) == 0u &&
+        process->pid == PROS_INIT_SUPERVISOR_PID &&
         process->parent_pid == 1u && process->parent != 0 &&
         process_is_registered_locked(process->parent) &&
         process_is_active(process->parent) &&
@@ -2035,7 +2110,7 @@ static int process_selftest_run(void)
     if (process_set_state(&child, PROS_PROCESS_READY) == 0 ||
         process_state(&child) != PROS_PROCESS_BLOCKED ||
         process_exec_load_begin(&child) == 0)
-        return -7; /* N-13: quarantined processes cannot begin an exec load. */
+        return -113; /* N-13: quarantine closes executable-load admission. */
     __atomic_store_n(&child.exec_state, PROS_EXEC_SPENT, __ATOMIC_RELEASE);
     child.quarantined = 0u;
     child.quarantine_previous_state = 0u;
@@ -2043,7 +2118,7 @@ static int process_selftest_run(void)
 
     /* Parent cannot exit while it still has a live child. */
     if (process_exit(&parent, 7) == 0)
-        return -7;
+        return -114; /* Parent cannot exit while its registered child is live. */
 
     /* Security quarantine metadata must be cleared when a process exits. */
     child.quarantined = 1u;
