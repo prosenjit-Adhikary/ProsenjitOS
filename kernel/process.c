@@ -1085,26 +1085,93 @@ int process_abort_staged(struct pros_process *child)
 {
     if (!child || !process_registry_cpu_allowed())
         return -1;
+
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     int registered = process_is_registered_locked(child);
     uint32_t state = registered
         ? __atomic_load_n(&child->state, __ATOMIC_ACQUIRE)
         : PROS_PROCESS_DEAD;
+    uint32_t reaping = registered
+        ? __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE)
+        : PROS_PROCESS_REAP_ACTIVE;
+
+    /*
+     * RETRYABLE is an earlier abort attempt that released some resources but
+     * could not finish. ACTIVE is an exclusive teardown claim: a second CPU
+     * must never enter process_release_resources() concurrently.
+     */
     if (!registered ||
         (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
         __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) != 1u ||
         process_exec_state(child) != PROS_EXEC_EMPTY ||
-        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (reaping != PROS_PROCESS_REAP_IDLE &&
+         reaping != PROS_PROCESS_REAP_RETRYABLE) ||
         process_has_children(child) || thread_process_has_live(child) ||
-        thread_process_is_current(child)) {
+        thread_process_is_current(child) ||
+        object_retain(&child->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
+
+    /* Pin object lifetime and claim teardown before dropping the registry lock. */
+    __atomic_store_n(&child->reaping, PROS_PROCESS_REAP_ACTIVE,
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    uint64_t child_pid = child->pid;
     pros_ticket_lock_release(&process_registry_lock, flags);
-    if (process_release_resources(child) != 0)
+
+    if (process_release_resources(child) != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(child) &&
+            __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE)
+            __atomic_store_n(&child->reaping, PROS_PROCESS_REAP_RETRYABLE,
+                             __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
         return -1;
-    return process_unregister(child);
+    }
+
+    /*
+     * Complete unregister as the teardown owner. This mirrors the existing
+     * process_unregister_internal(..., reap_owner=1) contract, but keeps a
+     * failed final admission RETRYABLE under the same lock so another abort
+     * cannot race between clearing ACTIVE and publishing the retry state.
+     */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process **link = &process_list;
+    while (*link && *link != child)
+        link = &(*link)->next;
+
+    if (!*link ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
+        child->address_space.root != 0 || child->root_mount ||
+        child->root_vnode || child->cwd_vnode ||
+        __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_ACTIVE ||
+        __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) != 1u ||
+        process_has_children(child) || thread_process_has_live(child) ||
+        thread_process_is_current(child)) {
+        if (*link &&
+            __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE)
+            __atomic_store_n(&child->reaping, PROS_PROCESS_REAP_RETRYABLE,
+                             __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
+        return -1;
+    }
+
+    *link = child->next;
+    child->next = 0;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    /* Drop the registry reference and our temporary teardown pin unlocked. */
+    (void)pros_security_monitor_clear(child_pid);
+    int registry_release_rc = object_release(&child->object);
+    int pin_release_rc = object_release(&child->object);
+    return registry_release_rc == 0 && pin_release_rc == 0 ? 0 : -1;
 }
 
 /*
@@ -2052,15 +2119,34 @@ static int process_selftest_run(void)
         process_exec_state(&aborted_child) != PROS_EXEC_AUTHORIZED ||
         process_exec_unload_begin(&aborted_child) != 0 ||
         process_exec_unload_finish(&aborted_child, 1) != 0 ||
-        process_exec_state(&aborted_child) != PROS_EXEC_EMPTY ||
-        process_abort_staged(&aborted_child) != 0 ||
+        process_exec_state(&aborted_child) != PROS_EXEC_EMPTY)
+        return -74;
+
+    /*
+     * Simulate a first abort owner after it has published DEAD. A concurrent
+     * abort must not enter resource teardown while REAP_ACTIVE is held.
+     * Once that owner records RETRYABLE, a later call may safely resume.
+     */
+    __atomic_store_n(&aborted_child.state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    __atomic_store_n(&aborted_child.reaping, PROS_PROCESS_REAP_ACTIVE,
+                     __ATOMIC_RELEASE);
+    if (process_abort_staged(&aborted_child) == 0 ||
+        process_lookup(1004u) != 0 ||
+        aborted_child.address_space.root == 0 ||
+        __atomic_load_n(&aborted_child.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_ACTIVE)
+        return -75;
+
+    __atomic_store_n(&aborted_child.reaping, PROS_PROCESS_REAP_RETRYABLE,
+                     __ATOMIC_RELEASE);
+    if (process_abort_staged(&aborted_child) != 0 ||
         process_lookup(1004u) != 0 ||
         aborted_child.address_space.root != 0 ||
         process_create_staged(&parent, &aborted_child, 1004u,
                               PROS_SECURITY_LIMITED) != 0 ||
         process_abort_staged(&aborted_child) != 0 ||
         process_lookup(1004u) != 0)
-        return -74;
+        return -76;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||
