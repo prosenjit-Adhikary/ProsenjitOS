@@ -21,7 +21,7 @@ metadata.
 ## Not yet implemented
 
 This is not a hardware NVMe driver and does not claim storage I/O support.
-There is no PCI class 01/08/02 controller discovery, full BAR extent admission,
+There is PCI class 01/08/02 inventory discovery only; no full BAR extent admission,
 MMIO ownership, controller reset/enable sequence, Admin queue, Identify
 Controller command, Set Features, I/O queue creation, PRP-list allocation or
 chaining, interrupt/poll completion path, DMA pin/unpin lifecycle, read/write/
@@ -37,7 +37,7 @@ introduced by this protocol-core layer.
 
 ## Required next stages
 
-1. Add full-length, live-revalidated PCI BAR admission and controller ownership.
+1. Add full-length, live-revalidated PCI BAR admission and controller ownership; use the PCI inventory snapshot without re-enumerating config space unnecessarily.
 2. Establish reset, ready, timeout and CAP/CC page-size invariants.
 3. Allocate, pin, initialize and synchronize Admin SQ/CQ; issue Identify
    Controller and enumerate active namespaces.
