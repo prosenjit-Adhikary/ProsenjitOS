@@ -51,13 +51,15 @@ class PackageExecutionManifestTests(unittest.TestCase):
         self.manifest.write_bytes(bytes(prefix) + signature.read_bytes())
         self.output = self.root / "app.pxapp"
 
-    def build(self, manifest=None):
+    def build(self, manifest=None, extra_file=None):
         args = [sys.executable, str(BUILDER), "build", "--id", "com.test.app",
                 "--name", "Test App", "--publisher", "Test", "--version", "1.0.0",
                 "--binary", str(self.binary), "--key", str(self.pkg_key),
                 "--output", str(self.output)]
         if manifest is not None:
             args += ["--application-manifest", str(manifest)]
+        if extra_file is not None:
+            args += ["--file", "meta/application.manifest=" + str(extra_file)]
         return subprocess.run(args, text=True, capture_output=True)
 
     def test_manifest_is_inventoried_as_non_executable_payload(self):
@@ -93,6 +95,14 @@ class PackageExecutionManifestTests(unittest.TestCase):
             result = self.build(bad)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.output.exists())
+
+    def test_rejects_payload_override_of_execution_manifest(self):
+        other = self.root / "other.manifest"
+        other.write_bytes(b"attacker-controlled replacement")
+        result = self.build(self.manifest, other)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate payload path", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_rejects_truncated_manifest(self):
         bad = self.root / "short.manifest"
