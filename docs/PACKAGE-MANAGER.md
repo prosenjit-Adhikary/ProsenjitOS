@@ -10,7 +10,7 @@
 | `kernel/package_manager.c` | Kernel-private root-owned package service and VFS adapter |
 | `kernel/vfs.c` | Existing `vfs_kernel_sync()` durable barrier through provider sync or block-device flush |
 | `tools/pxpkg.c` | Linux host CLI/reference filesystem adapter |
-| `scripts/pxpkg_build.py` | Ed25519 key generation and signed `.pxapp` builder |
+| `scripts/pxpkg_build.py` | Ed25519 key generation and signed `.pxapp` builder; can embed an independently signed NATIVE_APP v2 sidecar |
 | `tests/pkg_test.c` | Host parser, trust, lifecycle, corruption and fault-injection tests |
 | `tests/pkg_durability_test.c` | Host test using real ProsenjitFS, VFS and block layer with a volatile-cache disk model |
 
@@ -24,7 +24,7 @@ The package core does **not** rely on rename. Immutable version directories are 
 
 ### Kernel-service workspace ownership
 
-The kernel service owns one shared package manager/workspace, including manifest buffers, database snapshots and file scratch storage. Every public service entry point (inspect, install, remove, rollback, verify and entry resolution) now takes a separate atomic API-admission guard before touching that state. The guard is non-blocking: a concurrent or re-entrant call returns `PROS_PKG_SERVICE_EBUSY`; it does not spin or assume scheduler-aware mutex support. The core filesystem transaction lock remains separate and continues to protect the package transaction contract. The test-boot RootFS selftest checks re-entrant busy rejection. A host pthread stress test now exercises this exact shared gate implementation with 16 threads and 64,000 admission attempts, asserting that the observed critical-section concurrency never exceeds one. This validates the admission primitive under host-thread contention only; it is not an end-to-end multi-vCPU package-operation test, which remains an open acceptance gate.
+The kernel service owns one shared package manager/workspace, including manifest buffers, database snapshots and file scratch storage. Every public service entry point (inspect, install, remove, rollback, verify, entry resolution and native-app snapshot reads) now takes a separate atomic API-admission guard before touching that state. The guard is non-blocking: a concurrent or re-entrant call returns `PROS_PKG_SERVICE_EBUSY`; it does not spin or assume scheduler-aware mutex support. The core filesystem transaction lock remains separate and continues to protect the package transaction contract. The test-boot RootFS selftest checks re-entrant busy rejection. A host pthread stress test now exercises this exact shared gate implementation with 16 threads and 64,000 admission attempts, asserting that the observed critical-section concurrency never exceeds one. This validates the admission primitive under host-thread contention only; it is not an end-to-end multi-vCPU package-operation test, which remains an open acceptance gate.
 
 ## Security gates
 

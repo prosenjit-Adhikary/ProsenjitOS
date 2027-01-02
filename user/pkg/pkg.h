@@ -154,7 +154,19 @@ int pros_pkg_rollback(const struct pros_pkg_manager *m, const char *id);
 int pros_pkg_recover(const struct pros_pkg_manager *m);
 /* Re-check trust and every installed byte. */
 int pros_pkg_verify(const struct pros_pkg_manager *m, const char *id);
-/* Verify, then return the entry executable path (for the application loader). */
+/*
+ * Atomically verify a signed package and copy its exact entry image plus
+ * NATIVE_APP v2 sidecar while the package-store lock is held. Both outputs
+ * are caller-owned snapshots; no path lookup is needed after unlock.
+ */
+#define PROS_PKG_NATIVE_APP_MANIFEST_PATH "payload/meta/application.manifest"
+#define PROS_PKG_NATIVE_APP_MANIFEST_BYTES 192u
+int pros_pkg_read_native_app(const struct pros_pkg_manager *m, const char *id,
+                             uint8_t *image_out, uint64_t image_capacity,
+                             uint64_t *image_length_out,
+                             uint8_t *manifest_out, uint64_t manifest_capacity,
+                             uint64_t *manifest_length_out);
+/* Verify, then return the entry executable path (for diagnostics only). */
 int pros_pkg_resolve_entry(const struct pros_pkg_manager *m, const char *id,
                            char *out, uint64_t capacity);
 /* Snapshot of installed packages in m->ws->db. */

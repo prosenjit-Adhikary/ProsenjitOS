@@ -643,6 +643,95 @@ int pros_pkg_verify(const struct pros_pkg_manager *m, const char *id)
     return end(m, verify_slot(m, id, &m->ws->db.records[at].current));
 }
 
+int pros_pkg_read_native_app(const struct pros_pkg_manager *m, const char *id,
+                             uint8_t *image_out, uint64_t image_capacity,
+                             uint64_t *image_length_out,
+                             uint8_t *manifest_out, uint64_t manifest_capacity,
+                             uint64_t *manifest_length_out)
+{
+    struct pros_pkg_manifest *mf;
+    const struct pros_pkg_file *entry_file = 0, *app_manifest_file = 0;
+    struct pros_pkg_slot *slot;
+    struct path entry_path, manifest_path;
+    uint8_t digest[32];
+    uint64_t length = 0u;
+    int rc, at;
+
+    if (image_length_out) *image_length_out = 0u;
+    if (manifest_length_out) *manifest_length_out = 0u;
+    if (!id || !image_out || !image_length_out || !manifest_out ||
+        !manifest_length_out || !image_capacity ||
+        manifest_capacity < PROS_PKG_NATIVE_APP_MANIFEST_BYTES)
+        return PROS_PKG_EINVAL;
+
+    rc = begin(m);
+    if (rc) return rc;
+    at = db_find(&m->ws->db, id);
+    if (at < 0) return end(m, PROS_PKG_ENOTFOUND);
+    slot = &m->ws->db.records[at].current;
+    rc = verify_slot(m, id, slot);
+    if (rc) return end(m, rc);
+
+    /* verify_slot populated ws->other and authenticated every inventoried byte. */
+    mf = &m->ws->other;
+    for (uint32_t i = 0; i < mf->file_count; ++i) {
+        if (pkg_str_equal(mf->files[i].path, mf->entry_point))
+            entry_file = &mf->files[i];
+        if (pkg_str_equal(mf->files[i].path,
+                          PROS_PKG_NATIVE_APP_MANIFEST_PATH))
+            app_manifest_file = &mf->files[i];
+    }
+    if (!entry_file || !app_manifest_file ||
+        app_manifest_file->size != PROS_PKG_NATIVE_APP_MANIFEST_BYTES) {
+        return end(m, PROS_PKG_EFORMAT);
+    }
+    if (entry_file->size == 0u || entry_file->size > image_capacity ||
+        entry_file->size > m->ws->scratch_size)
+        return end(m, PROS_PKG_ELIMIT);
+
+    path_version(&entry_path, m, id, slot->manifest_sha256, mf->entry_point);
+    path_version(&manifest_path, m, id, slot->manifest_sha256,
+                 PROS_PKG_NATIVE_APP_MANIFEST_PATH);
+    if (entry_path.bad || manifest_path.bad)
+        return end(m, PROS_PKG_ECORRUPT);
+
+    /*
+     * Keep the filesystem transaction lock across both reads. Re-hash the
+     * copied bytes as a second check; callers receive a pair from one verified
+     * package generation, never two separately resolved mutable paths.
+     */
+    rc = m->fs->read(m->fs->ctx, entry_path.s, image_out,
+                     image_capacity, &length);
+    if (rc != PROS_PKG_FS_OK || length != entry_file->size) {
+        pkg_zero(image_out, entry_file->size);
+        return end(m, PROS_PKG_ECORRUPT);
+    }
+    pros_sha256(image_out, length, digest);
+    if (!pkg_mem_equal(digest, entry_file->sha256, sizeof(digest))) {
+        pkg_zero(image_out, length);
+        return end(m, PROS_PKG_ECORRUPT);
+    }
+
+    rc = m->fs->read(m->fs->ctx, manifest_path.s, manifest_out,
+                     manifest_capacity, &length);
+    if (rc != PROS_PKG_FS_OK ||
+        length != PROS_PKG_NATIVE_APP_MANIFEST_BYTES) {
+        pkg_zero(image_out, entry_file->size);
+        pkg_zero(manifest_out, PROS_PKG_NATIVE_APP_MANIFEST_BYTES);
+        return end(m, PROS_PKG_ECORRUPT);
+    }
+    pros_sha256(manifest_out, length, digest);
+    if (!pkg_mem_equal(digest, app_manifest_file->sha256, sizeof(digest))) {
+        pkg_zero(image_out, entry_file->size);
+        pkg_zero(manifest_out, length);
+        return end(m, PROS_PKG_ECORRUPT);
+    }
+
+    *image_length_out = entry_file->size;
+    *manifest_length_out = length;
+    return end(m, PROS_PKG_OK);
+}
+
 int pros_pkg_resolve_entry(const struct pros_pkg_manager *m, const char *id,
                            char *out, uint64_t capacity)
 {

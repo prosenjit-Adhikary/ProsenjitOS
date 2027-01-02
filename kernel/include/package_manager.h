@@ -22,6 +22,10 @@ int pros_pkg_service_remove(const char *);
 int pros_pkg_service_rollback(const char *);
 int pros_pkg_service_verify(const char *);
 int pros_pkg_service_resolve_entry(const char *, char *, uint64_t);
+/* Caller supplies image storage (up to PROS_PKG_SERVICE_FILE_MAX) and 192-byte manifest storage. */
+int pros_pkg_service_read_native_app(const char *, uint8_t *, uint64_t,
+                                     uint64_t *, uint8_t *, uint64_t,
+                                     uint64_t *);
 #ifdef PROSENJIT_TEST_BOOT
 /* Test-boot-only fixture-key acceptance against the published native RootFS. */
 int pros_pkg_service_selftest(void);

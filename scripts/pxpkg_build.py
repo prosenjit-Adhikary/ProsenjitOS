@@ -17,6 +17,9 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+import struct
+
+MAX_PACKAGE_FILE_BYTES = 1024 * 1024
 
 
 def openssl(*args):
@@ -43,13 +46,45 @@ def keygen(a):
     print("key id:    ", hashlib.sha256(pub).hexdigest()[:32])
 
 
+def validate_application_manifest(path, image):
+    """Validate the NATIVE_APP v2 sidecar's exact image binding.
+
+    Signature verification remains the kernel's responsibility. The package
+    signature covers this sidecar as an ordinary inventoried payload file;
+    the loader independently verifies its NATIVE_APP trust domain.
+    """
+    raw = Path(path).read_bytes()
+    if len(raw) != 192 or raw[:8] != b"PROSINIT":
+        raise ValueError("application manifest must be exactly 192-byte execution-manifest v2")
+    version, header_bytes, total_bytes, algorithm, purpose = struct.unpack_from("<HHIHH", raw, 8)
+    if (version, header_bytes, total_bytes, algorithm, purpose) != (2, 192, 192, 1, 2):
+        raise ValueError("application manifest must use NATIVE_APP execution-manifest v2")
+    image_bytes, abi_major, abi_minor, release_sequence = struct.unpack_from("<QIIQ", raw, 20)
+    if image_bytes != len(image) or raw[60:92] != hashlib.sha256(image).digest():
+        raise ValueError("application manifest does not bind the exact package executable bytes")
+    if abi_major != 1 or abi_minor != 0 or release_sequence == 0:
+        raise ValueError("application manifest has unsupported ABI or zero release sequence")
+    if not any(raw[44:60]) or not any(raw[92:108]) or raw[124:128] != b"\0" * 4:
+        raise ValueError("application manifest has an invalid key/artifact identity or reserved bytes")
+    return raw
+
+
 def build(a):
     binary = Path(a.binary).read_bytes()
     entry = "payload/bin/" + Path(a.binary).name
     payload = {entry: binary}
+    if a.application_manifest:
+        payload["payload/meta/application.manifest"] = validate_application_manifest(
+            a.application_manifest, binary)
     for item in a.file:
         name, source = item.split("=", 1)
-        payload["payload/" + name] = Path(source).read_bytes()
+        payload_path = "payload/" + name
+        if payload_path in payload:
+            raise ValueError("duplicate payload path: " + name)
+        payload[payload_path] = Path(source).read_bytes()
+    for name, data in payload.items():
+        if len(data) > MAX_PACKAGE_FILE_BYTES:
+            raise ValueError("payload file exceeds 1 MiB package service limit: " + name)
     deps = []
     for item in a.depends:
         package, _, constraint = item.partition(":")
@@ -91,6 +126,8 @@ def main():
     for name in ("--id", "--name", "--publisher", "--version", "--binary", "--output"):
         p.add_argument(name, required=True)
     p.add_argument("--key", help="Ed25519 PEM; omit only for unsigned dev packages")
+    p.add_argument("--application-manifest",
+                   help="192-byte NATIVE_APP v2 sidecar bound to --binary; kernel verifies its signature")
     p.add_argument("--depends", action="append", default=[], metavar="ID[:CONSTRAINT]")
     p.add_argument("--permission", action="append", default=[])
     p.add_argument("--file", action="append", default=[], metavar="PATH=SOURCE")

@@ -8,6 +8,8 @@ mkdir -p "$out/fixtures"
 f="$out/fixtures"
 build="python3 scripts/pxpkg_build.py build --name App --publisher Test"
 
+python3 tests/test_pxpkg_execution_manifest.py
+
 python3 scripts/pxpkg_build.py keygen --key "$f/a.pem" >/dev/null
 python3 scripts/pxpkg_build.py keygen --key "$f/b.pem" >/dev/null
 for k in a b; do
@@ -32,6 +34,31 @@ $build $app --version 3.0.0 --binary "$f/app3" --key "$f/a.pem" --file share/d/e
 $build $app --version 4.0.0 --binary "$f/app1" --key "$f/a.pem" --permission net.client --output "$f/perm.pxapp"
 $build $app --version 5.0.0 --binary "$f/app1" --key "$f/b.pem" --output "$f/otherkey.pxapp"
 $build $app --version 9.0.0 --binary "$f/app1" --output "$f/unsigned.pxapp"
+# Build an independently signed NATIVE_APP v2 sidecar for atomic package/loader handoff tests.
+openssl genpkey -algorithm ed25519 -out "$f/native-app.pem"
+python3 - "$f/app1" "$f/native-app.pem" "$f/native.manifest" <<'PY'
+import hashlib, pathlib, struct, subprocess, sys, tempfile
+image_path, key_path, output_path = sys.argv[1:]
+image = pathlib.Path(image_path).read_bytes()
+der = subprocess.check_output(["openssl", "pkey", "-in", key_path, "-pubout", "-outform", "DER"])
+prefix = bytearray(128)
+prefix[:8] = b"PROSINIT"
+struct.pack_into("<HHIHH", prefix, 8, 2, 192, 192, 1, 2)
+struct.pack_into("<QIIQ", prefix, 20, len(image), 1, 0, 1)
+prefix[44:60] = hashlib.sha256(der[-32:]).digest()[:16]
+prefix[60:92] = hashlib.sha256(image).digest()
+prefix[92:108] = bytes.fromhex("50524f53454e4a49544f534e41505001")
+with tempfile.TemporaryDirectory() as d:
+    msg, sig = pathlib.Path(d)/"message", pathlib.Path(d)/"signature"
+    msg.write_bytes(b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0" + prefix)
+    subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key_path,
+                    "-in", str(msg), "-out", str(sig)], check=True)
+    signature = sig.read_bytes()
+assert len(signature) == 64
+pathlib.Path(output_path).write_bytes(prefix + signature)
+PY
+$build --id com.test.nativeapp --version 1.0.0 --binary "$f/app1" --key "$f/a.pem" --application-manifest "$f/native.manifest" --output "$f/native.pxapp"
+
 $build --id com.test.lib --version 1.2.0 --binary "$f/app1" --key "$f/a.pem" --output "$f/lib.pxapp"
 $build $app --version 1.0.0 --binary "$f/app2" --key "$f/a.pem" --depends com.test.lib:^1.0.0 --output "$f/dep.pxapp"
 
