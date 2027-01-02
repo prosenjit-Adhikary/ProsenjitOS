@@ -448,6 +448,43 @@ int pros_elf_selftest(void)
             return -13;
     }
 
+    /* Stack-page collision must roll back only the newly mapped image. */
+    {
+        struct pros_process process;
+        struct pros_elf_load_result loaded;
+        uint64_t existing_stack = 0u, translated = 0u, flags = 0u;
+        int rc = process_init(&process, 0xE1F3u, PROS_SECURITY_LIMITED);
+        if (rc != 0) return -16;
+        existing_stack = physical_page_alloc_user();
+        if (!existing_stack ||
+            address_space_map_user_page_owned(&process.address_space,
+                                              PROSENJIT_USER_STACK_VA,
+                                              existing_stack,
+                                              PROSENJIT_PAGE_WRITABLE |
+                                              PROSENJIT_PAGE_NX) != 0) {
+            if (existing_stack) physical_page_free(existing_stack);
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -17;
+        }
+        rc = pros_elf_load(&process, image, data_off + 2u, &loaded);
+        if (rc != PROS_ELF_ECONFLICT ||
+            address_space_translate_user(&process.address_space,
+                                         ELF_TEST_CODE_VA, &translated,
+                                         &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                                         PROSENJIT_USER_STACK_VA,
+                                         &translated, &flags) != 0 ||
+            (translated & ~(ELF_PAGE - 1ULL)) != existing_stack) {
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -18;
+        }
+        if (address_space_destroy(&process.address_space) != 0 ||
+            object_release(&process.object) != 0)
+            return -19;
+    }
+
     /* Positive mapping test: verify PT_LOAD bytes, zero-filled BSS, stack
      * construction, entry publication, and owned-page teardown. */
     {
