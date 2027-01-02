@@ -1,5 +1,28 @@
 # PCI BAR resource and rollback contract
 
+
+## PCI IDE resource admission
+
+PCI IDE programming-interface bits are decoded as capabilities only. The
+switchable bits never authorize the driver to change compatibility/native mode.
+Compatibility-mode task-file ports are shared legacy resources and must be
+claimed uniquely by the discovery layer before either master or slave is
+probed.
+
+Native-mode task-file resources are admitted from read-only BAR assignment
+snapshots (BAR0/BAR1 for primary, BAR2/BAR3 for secondary). Both assignments
+must identify the same BDF and device, carry the expected BAR indices, and
+show PCI I/O decode already enabled. The decoder rejects MMIO/64-bit BARs,
+zero or out-of-range port bases, malformed alignment, and overlapping command
+and control windows. It does not size BARs, change controller mode, or enable
+PCI I/O decode. The ATA probe accepts an explicit command/control pair and
+serializes task-file access; the legacy wrapper remains restricted to the two
+architectural compatibility-mode port pairs.
+
+This is a resource/probe foundation only. Full PCI IDE inventory arbitration,
+master/slave discovery, stable transport identity, block-registry rollback,
+and unique EDD locator matching remain separate acceptance requirements.
+
 ## Configuration-space transaction safety
 
 PCI configuration mechanism #1 is serialized as one address/data transaction. A BAR sizing operation is a multi-register transaction: it records the original command and BAR values, disables I/O decode, memory decode, and bus mastering, verifies the disabled state, probes the BAR, and restores a 64-bit BAR upper dword before its lower dword.

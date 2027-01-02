@@ -61,6 +61,9 @@ int pros_ata_pio_resolve_edd3_legacy(
     const struct pros_pci_device *inventory, uint32_t inventory_count,
     pros_ata_pci_config_read_fn read_config32, void *read_context,
     uint16_t *io_base, uint8_t *drive);
+/* Probe an explicitly assigned, validated IDE channel and device. */
+int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
+                          uint16_t ctrl_base, uint8_t drive);
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive);
 /* Compatibility probe: primary-channel master. */
