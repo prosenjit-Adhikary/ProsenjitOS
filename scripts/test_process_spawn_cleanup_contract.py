@@ -52,7 +52,8 @@ ordered(spawn, (
     "process_spawn_slot_reserve(parent)",
     "process_spawn_register_staged(slot, parent)",
     "process_exec_load_begin(&slot->process)",
-    "pros_elf_load_with_args(",
+    "pros_app_manifest_authorize(",
+    "pros_elf_load_app_authorized_with_args(",
     "process_exec_load_finish(&slot->process",
     "pros_app_manifest_admit(",
     "thread_init_user(",
@@ -60,6 +61,10 @@ ordered(spawn, (
     "spawn_staged, 0u",
     "thread_enqueue(&slot->thread)",
 ), "signed staged child construction/publication")
+require(spawn, "pros_app_authorization_clear(&app_authorization);",
+        "unconsumed application authorization cleanup")
+if "pros_elf_load_with_args(" in spawn:
+    raise SystemExit("spawn must not map the caller-owned mutable image buffer directly")
 
 # Unpublished children are invisible to PID lookup until the publication gate
 # is committed. PID reservations also conflict with ordinary process_create.
