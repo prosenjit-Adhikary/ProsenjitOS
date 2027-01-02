@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test usb-msc-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests ahci-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test usb-msc-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests ahci-unit-test nvme-unit-test
 
 all: iso
 
@@ -106,3 +106,9 @@ ahci-unit-test:
 	mkdir -p $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/ahci.c tests/ahci_probe_test.c -Wl,--gc-sections -o $(BUILD_DIR)/ahci_probe_test
 	$(BUILD_DIR)/ahci_probe_test
+
+# Host-side NVMe capability, namespace geometry, PRP sizing and doorbell tests.
+nvme-unit-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -Ikernel/include kernel/nvme.c tests/nvme_core_test.c -o $(BUILD_DIR)/nvme_core_test
+	$(BUILD_DIR)/nvme_core_test
