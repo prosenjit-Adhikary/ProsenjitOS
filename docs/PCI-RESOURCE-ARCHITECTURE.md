@@ -7,7 +7,10 @@ PCI IDE programming-interface bits are decoded as capabilities only. The
 switchable bits never authorize the driver to change compatibility/native mode.
 Compatibility-mode task-file ports are shared legacy resources and must be
 claimed uniquely by the discovery layer before either master or slave is
-probed.
+probed. Both compatibility and native-mode probes require PCI Command I/O-space
+decoding to be already enabled. Discovery checks this during preflight and
+revalidates it before every channel/unit probe; it never silently enables I/O
+decoding.
 
 Native-mode task-file resources are admitted from read-only BAR assignment
 snapshots (BAR0/BAR1 for primary, BAR2/BAR3 for secondary). Both assignments
