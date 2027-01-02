@@ -6093,6 +6093,9 @@ struct xhci_quiesce_test_model {
     uint32_t event_count;
     uint32_t disable_calls;
     uint32_t read_calls;
+    uint8_t event_lock_missing;
+    uint8_t msc_admission_open;
+    struct pros_xhci_dma_resources *resources;
     enum xhci_quiesce_test_fault fault;
 };
 
@@ -6101,7 +6104,21 @@ static struct xhci_quiesce_test_model *xhci_quiesce_test_active;
 static void xhci_quiesce_test_record(uint32_t event)
 {
     struct xhci_quiesce_test_model *model = xhci_quiesce_test_active;
-    if (!model || model->event_count >=
+    uint32_t io_state;
+    if (!model)
+        return;
+    if (model->resources) {
+        io_state = __atomic_load_n(&model->resources->device_slot.msc.io_state,
+                                   __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&model->resources->event_lock,
+                            __ATOMIC_ACQUIRE) == 0u)
+            model->event_lock_missing = 1u;
+        if (model->resources->device_slot.msc.initialized ||
+            (io_state & 0x80000000u) == 0u ||
+            (io_state & 0x7FFFFFFFu) != 0u)
+            model->msc_admission_open = 1u;
+    }
+    if (model->event_count >=
             sizeof(model->events) / sizeof(model->events[0]))
         return;
     model->events[model->event_count++] = event;
@@ -6255,6 +6272,7 @@ static int xhci_quiesce_test_expect_failure(
     resources->device_slot.msc.io_state = 0x80000000u;
     bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
     model.bar = bar;
+    model.resources = resources;
     model.operational_offset = controller->capabilities.operational_offset;
     model.pci_command = 1u << 2;
     model.fault = fault;
@@ -6277,7 +6295,8 @@ static int xhci_quiesce_test_expect_failure(
     }
     if (model.disable_calls !=
             (expected_event_count >= 2u ? 1u : 0u) ||
-        model.read_calls != (expected_event_count >= 3u ? 1u : 0u))
+        model.read_calls != (expected_event_count >= 3u ? 1u : 0u) ||
+        model.event_lock_missing || model.msc_admission_open)
         return -4;
     return PROS_USB_XHCI_OK;
 }
@@ -6457,9 +6476,14 @@ int pros_xhci_dma_resources_selftest(void)
             resources.dma_quiesced = 0u;
             resources.event_lock = 0u;
             resources.event_ring_poisoned = 1u;
-            resources.device_slot.msc.initialized = 0u;
-            resources.device_slot.msc.io_state = 0x80000000u;
+            /* The positive path must close a real, initialized MSC owner
+             * before the halt/PCI proof starts. Unregister ENOENT is valid
+             * because this deterministic fixture has not published it. */
+            resources.device_slot.msc.initialized = 1u;
+            resources.device_slot.msc.busy = 0u;
+            resources.device_slot.msc.io_state = 0u;
             model.bar = test_bar;
+            model.resources = &resources;
             model.operational_offset = op;
             model.pci_command = 1u << 2;
             xhci_write32(test_bar, op, XHCI_USBCMD_RUN);
@@ -6480,6 +6504,9 @@ int pros_xhci_dma_resources_selftest(void)
                 model.events[1] != XHCI_QUIESCE_TEST_EVENT_DISABLE ||
                 model.events[2] != XHCI_QUIESCE_TEST_EVENT_READBACK ||
                 model.disable_calls != 1u || model.read_calls != 1u ||
+                model.event_lock_missing || model.msc_admission_open ||
+                resources.device_slot.msc.initialized ||
+                resources.device_slot.msc.io_state != 0x80000000u ||
                 (model.pci_command & (1u << 2)) != 0u ||
                 controller.initialized != 0u || !controller.reset_complete ||
                 !resources.dma_quiesced || !resources.hardware_referenced ||
