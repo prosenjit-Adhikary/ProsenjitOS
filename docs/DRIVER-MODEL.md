@@ -214,17 +214,22 @@ A native desktop/application event consumer and physical keyboard injection
 acceptance are not implemented by this milestone. The native BIOS QEMU marker
 proves PS/2 driver bind, not physical key-injection delivery.
 
-The USB configuration-descriptor layer can identify one boot-keyboard or
-boot-mouse HID interface, and a separate bounded report decoder plus host tests
-cover key/button/motion transitions. These are parsing/decoder foundations,
-not a live USB HID driver: xHCI does not yet configure HID interfaces, schedule
-interrupt-IN transfers, route reports into the input queue, or prove attach /
-detach / reconnect. The xHCI MSC path is separate and must not be described as
-generic HID support. Native NIC, AHCI/NVMe, audio and GPU acceleration drivers
-are not yet claimed. There is no vendor Windows
-or Linux kernel-driver binary execution. Every new driver must add an exact
-hardware match, resource/interrupt/DMA ownership, lifecycle rollback/teardown,
-and emulated or physical-device regression tests.
+The USB configuration-descriptor layer identifies one boot-keyboard or
+boot-mouse HID interface. The xHCI path now selects that interface, applies
+USB boot protocol/idle requests, configures one interrupt-IN endpoint with a
+controller-owned transfer ring and pinned report buffer, and routes completed
+boot reports through the existing keyboard/mouse decoder into the shared input
+queue. A privileged input-read request performs a bounded polling transaction;
+it does not hand raw DMA buffers to userspace. The current slice is deliberately
+limited to one boot-protocol HID interface in the existing single-device xHCI
+bootstrap slot. It is polling-based, not an interrupt-driven transfer scheduler,
+and does not implement generic HID report-descriptor parsing, multi-device
+enumeration, hotplug/reconnect, USB 3.x port operation, or real-device acceptance.
+The xHCI MSC path remains a separate class driver. Native NIC, AHCI SATA
+command/DMA I/O, NVMe, audio and GPU acceleration drivers are not yet claimed.
+There is no vendor Windows or Linux kernel-driver binary execution. Every new
+driver must add an exact hardware match, resource/interrupt/DMA ownership,
+lifecycle rollback/teardown, and emulated or physical-device regression tests.
 
 ## Verification
 
