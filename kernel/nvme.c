@@ -5,7 +5,7 @@ static uint64_t le64(const uint8_t*p){return (uint64_t)le32(p)|((uint64_t)le32(p
 int pros_nvme_decode_capabilities(uint64_t cap,struct pros_nvme_caps*out){
  struct pros_nvme_caps v; uint8_t min=(uint8_t)((cap>>48)&15u),max=(uint8_t)((cap>>52)&15u);
  if(!out)return PROS_NVME_EINVAL;
- if(min>max||max>4u)return PROS_NVME_EUNSUPPORTED;
+ if(min>max)return PROS_NVME_EUNSUPPORTED;
  v.max_queue_entries=(uint16_t)cap; v.contiguous_queues_required=(uint8_t)((cap>>16)&1u);
  v.arbitration_mechanisms=(uint8_t)((cap>>17)&3u); v.timeout_500ms=(uint8_t)(cap>>24);
  v.doorbell_stride_shift=(uint8_t)((cap>>32)&15u); v.subsystem_reset_supported=(uint8_t)((cap>>36)&1u);
