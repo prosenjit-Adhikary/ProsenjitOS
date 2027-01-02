@@ -67,6 +67,21 @@ grep -Fq 'next input read resumes waiting for this same completion' <<<"$poll" |
     exit 1
 }
 
+owner_bind="$(sed -n '/^static int xhci_bind_device_slot_owner(/,/^}/p' "$XHCI")"
+grep -Fq 'slot->controller = controller;' <<<"$owner_bind" || {
+    echo "HID-only device owner does not retain its controller" >&2
+    exit 1
+}
+grep -Fq 'slot->resources = resources;' <<<"$owner_bind" || {
+    echo "HID-only device owner does not retain its DMA resources" >&2
+    exit 1
+}
+hid_interface="$(sed -n '/^static int pros_xhci_configure_hid_interface_unlocked(/,/^}/p' "$XHCI")"
+grep -Fq 'xhci_bind_device_slot_owner(controller, resources,' <<<"$hid_interface" || {
+    echo "HID interface setup does not bind controller/resource ownership" >&2
+    exit 1
+}
+
 grep -Fq 'pros_xhci_configure_hid_interface' "$KERNEL" || {
     echo "kernel boot does not attempt boot-HID interface selection" >&2
     exit 1
