@@ -466,6 +466,27 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
         pci_unmap_mmio_bar(&c->bar);
         return PROS_NVME_EUNSUPPORTED;
     }
+    {
+        uint64_t required_window = 0u;
+        if (pros_nvme_register_window_size(c->caps.doorbell_stride_shift,
+                bar.size, &required_window) != PROS_NVME_OK) {
+            pci_unmap_mmio_bar(&c->bar);
+            return PROS_NVME_EOVERFLOW;
+        }
+        if (required_window > c->bar.size) {
+            pci_unmap_mmio_bar(&c->bar);
+            rc = pci_map_mmio_bar_range(device, 0u, &bar, 0u,
+                                        required_window, &mapped);
+            if (rc != PROS_PCI_OK)
+                return PROS_NVME_EIO;
+            c->bar = mapped;
+            mmio = (volatile uint8_t *)(uintptr_t)c->bar.virtual_address;
+            if (nvme_hw_read64(mmio, NVME_REG_CAP) != probe.capabilities) {
+                pci_unmap_mmio_bar(&c->bar);
+                return PROS_NVME_EIO;
+            }
+        }
+    }
     qdepth = c->caps.max_queue_entries + 1u;
     if (qdepth > PROS_NVME_QUEUE_DEPTH) qdepth = PROS_NVME_QUEUE_DEPTH;
     if (qdepth < 2u) {
@@ -474,14 +495,6 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     }
     c->admin.depth = (uint16_t)qdepth;
     c->io.depth = (uint16_t)qdepth;
-    {
-        uint64_t db;
-        if (pros_nvme_doorbell_offset(1u, 1u, c->caps.doorbell_stride_shift, &db) != PROS_NVME_OK ||
-            db > c->bar.size || 4u > c->bar.size - db) {
-            pci_unmap_mmio_bar(&c->bar);
-            return PROS_NVME_EOVERFLOW;
-        }
-    }
     if (nvme_queue_allocate(c, &c->admin, NVME_ADMIN_QID, (uint16_t)qdepth) != PROS_NVME_OK ||
         nvme_dma_alloc_pinned(c, 4096u, &c->identify_controller) != PROS_NVME_OK ||
         nvme_dma_alloc_pinned(c, 4096u, &c->identify_namespace) != PROS_NVME_OK ||
