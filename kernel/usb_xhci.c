@@ -5482,7 +5482,6 @@ static int xhci_controller_quiesce_with_ops(
         return PROS_USB_XHCI_EBOUNDS;
     }
     bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
-    (void)bar;
     rc = ops->halt_reset(controller, max_polls);
     if (rc != PROS_USB_XHCI_OK) {
         xhci_event_unlock(resources);
