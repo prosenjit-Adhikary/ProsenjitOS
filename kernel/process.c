@@ -828,7 +828,7 @@ static int process_address_space_reapable(
     if (!space)
         return -1;
     if (space->root)
-        return address_space_can_destroy(space);
+        return address_space_can_reap(space);
     if (space->owned_pages || space->pending_unmaps ||
         __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u ||
