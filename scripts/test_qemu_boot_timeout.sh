@@ -17,6 +17,11 @@ if grep -Fq -- '-smp 8' "$workflow_file"; then
   eight_vcpu_count=1
 fi
 expected_boot_count=$((6 + eight_vcpu_count))
+if ! grep -Fq 'Boot-testing a standalone xHCI USB HID keyboard.' "$workflow_file" ||
+   ! grep -Fq 'ProsenjitOS: xHCI boot HID first interrupt-IN report passed' "$workflow_file"; then
+  echo "::error::The standalone USB HID QEMU fixture and its live input acceptance marker must remain enabled."
+  exit 1
+fi
 if [[ "${#timeout_values[@]}" -ne "$expected_boot_count" ]]; then
   echo "::error::Expected $expected_boot_count QEMU boot-test commands (six standard fixtures plus an optional eight-vCPU UEFI fixture); found ${#timeout_values[@]}"
   exit 1
