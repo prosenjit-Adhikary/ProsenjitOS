@@ -8,8 +8,9 @@ XHCI="$ROOT/kernel/usb_xhci.c"
 XHCI_H="$ROOT/kernel/include/usb_xhci.h"
 NVME="$ROOT/kernel/nvme_hw.c"
 KERNEL="$ROOT/kernel/kernel.c"
+WORKFLOW="$ROOT/.github/workflows/build.yml"
 
-for source in "$PCI" "$PCI_H" "$XHCI" "$XHCI_H" "$NVME" "$KERNEL"; do
+for source in "$PCI" "$PCI_H" "$XHCI" "$XHCI_H" "$NVME" "$KERNEL" "$WORKFLOW"; do
     [[ -s "$source" ]] || {
         echo "missing xHCI probe-order source: $source" >&2
         exit 1
@@ -275,3 +276,13 @@ create_sq="$(grep -nF 'NVME_ADMIN_CREATE_IO_SQ' <<<"$nvme_queues" | head -n1 | c
     exit 1
 }
 echo "ProsenjitOS: NVMe quiesced BAR mapping, bounded MMIO window, and queue negotiation contracts passed"
+
+grep -Fq -- '-drive if=none,id=nvme0,file=build/nvme-probe-test.raw,format=raw,cache=none' "$WORKFLOW" || {
+    echo "QEMU NVMe fixture disk is not attached as a raw drive" >&2
+    exit 1
+}
+grep -Fq -- '-device nvme,drive=nvme0,serial=PROSNVME0001' "$WORKFLOW" || {
+    echo "QEMU NVMe fixture controller is not attached" >&2
+    exit 1
+}
+echo "ProsenjitOS: QEMU NVMe namespace/controller fixture attachment contract passed"
