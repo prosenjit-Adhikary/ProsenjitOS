@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI foundation; Stage H adds a validated UEFI four-vCPU AP-startup/scheduler/TLB path in the staged SMP PR stack.** The original APIC design audit and stages A–G are retained as design history; the later Stage H section records what is now implemented and tested. The complete stack remains unmerged; x2APIC, IOAPIC GSI routing, MSI/MSI-X, CPU hot-plug and physical-hardware validation remain separate gates.
+Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI foundation; Stage H adds a validated UEFI four-vCPU AP-startup/scheduler/TLB path in the staged SMP PR stack.** The current-main IOAPIC integration now probes every MADT IOAPIC on the BSP, validates hardware-reported GSI ownership/ISO coverage, masks every redirection entry with readback, and retains mappings only after complete success. The complete interrupt-delivery stack remains incomplete: route activation, vector/handler/EOI binding, MSI/MSI-X, x2APIC, CPU hot-plug and physical-hardware validation remain separate gates.
 
 ## 1. Existing foundations to reuse
 
@@ -73,6 +73,23 @@ Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI f
 - MSI-X must validate BIR, BAR extent, table/PBA offsets, table size, alignment, and mapping lifetime. Keep Function Mask set while entries are initialized; read back before enabling.
 - Keep INTx disabled only after the replacement interrupt mechanism is verified. Preserve a rollback path.
 - xHCI event-ring interrupt delivery must defer work to the existing/approved worker context; do not perform heavy event processing in a hard IRQ handler.
+
+## Current-main masked IOAPIC discovery milestone
+
+After the read-only BSP LAPIC probe succeeds, early boot now performs a
+bounded IOAPIC admission pass while local maskable interrupts remain disabled:
+it validates the complete MADT topology against the CPU physical-address
+width, probes each IOAPIC ID/version, obtains each hardware redirection count,
+validates non-overlapping GSI ranges and exact ISO coverage, then masks every
+redirection entry and verifies the mask bit by readback. Mappings are retained
+only if the entire set succeeds; otherwise every acquired mapping is released
+and PIC/PIT remains the active interrupt path. A failed mask readback is
+reported and no route is unmasked.
+
+This milestone deliberately does not allocate/activate external vectors,
+register handlers, program destination routes, issue LAPIC EOI for external
+interrupts, or enable MSI/MSI-X. It is topology discovery and fail-closed
+masking only; it does not claim device interrupt delivery.
 
 ## 9. Verification gates
 
