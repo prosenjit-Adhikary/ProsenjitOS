@@ -3,6 +3,7 @@
 from pathlib import Path
 
 process = Path("kernel/process.c").read_text(encoding="utf-8")
+address_space = Path("kernel/address_space.c").read_text(encoding="utf-8")
 thread = Path("kernel/thread.c").read_text(encoding="utf-8")
 thread_header = Path("kernel/include/thread.h").read_text(encoding="utf-8")
 syscall = Path("kernel/syscall.c").read_text(encoding="utf-8")
@@ -219,12 +220,29 @@ address_reap_end = process.index("\nstatic int process_release_resources(", addr
 address_reap = process[address_reap_start:address_reap_end]
 ordered(address_reap, (
     "if (space->root)",
-    "address_space_can_destroy(space)",
+    "address_space_can_reap(space)",
     "space->owned_pages || space->pending_unmaps",
     "space->active_cpu_mask",
     "space->destroying",
     "space->user_range_pins",
 ), "already-destroyed address-space retry admission")
+
+reap_admission_start = address_space.index("int address_space_can_reap(")
+reap_admission_end = address_space.index("\nint address_space_destroy(", reap_admission_start)
+reap_admission = address_space[reap_admission_start:reap_admission_end]
+ordered(reap_admission, (
+    "space->root",
+    "space->destroying",
+    "space->user_range_pins",
+    "space->active_cpu_mask",
+), "process-reap address-space residency preflight")
+if "space->pending_unmaps" in reap_admission:
+    raise SystemExit("process-reap preflight must allow address_space_destroy to drain pending TLB unmaps")
+destroy_start = address_space.index("int address_space_destroy(")
+destroy_end = address_space.index("\nint address_space_translate_user(", destroy_start)
+require(address_space[destroy_start:destroy_end],
+        "address_space_reap_all_pending(space)",
+        "address-space destroy drains pending TLB acknowledgements")
 
 release_start = process.index("static int process_release_resources(")
 release_end = process.index("\nint process_init(", release_start)
