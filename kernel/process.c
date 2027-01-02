@@ -2822,8 +2822,9 @@ int process_terminate_child(struct pros_process *parent,
         if (process_is_registered_locked(child))
             __atomic_store_n(&child->exit_work_queued, 0u, __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
+        return -2; /* Bounded exit queue is temporarily full. */
     }
-    return rc;
+    return 0;
 }
 
 int process_request_user_exit(struct pros_process *process, int32_t exit_code)
@@ -2865,13 +2866,14 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     }
     rc = process_spawn_queue_exit(process, exit_code);
     if (rc != 0) {
-        if (thread_unblock_current() != 0)
-            return -1;
+        int unblock_rc = thread_unblock_current();
+        if (unblock_rc != 0)
+            (void)thread_wake(thread);
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(process))
             __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
-        return -1;
+        return unblock_rc == 0 ? -2 : -1;
     }
     return 0;
 }
