@@ -174,11 +174,12 @@ kernel_dma="$(grep -nF 'pros_xhci_dma_resources_alloc(&controller, resources)' <
 }
 
 # Audit destructive BAR-sizing call sites across production kernel C sources.
-# pci.c owns the transaction/wrapper and its fault-injection selftests; the only
-# production driver caller is the post-halt xHCI finalizer.
+# pci.c owns the transaction/wrapper and its fault-injection selftests;
+# xHCI and NVMe are the only production callers and both require a verified
+# halted-controller proof before destructive full-BAR sizing.
 while IFS= read -r source; do
     case "$source" in
-        "$ROOT/kernel/pci.c"|"$ROOT/kernel/usb_xhci.c") ;;
+        "$ROOT/kernel/pci.c"|"$ROOT/kernel/usb_xhci.c"|"$ROOT/kernel/nvme_hw.c") ;;
         *)
             echo "unexpected pci_get_bar() caller outside the audited PCI/xHCI boundary: $source" >&2
             exit 1
@@ -216,5 +217,5 @@ if grep -RIlF --include='*.c' 'pci_map_mmio_bar(' "$ROOT/kernel"; then
     exit 1
 fi
 
-echo "ProsenjitOS: destructive BAR caller audit passed (only post-halt xHCI finalization)"
+echo "ProsenjitOS: destructive BAR caller audit passed (post-halt xHCI/NVMe finalization)"
 echo "ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed"
