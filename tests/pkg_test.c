@@ -265,7 +265,7 @@ static void sequence_overflow_test(const struct blob *v1pkg, const struct blob *
     wipe();
 }
 
-static struct blob v1, v2, v3, lib, app_dep, perm, unsigned_pkg, other_key;
+static struct blob v1, v2, v3, lib, app_dep, perm, unsigned_pkg, other_key, native_pkg, native_manifest, native_image;
 static int op_install1(void) { return INSTALL(v1, 0); }
 static int op_install2(void) { return INSTALL(v2, 0); }
 static int op_install3(void) { return INSTALL(v3, 0); }
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
     v1 = load(d, "v1.pxapp"); v2 = load(d, "v2.pxapp"); v3 = load(d, "v3.pxapp");
     lib = load(d, "lib.pxapp"); app_dep = load(d, "dep.pxapp");
     perm = load(d, "perm.pxapp"); unsigned_pkg = load(d, "unsigned.pxapp");
-    other_key = load(d, "otherkey.pxapp");
+    other_key = load(d, "otherkey.pxapp");\n    native_pkg = load(d, "native.pxapp");\n    native_manifest = load(d, "native.manifest");\n    native_image = load(d, "app1");
 
     /* lifecycle */
     CHECK(INSTALL(v1, 0) == 0);
@@ -406,7 +406,7 @@ int main(int argc, char **argv)
     wipe();
     free(ws.scratch);
     free(v1.d); free(v2.d); free(v3.d); free(lib.d); free(app_dep.d);
-    free(perm.d); free(unsigned_pkg.d); free(other_key.d);
+    free(perm.d); free(unsigned_pkg.d); free(other_key.d);\n    free(native_pkg.d); free(native_manifest.d); free(native_image.d);
     printf("ALL PASSED (%ld checks)\n", checks);
     return 0;
 }
