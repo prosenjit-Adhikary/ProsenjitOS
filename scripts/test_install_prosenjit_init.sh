@@ -70,13 +70,36 @@ tampered = bytearray(source)
 tampered[60] ^= 1
 pathlib.Path(sys.argv[3]).write_bytes(tampered)
 PY
-for manifest in "$TEST_DIR/reserved-field.manifest" \
-                "$TEST_DIR/tampered-digest.manifest"; do
-  if "$INSTALLER" "$TEST_DIR/does-not-exist.img" \
-       "$TEST_DIR/init.elf" "$manifest" >/dev/null 2>&1; then
-    echo "Installer accepted reserved-field/digest-invalid manifest: $manifest" >&2
+expect_manifest_rejection_without_writes() {
+  local manifest="$1"
+  local expected_error="$2"
+  local label="$3"
+  local disk="$TEST_DIR/should-remain-unchanged.img"
+  local test_before test_after
+
+  test_before="$(sha256sum "$disk" | awk '{print $1}')"
+  if "$INSTALLER" "$disk" "$TEST_DIR/init.elf" "$manifest" \
+       >"$TEST_DIR/$label.stdout" 2>"$TEST_DIR/$label.stderr"; then
+    echo "Installer accepted malformed manifest: $manifest" >&2
     exit 1
   fi
-done
+  grep -Fq "$expected_error" "$TEST_DIR/$label.stderr" || {
+    cat "$TEST_DIR/$label.stderr" >&2
+    echo "Installer did not reject $label at the expected validation layer" >&2
+    exit 1
+  }
+  test_after="$(sha256sum "$disk" | awk '{print $1}')"
+  [[ "$test_before" == "$test_after" ]] || {
+    echo "Malformed-manifest rejection modified the disk image: $label" >&2
+    exit 1
+  }
+}
+
+expect_manifest_rejection_without_writes \
+  "$TEST_DIR/reserved-field.manifest" \
+  "INIT_IMAGE manifest structure is invalid (-8)" reserved-field
+expect_manifest_rejection_without_writes \
+  "$TEST_DIR/tampered-digest.manifest" \
+  "INIT_IMAGE image digest mismatch" tampered-digest
 
 echo "Signed INIT_IMAGE installer fail-closed host tests passed."
