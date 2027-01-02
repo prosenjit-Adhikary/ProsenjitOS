@@ -905,6 +905,131 @@ int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
     return PROS_PCI_OK;
 }
 
+/*
+ * AHCI 1.3 defines the Generic Host Control register prefix at ABAR offsets
+ * 00h..2Bh. This bootstrap mapping exposes only that spec-defined prefix:
+ * it is not a BAR-size estimate and must never be used for port registers.
+ */
+#define PCI_AHCI_CLASS 0x01u
+#define PCI_AHCI_SUBCLASS 0x06u
+#define PCI_AHCI_PROGIF 0x01u
+#define PCI_AHCI_ABAR_INDEX 5u
+#define PCI_AHCI_GLOBAL_REGISTERS_BYTES 0x2Cu
+#define PCI_AHCI_ABAR_ALIGNMENT 0x400u
+
+static int pci_ahci_live_identity_matches(
+    const struct pros_pci_device *device)
+{
+    uint32_t id_word = 0u, class_word = 0u, header_word = 0u;
+    if (!device || device->class_code != PCI_AHCI_CLASS ||
+        device->subclass != PCI_AHCI_SUBCLASS ||
+        device->prog_if != PCI_AHCI_PROGIF ||
+        (device->header_type & 0x7Fu) != 0u)
+        return 0;
+    if (pci_config_read32(device->bus, device->slot, device->function,
+                          0x00u, &id_word) != PROS_PCI_OK ||
+        pci_config_read32(device->bus, device->slot, device->function,
+                          0x08u, &class_word) != PROS_PCI_OK ||
+        pci_config_read32(device->bus, device->slot, device->function,
+                          0x0Cu, &header_word) != PROS_PCI_OK)
+        return 0;
+    return (uint16_t)id_word == device->vendor_id &&
+           (uint16_t)(id_word >> 16) == device->device_id &&
+           (uint8_t)(class_word >> 24) == PCI_AHCI_CLASS &&
+           (uint8_t)(class_word >> 16) == PCI_AHCI_SUBCLASS &&
+           (uint8_t)(class_word >> 8) == PCI_AHCI_PROGIF &&
+           ((header_word >> 16) & 0x7Fu) == 0u;
+}
+
+static int pci_ahci_assignment_matches(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *expected,
+    const struct pros_pci_bar_assignment *actual)
+{
+    return device && expected && actual &&
+           expected->bus == device->bus &&
+           expected->slot == device->slot &&
+           expected->function == device->function &&
+           expected->vendor_id == device->vendor_id &&
+           expected->device_id == device->device_id &&
+           expected->bar_index == PCI_AHCI_ABAR_INDEX &&
+           actual->bus == expected->bus &&
+           actual->slot == expected->slot &&
+           actual->function == expected->function &&
+           actual->vendor_id == expected->vendor_id &&
+           actual->device_id == expected->device_id &&
+           actual->bar_index == expected->bar_index &&
+           actual->base == expected->base &&
+           actual->command == expected->command &&
+           actual->is_io == expected->is_io &&
+           actual->is_64bit == expected->is_64bit &&
+           actual->prefetchable == expected->prefetchable;
+}
+
+int pci_map_ahci_global_registers(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped)
+{
+    struct pros_pci_bar_assignment current = {0};
+    struct pros_pci_bar_assignment verify = {0};
+    uint64_t virtual_address = 0u;
+    int rc;
+
+    if (!mapped)
+        return PROS_PCI_EINVAL;
+    mapped->physical_address = 0u;
+    mapped->virtual_address = 0u;
+    mapped->size = 0u;
+    if (!device || !assignment)
+        return PROS_PCI_EINVAL;
+
+    rc = pci_validate_device(device);
+    if (rc != PROS_PCI_OK)
+        return rc;
+    if (assignment->bus != device->bus ||
+        assignment->slot != device->slot ||
+        assignment->function != device->function ||
+        assignment->vendor_id != device->vendor_id ||
+        assignment->device_id != device->device_id ||
+        assignment->bar_index != PCI_AHCI_ABAR_INDEX ||
+        assignment->is_io || assignment->is_64bit ||
+        assignment->prefetchable ||
+        assignment->base == 0u ||
+        (assignment->base & (PCI_AHCI_ABAR_ALIGNMENT - 1u)) != 0u ||
+        assignment->base > UINT64_MAX - PCI_AHCI_GLOBAL_REGISTERS_BYTES ||
+        (assignment->command & PCI_COMMAND_MEMORY) == 0u ||
+        (assignment->command & PCI_COMMAND_MASTER) != 0u ||
+        !pci_ahci_live_identity_matches(device))
+        return PROS_PCI_EIO;
+
+    rc = pci_read_bar_assignment(device, PCI_AHCI_ABAR_INDEX, &current);
+    if (rc != PROS_PCI_OK ||
+        !pci_ahci_assignment_matches(device, assignment, &current))
+        return PROS_PCI_EIO;
+
+    /* Map only the AHCI-defined global-register prefix, not an assumed BAR. */
+    if (pci_map_mmio_region(assignment->base,
+                            PCI_AHCI_GLOBAL_REGISTERS_BYTES,
+                            &virtual_address) != 0)
+        return PROS_PCI_EIO;
+
+    /* Revalidate after mapping; on any change, release the mapping immediately. */
+    rc = pci_read_bar_assignment(device, PCI_AHCI_ABAR_INDEX, &verify);
+    if (rc != PROS_PCI_OK ||
+        !pci_ahci_assignment_matches(device, assignment, &verify) ||
+        !pci_ahci_live_identity_matches(device)) {
+        paging_unmap_mmio_region(virtual_address,
+                                 PCI_AHCI_GLOBAL_REGISTERS_BYTES);
+        return PROS_PCI_EIO;
+    }
+
+    mapped->physical_address = assignment->base;
+    mapped->virtual_address = virtual_address;
+    mapped->size = PCI_AHCI_GLOBAL_REGISTERS_BYTES;
+    return PROS_PCI_OK;
+}
+
 int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
     const struct pros_pci_bar_assignment *assignment,
