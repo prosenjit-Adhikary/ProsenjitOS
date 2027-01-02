@@ -129,6 +129,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections
 "$BUILD/ahci_probe_test"
 bash "$ROOT/scripts/test_ahci_boot_discovery.sh"
 bash "$ROOT/scripts/test_xhci_probe_order.sh"
+bash "$ROOT/scripts/test_xhci_hid_boot_input.sh"
 
 # Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper
 # is reached when a normal userspace caller has interrupts enabled.
