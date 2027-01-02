@@ -72,34 +72,6 @@ int pros_init_trust_key_lookup(
     return PROS_INIT_TRUST_KEY_OK;
 }}
 
-int pros_init_execution_release_sequence_check(
-    uint64_t minimum_release_sequence, uint64_t release_sequence)
-{{
-    return release_sequence < minimum_release_sequence
-        ? PROS_INIT_EXECUTION_POLICY_ROLLBACK
-        : PROS_INIT_EXECUTION_POLICY_OK;
-}}
-
-int pros_init_execution_policy_lookup(
-    const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
-    uint16_t purpose, uint64_t release_sequence,
-    struct pros_init_execution_policy *policy_out)
-{{
-    if (!key_id || !policy_out)
-        return PROS_INIT_EXECUTION_POLICY_EINVAL;
-    if (purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
-        !test_bytes_equal(key_id, test_key_id, sizeof(test_key_id)))
-        return PROS_INIT_EXECUTION_POLICY_KEY;
-    if (release_sequence < 1u)
-        return PROS_INIT_EXECUTION_POLICY_ROLLBACK;
-    policy_out->minimum_release_sequence = 1u;
-    policy_out->held_capability_ceiling = 0u;
-    policy_out->delegable_capability_ceiling = 0u;
-    policy_out->held_syscall_ceiling = 0u;
-    policy_out->delegable_syscall_ceiling = 0u;
-    policy_out->public_key = test_public_key;
-    return PROS_INIT_EXECUTION_POLICY_OK;
-}}
 """
 pathlib.Path(sys.argv[2]).write_text(source, encoding="utf-8")
 print(key_id.hex())
@@ -112,7 +84,6 @@ python3 "$ROOT/scripts/create_init_manifest.py" \
   --private-key "$WORK/test-only-private.pem" \
   --key-id "$KEY_ID" \
   --release-sequence 1 \
-  --purpose INIT_IMAGE \
   --output "$WORK/test-init.manifest"
 
 gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
