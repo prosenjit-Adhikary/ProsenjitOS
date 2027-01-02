@@ -354,7 +354,7 @@ user_test_entry:
     mov rax, 20                  ; PROSENJIT_SYS_PROCESS_SPAWN
     mov rdi, 0x00007FFFFFFFFFF0 ; crosses the canonical user boundary
     int 0x80
-    cmp rax, -13                 ; PROSENJIT_SYSCALL_EACCES
+    cmp rax, -15                 ; PROSENJIT_SYSCALL_EACCES
     jne .user_halt
 
     ; Exercise the shared user/kernel ABI and verify the return value.
