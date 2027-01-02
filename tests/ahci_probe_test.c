@@ -39,6 +39,12 @@ static void test_valid_hba_decode(void)
     assert(info.supports_ncq == 1u);
     assert(info.implemented_ports == 0x0Bu);
     assert(info.version == 0x00010300u);
+
+    /* PI=all ones is valid when CAP.NP advertises all 32 ports. */
+    assert(pros_ahci_decode_hba(0x80001F1Fu, 0x80000000u,
+                                UINT32_MAX, 0x00010000u,
+                                &info) == PROS_AHCI_OK);
+    assert(info.port_count == 32u && info.implemented_ports == UINT32_MAX);
 }
 
 static void test_rejects_invalid_register_snapshots(void)
