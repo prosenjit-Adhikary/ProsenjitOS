@@ -418,8 +418,9 @@ jobs:
           done
           python3 scripts/create_usb_dual_fs_image.py build/usb-msc-test.img
           echo "Dual FAT32 + exFAT USB MSC image ready."
-          truncate -s 64M build/nvme-probe-test.raw
-          echo "Prepared a dedicated 64-MiB QEMU NVMe namespace for read-only controller admission."
+          cp build/prosenjit-native-bios.img build/nvme-probe-test.raw
+          test -s build/nvme-probe-test.raw
+          echo "Attached the freshly formatted native ProsenjitFS disk image as a QEMU NVMe namespace."
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
@@ -456,6 +457,18 @@ jobs:
           fi
           if ! grep -Fq "ProsenjitOS: NVMe namespace write/read/flush/restore acceptance passed" build/qemu-serial.log; then
             echo "::error::QEMU NVMe namespace read/write/flush validation did not pass."
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: NVMe ProsenjitFS root candidate selected from active namespaces" build/qemu-serial.log; then
+            echo "::error::QEMU did not select the native ProsenjitFS root from the NVMe namespace."
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: native root source is NVMe namespace; ATA EDD3 path bypassed" build/qemu-serial.log; then
+            echo "::error::Native root path did not use the NVMe block device."
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed" build/qemu-serial.log; then
+            echo "::error::NVMe ProsenjitFS root mount and process attachment did not pass."
             exit 1
           fi
           echo "QEMU NVMe Admin/Identify/I/O queues/block registration/read-write-flush acceptance passed."
