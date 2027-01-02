@@ -27,6 +27,16 @@ static void test_exact_pci_match(void)
     assert(!pros_ahci_is_controller(&d));
 }
 
+static void test_pci_command_prerequisites(void)
+{
+    assert(pros_ahci_validate_pci_command(0u) ==
+           PROS_AHCI_EMEMORY_DISABLED);
+    assert(pros_ahci_validate_pci_command(0x0002u) == PROS_AHCI_OK);
+    assert(pros_ahci_validate_pci_command(0x0003u) == PROS_AHCI_OK);
+    assert(pros_ahci_validate_pci_command(0x0006u) == PROS_AHCI_EDMA_ACTIVE);
+    assert(pros_ahci_validate_pci_command(0x0007u) == PROS_AHCI_EDMA_ACTIVE);
+}
+
 static void test_live_pci_identity_revalidation(void)
 {
     struct pros_pci_device d = {
@@ -107,6 +117,7 @@ static void test_rejects_invalid_register_snapshots(void)
 int main(void)
 {
     test_exact_pci_match();
+    test_pci_command_prerequisites();
     test_live_pci_identity_revalidation();
     test_valid_hba_decode();
     test_rejects_invalid_register_snapshots();

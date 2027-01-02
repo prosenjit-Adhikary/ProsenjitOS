@@ -10,6 +10,8 @@
 #define PROS_AHCI_EUNSUPPORTED -3
 #define PROS_AHCI_EIO        -4
 #define PROS_AHCI_ESTATE     -5
+#define PROS_AHCI_EMEMORY_DISABLED -6
+#define PROS_AHCI_EDMA_ACTIVE      -7
 
 #define PROS_AHCI_MAX_PORTS 32u
 #define PROS_AHCI_PCI_CLASS  0x01u
@@ -35,6 +37,9 @@ struct pros_ahci_hba_info {
     uint8_t slot;
     uint8_t function;
 };
+
+/* Validate read-only PCI Command prerequisites; never changes PCI state. */
+int pros_ahci_validate_pci_command(uint16_t command);
 
 /* Exact cached PCI class match; no vendor-specific matching or mode switching. */
 int pros_ahci_is_controller(const struct pros_pci_device *device);

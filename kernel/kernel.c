@@ -57,6 +57,7 @@
 #include "display.h"
 #include "framebuffer.h"
 #include "ata_pio.h"
+#include "ahci.h"
 #include "partition.h"
 #include "storage.h"
 #include "fatfs_disk.h"
@@ -121,6 +122,9 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+/* Read-only AHCI admissions retained for the later command/DMA driver phase. */
+static struct pros_ahci_hba_info boot_ahci_hbas[PROS_PCI_MAX_DEVICES];
+static uint32_t boot_ahci_hba_count;
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
@@ -3362,6 +3366,84 @@ static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
     return pci_config_read32(bus, slot, function, offset, value);
 }
 
+static void kernel_probe_ahci_inventory(
+    const struct pros_pci_device *inventory, uint32_t inventory_count)
+{
+    uint32_t candidates = 0u;
+    uint32_t rejected = 0u;
+
+    boot_ahci_hba_count = 0u;
+    if (!inventory || inventory_count > PROS_PCI_MAX_DEVICES) {
+        serial_write("ProsenjitOS: AHCI read-only inventory rejected invalid PCI scan\n");
+        return;
+    }
+
+    /*
+     * This BSP-only pass does not take over any controller: probe admission
+     * requires firmware MMIO decode already enabled and bus mastering off.
+     * The probe maps one read-only ABAR page and releases it before returning.
+     */
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        const struct pros_pci_device *device = &inventory[i];
+        struct pros_ahci_hba_info info = {0};
+        uint32_t rc;
+        uint8_t duplicate_bdf = 0u;
+
+        if (!pros_ahci_is_controller(device))
+            continue;
+        ++candidates;
+
+        /* PCI scan is bounded and unique by contract; fail closed if not. */
+        for (uint32_t prior = 0u; prior < i; ++prior) {
+            if (inventory[prior].bus == device->bus &&
+                inventory[prior].slot == device->slot &&
+                inventory[prior].function == device->function) {
+                duplicate_bdf = 1u;
+                break;
+            }
+        }
+        if (duplicate_bdf || boot_ahci_hba_count >= PROS_PCI_MAX_DEVICES) {
+            ++rejected;
+            continue;
+        }
+
+        rc = (uint32_t)pros_ahci_probe_pci(device, &info);
+        if ((int32_t)rc != PROS_AHCI_OK) {
+            ++rejected;
+            serial_write("ProsenjitOS: AHCI HBA read-only admission rejected; BDF=");
+            serial_hex64(((uint64_t)device->bus << 16) |
+                         ((uint64_t)device->slot << 8) | device->function);
+            if ((int32_t)rc == PROS_AHCI_EMEMORY_DISABLED)
+                serial_write("; reason=PCI memory decoding is disabled; refusing to modify PCI state");
+            else if ((int32_t)rc == PROS_AHCI_EDMA_ACTIVE)
+                serial_write("; reason=PCI bus mastering is already enabled; refusing controller takeover");
+            else {
+                serial_write("; rc=");
+                serial_hex64((uint64_t)(int64_t)(int32_t)rc);
+            }
+            serial_write("\n");
+            continue;
+        }
+
+        boot_ahci_hbas[boot_ahci_hba_count++] = info;
+        serial_write("ProsenjitOS: AHCI HBA read-only admission passed; BDF=");
+        serial_hex64(((uint64_t)info.bus << 16) |
+                     ((uint64_t)info.slot << 8) | info.function);
+        serial_write("; ports=");
+        serial_hex64(info.port_count);
+        serial_write("; slots=");
+        serial_hex64(info.command_slots);
+        serial_write("\n");
+    }
+
+    serial_write("ProsenjitOS: AHCI read-only inventory complete; candidates=");
+    serial_hex64(candidates);
+    serial_write("; admitted=");
+    serial_hex64(boot_ahci_hba_count);
+    serial_write("; rejected=");
+    serial_hex64(rejected);
+    serial_write("\n");
+}
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -4855,6 +4937,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR early PCI enumeration failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    kernel_probe_ahci_inventory(pci_inventory, pci_count);
     serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
     serial_hex64(pci_count);
     serial_write("\n");

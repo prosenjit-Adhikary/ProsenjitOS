@@ -127,6 +127,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections
     "$ROOT/tests/ahci_probe_test.c" -Wl,--gc-sections \
     -o "$BUILD/ahci_probe_test"
 "$BUILD/ahci_probe_test"
+bash "$ROOT/scripts/test_ahci_boot_discovery.sh"
 bash "$ROOT/scripts/test_xhci_probe_order.sh"
 
 # Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper

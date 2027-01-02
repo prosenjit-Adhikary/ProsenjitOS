@@ -28,6 +28,15 @@ int pros_ahci_is_controller(const struct pros_pci_device *device)
            (device->header_type & 0x7Fu) == 0u;
 }
 
+int pros_ahci_validate_pci_command(uint16_t command)
+{
+    if ((command & AHCI_PCI_COMMAND_MEMORY) == 0u)
+        return PROS_AHCI_EMEMORY_DISABLED;
+    if ((command & AHCI_PCI_COMMAND_MASTER) != 0u)
+        return PROS_AHCI_EDMA_ACTIVE;
+    return PROS_AHCI_OK;
+}
+
 int pros_ahci_validate_live_identity(const struct pros_pci_device *device,
                                      uint32_t live_class_word,
                                      uint32_t live_header_word)
@@ -174,9 +183,14 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
         (bar.base & (AHCI_ABAR_ALIGNMENT - 1u)) != 0u)
         return PROS_AHCI_EIO;
 
+    /* Reject firmware-disabled MEM decoding and active DMA separately;
+     * this read-only path never changes PCI Command or takes over the HBA. */
+    rc = pros_ahci_validate_pci_command(bar.command);
+    if (rc != PROS_AHCI_OK)
+        return rc;
+
     /* Map only the AHCI 1.3 global-register prefix (00h..2Bh). The PCI
-     * helper revalidates BAR5/class identity and requires MEM decode on
-     * with bus mastering already disabled. */
+     * helper revalidates BAR5/class identity and the same Command state. */
     rc = pci_map_ahci_global_registers(device, &bar, &mapped);
     if (rc != PROS_PCI_OK)
         return rc == PROS_PCI_EUNSUPPORTED ?
