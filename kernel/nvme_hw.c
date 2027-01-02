@@ -476,10 +476,6 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
         c->failed = 1u;
         return PROS_NVME_EIO;
     }
-    if (nvme_identify(c, 0u, 2u, &c->identify_list) != PROS_NVME_OK) {
-        c->failed = 1u;
-        return PROS_NVME_EIO;
-    }
     /* Identify namespace list and each active namespace before exposing disks. */
     if (nvme_register_namespaces(c) != PROS_NVME_OK) {
         c->failed = 1u;
