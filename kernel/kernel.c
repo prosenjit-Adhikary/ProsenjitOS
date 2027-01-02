@@ -4977,6 +4977,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                     native_rc);
             native_root_ata = matched_device;
             native_root_ata_registered = 1u;
+            serial_write("ProsenjitOS: EDD3 PCI IDE unique controller/channel/unit match passed; BDF=");
+            serial_hex64(((uint64_t)matched_device->transport_bus << 16) |
+                         ((uint64_t)matched_device->transport_slot << 8) |
+                         matched_device->transport_function);
+            serial_write("; channel/unit=");
+            serial_hex64(((uint64_t)matched_device->transport_channel << 8) |
+                         matched_device->transport_device);
+            serial_write("\n");
         }
         serial_write("ProsenjitOS: ATA PIO device probe passed\n");
 #ifdef PROSENJIT_TEST_BOOT
