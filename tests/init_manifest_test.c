@@ -1,4 +1,5 @@
 #include "init_manifest.h"
+#include "application_manifest.h"
 #include "security_file.h"
 
 #include <stdint.h>
@@ -62,6 +63,11 @@ int main(void)
     uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
     uint32_t message_length = 0u;
     struct pros_init_manifest parsed;
+
+    if (pros_app_manifest_selftest() != 0) {
+        puts("Application manifest tests failed (separate publisher trust domain).");
+        return 33;
+    }
 
     make_manifest(bytes, image, sizeof(image));
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
@@ -210,6 +216,6 @@ int main(void)
             return 23;
     }
 
-    puts("Init manifest tests passed (parser, digest binding, fail-closed verification).");
+    puts("Init/application manifest tests passed (parser, digest binding, separate fail-closed publisher trust).");
     return 0;
 }
