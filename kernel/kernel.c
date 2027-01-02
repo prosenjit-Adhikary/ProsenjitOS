@@ -121,8 +121,11 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
-/* Native root disk and ATA I/O state outlive the published root mount. */
-static struct pros_ata_pio native_root_ata;
+/* Discovered ATA objects have stable storage for the published root lifetime. */
+static struct pros_ata_pio native_root_ata_storage;
+static struct pros_ata_pio *native_root_ata = &native_root_ata_storage;
+static struct pros_ata_pio native_pci_ata_devices[PROS_BLOCK_REGISTRY_CAPACITY];
+static uint8_t native_root_ata_registered;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
 static uint8_t native_storage_boot;
 /* TEST_BOOT sets this only after a persistent-root file fixture is seeded. */
@@ -3362,6 +3365,25 @@ static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
     return pci_config_read32(bus, slot, function, offset, value);
 }
 
+static int ata_edd3_pci_read_bar(void *context,
+                                 const struct pros_pci_device *device,
+                                 uint8_t bar_index,
+                                 struct pros_pci_bar_assignment *assignment)
+{
+    (void)context;
+    return pci_read_bar_assignment(device, bar_index, assignment) == PROS_PCI_OK
+        ? PROS_ATA_OK : PROS_ATA_EIO;
+}
+
+static int ata_edd3_pci_probe(void *context, struct pros_ata_pio *ata,
+                              uint16_t command_port, uint16_t control_port,
+                              uint8_t drive)
+{
+    (void)context;
+    return pros_ata_pio_probe_at_shared(ata, command_port, control_port,
+                                        drive, ata->channel_lock);
+}
+
 /* Pump at most one boot-HID report per attached xHCI controller.
  * Called only from the privileged input-read syscall after user ranges validate. */
 int kernel_usb_hid_poll(void)
@@ -4914,16 +4936,69 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (!boot_edd3_locator)
             native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
                                 PROS_ATA_ENOTSUP);
-        native_rc = pros_ata_pio_resolve_edd3_legacy(
-            boot_edd3_locator, pci_inventory, pci_count,
-            ata_edd3_pci_read_config32, 0,
-            &native_io_base, &native_drive);
-        if (native_rc != PROS_ATA_OK)
-            native_storage_fail("EDD3 PCI IDE controller match", native_rc);
-        native_rc = pros_ata_pio_probe_legacy(&native_root_ata, native_io_base,
-                                              native_drive);
-        if (native_rc != PROS_ATA_OK)
-            native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
+        if (boot_edd3_locator->host_bus[0] == 'I' &&
+            boot_edd3_locator->host_bus[1] == 'S' &&
+            boot_edd3_locator->host_bus[2] == 'A') {
+            native_rc = pros_ata_pio_resolve_edd3_legacy(
+                boot_edd3_locator, pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                &native_io_base, &native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("EDD3 ISA ATA locator validation", native_rc);
+            native_rc = pros_ata_pio_probe_legacy(native_root_ata,
+                                                  native_io_base, native_drive);
+            if (native_rc != PROS_ATA_OK)
+                native_storage_fail("EDD3 ISA ATA device probe", native_rc);
+        } else {
+            uint32_t discovered_count = 0u;
+            struct pros_ata_pio *matched_device = 0;
+            for (uint32_t pci_i = 0u; pci_i < pci_count; ++pci_i) {
+            const struct pros_pci_device *pci_d = &pci_inventory[pci_i];
+            uint32_t pci_cmd = 0u;
+            (void)pci_config_read32(pci_d->bus, pci_d->slot, pci_d->function,
+                                    0x04u, &pci_cmd);
+            serial_write("ProsenjitOS: ATA PCI candidate BDF/class/progif/vendor/device/cmd=");
+            serial_hex64(((uint64_t)pci_d->bus << 24) |
+                         ((uint64_t)pci_d->slot << 16) |
+                         ((uint64_t)pci_d->function << 8) | pci_d->class_code);
+            serial_write("/"); serial_hex64(((uint64_t)pci_d->subclass << 8) | pci_d->prog_if);
+            serial_write("/"); serial_hex64(((uint64_t)pci_d->vendor_id << 16) | pci_d->device_id);
+            serial_write("/"); serial_hex64(pci_cmd); serial_write("\n");
+        }
+        if (boot_edd3_locator->host_bus[0] != 'P' ||
+                boot_edd3_locator->host_bus[1] != 'C' ||
+                boot_edd3_locator->host_bus[2] != 'I' ||
+                boot_edd3_locator->interface_type[0] != 'A' ||
+                boot_edd3_locator->interface_type[1] != 'T' ||
+                boot_edd3_locator->interface_type[2] != 'A')
+                native_storage_fail("EDD3 PCI ATA locator type validation",
+                                    PROS_ATA_ENOTSUP);
+            native_rc = pros_ata_pio_discover_pci_with_ops(
+                pci_inventory, pci_count,
+                ata_edd3_pci_read_config32, 0,
+                ata_edd3_pci_read_bar, 0,
+                ata_edd3_pci_probe, 0,
+                native_pci_ata_devices, PROS_BLOCK_REGISTRY_CAPACITY,
+                &discovered_count);
+            if (native_rc != PROS_ATA_OK || discovered_count == 0u)
+                native_storage_fail("bounded PCI IDE discovery", native_rc);
+            native_rc = pros_ata_pio_match_edd3_pci_device(
+                boot_edd3_locator, native_pci_ata_devices, discovered_count,
+                &matched_device);
+            if (native_rc != PROS_ATA_OK || !matched_device)
+                native_storage_fail("unique EDD3 PCI ATA device identity",
+                                    native_rc);
+            native_root_ata = matched_device;
+            native_root_ata_registered = 1u;
+            serial_write("ProsenjitOS: EDD3 PCI IDE unique controller/channel/unit match passed; BDF=");
+            serial_hex64(((uint64_t)matched_device->transport_bus << 16) |
+                         ((uint64_t)matched_device->transport_slot << 8) |
+                         matched_device->transport_function);
+            serial_write("; channel/unit=");
+            serial_hex64(((uint64_t)matched_device->transport_channel << 8) |
+                         matched_device->transport_device);
+            serial_write("\n");
+        }
         serial_write("ProsenjitOS: ATA PIO device probe passed\n");
 #ifdef PROSENJIT_TEST_BOOT
         /*
@@ -4932,13 +5007,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * rejects corrupt native signatures and refuses ambiguous roots.
          * Do not bind bootability to an MBR type byte or fixture geometry.
          */
-        native_rc = pros_storage_select_native_root(&native_root_ata.block,
+        native_rc = pros_storage_select_native_root(&native_root_ata->block,
                                                     &native_partition);
         if (native_rc != PROS_STORAGE_OK)
             native_storage_fail("unique native ProsenjitFS partition discovery",
                                 native_rc);
         native_rc = partition_device_init(&native_partition_view,
-                                          &native_root_ata.block,
+                                          &native_root_ata->block,
                                           &native_partition);
         if (native_rc != PROS_PARTITION_OK)
             native_storage_fail("ProsenjitFS partition bounds/setup", native_rc);
@@ -5040,9 +5115,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * this mount publishes the persistent ProsenjitFS root only after the
          * real-disk write/read/flush test has completed successfully.
          */
-        if (block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
+        if (!native_root_ata_registered &&
+            block_device_register(&native_root_ata->block) != PROS_BLOCK_OK)
             native_storage_fail("native root block-device registration", -9);
-        native_rc = pros_storage_mount_native_root(&native_root_ata.block);
+        native_rc = pros_storage_mount_native_root(&native_root_ata->block);
         if (native_rc != PROS_STORAGE_OK)
             native_storage_fail("production ProsenjitFS root mount", native_rc);
         {

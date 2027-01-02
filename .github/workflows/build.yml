@@ -873,7 +873,7 @@ jobs:
       # PR #979 adds SMP-shared driver-registry, broker and PIC metadata locks.
       # Keep its supplemental eight-vCPU gate enabled alongside the 2/4-vCPU matrix.
       - name: Supplemental eight-vCPU UEFI runtime validation
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1047 || github.event.pull_request.number == 1056 || github.event.pull_request.number == 1060 || github.event.pull_request.number == 1007 || github.event.pull_request.number == 1058 || github.event.pull_request.number == 1059 || github.event.pull_request.number == 1072 || github.event.pull_request.number == 1076)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1047 || github.event.pull_request.number == 1056 || github.event.pull_request.number == 1060 || github.event.pull_request.number == 1007 || github.event.pull_request.number == 1058 || github.event.pull_request.number == 1059 || github.event.pull_request.number == 1072 || github.event.pull_request.number == 1076 || github.event.pull_request.number == 1079)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -992,11 +992,10 @@ jobs:
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
-          # Suppress default PCI devices (notably PIIX PCI IDE) so SeaBIOS
-          # boots the disk through the explicit ISA IDE EDD3 path. Re-add
-          # qemu-xhci explicitly: this fixture must still validate PCI xHCI
-          # discovery, controller lifecycle, and persistent DMA ownership.
-          # PCI IDE identity matching is covered separately by resolver tests.
+          # Suppress implicit devices, then explicitly add the PIIX3 PCI IDE controller.
+          # SeaBIOS must publish a PCI/ATA EDD3 locator and the kernel must match
+          # its BDF/channel/unit against independently discovered ATA devices.
+          # Keep qemu-xhci explicit so the same boot validates USB controller ownership.
           timeout -k 2s 30s qemu-system-x86_64 \
             -machine pc \
             -cpu qemu64 \
@@ -1005,8 +1004,8 @@ jobs:
             -smp 1 \
             -drive if=none,id=nativeboot,format=raw,file=build/prosenjit-native-bios.img \
             -device qemu-xhci,id=usb \
-            -device isa-ide,id=legacyide \
-            -device ide-hd,drive=nativeboot,bus=legacyide.0,bootindex=0 \
+            -device piix3-ide,id=pciide \
+            -device ide-hd,drive=nativeboot,bus=pciide.0,bootindex=0 \
             -display none \
             -serial stdio \
             -debugcon file:build/native-qemu-debugcon.log \
@@ -1090,6 +1089,7 @@ jobs:
             echo "::error::Native BIOS handoff did not publish a validated EDD1 or EDD3 firmware locator"
             exit 1
           fi
+          require_native_log "ProsenjitOS: EDD3 PCI IDE unique controller/channel/unit match passed"
           require_native_log "ProsenjitOS: ATA PIO device probe passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
@@ -1184,7 +1184,7 @@ jobs:
 
       # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
       - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1047 || github.event.pull_request.number == 1056 || github.event.pull_request.number == 1060 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1007 || github.event.pull_request.number == 1058 || github.event.pull_request.number == 1059 || github.event.pull_request.number == 1072 || github.event.pull_request.number == 1076)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1047 || github.event.pull_request.number == 1056 || github.event.pull_request.number == 1060 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1007 || github.event.pull_request.number == 1058 || github.event.pull_request.number == 1059 || github.event.pull_request.number == 1072 || github.event.pull_request.number == 1076 || github.event.pull_request.number == 1079)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
         env:
           EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
