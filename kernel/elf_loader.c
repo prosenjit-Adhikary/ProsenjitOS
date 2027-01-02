@@ -253,26 +253,39 @@ int pros_elf_unload(struct pros_process *process,
         (physical & (ELF_PAGE - 1u)) != 0u)
         return PROS_ELF_EINVAL;
 
+    /* Atomically exclude first-thread publication and process exit. */
+    if (process_exec_unload_begin(process) != 0)
+        return PROS_ELF_EINVAL;
+
     /* Validate the complete owned mapping set before the first unmap. */
     for (uint64_t va = result->image_start; va < result->image_end;
          va += ELF_PAGE) {
         if (address_space_translate_user(&process->address_space, va,
                                          &physical, &flags) == 0) {
             if (address_space_unmap_user_page(&process->address_space, va,
-                                              &physical) != 0)
-                return PROS_ELF_EINVAL;
+                                              &physical) != 0) {
+                if (process_exec_unload_finish(process, 0) != 0)
+                    (void)process_exec_poison(process);
+                return PROS_ELF_EROLLBACK;
+            }
             physical_page_free(physical);
         }
     }
     if (address_space_unmap_user_page(&process->address_space,
                                       PROSENJIT_USER_STACK_VA,
-                                      &physical) != 0)
-        return PROS_ELF_EINVAL;
+                                      &physical) != 0) {
+        if (process_exec_unload_finish(process, 0) != 0)
+            (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
+    }
     physical_page_free(physical);
 
     process->user_entry = 0u;
     process->user_stack_top = 0u;
-    process->exec_authorized = 0u;
+    if (process_exec_unload_finish(process, 1) != 0) {
+        (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
+    }
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
@@ -286,10 +299,18 @@ int pros_elf_load_init_authorized(
         !pros_init_authorization_consume(authorization, process, image, size))
         return PROS_ELF_EPERM;
 
-    /* The consumed token pins this exact process through the complete load. */
+    /* The consumed token pins this process while the load transaction runs. */
+    if (process_exec_load_begin(process) != 0) {
+        (void)object_release(&process->object);
+        return PROS_ELF_EPERM;
+    }
     int rc = pros_elf_load(process, image, size, result);
-    if (rc == PROS_ELF_OK)
-        process->exec_authorized = 1u;
+    if (rc == PROS_ELF_EROLLBACK) {
+        if (process_exec_load_poison(process) != 0)
+            rc = PROS_ELF_EPERM;
+    } else if (process_exec_load_finish(process, rc == PROS_ELF_OK) != 0) {
+        rc = PROS_ELF_EPERM;
+    }
     (void)object_release(&process->object);
     return rc;
 }
