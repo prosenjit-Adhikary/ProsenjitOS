@@ -44,6 +44,22 @@ int pros_nvme_validate_namespace(const uint8_t id[4096],struct pros_nvme_namespa
  v.metadata_size=ms;v.lba_format_index=index;v.metadata_extended=(uint8_t)((flbas>>4)&1u);
  v.protection_information=(uint8_t)(id[29]&7u);*out=v;return PROS_NVME_OK;
 }
+_Static_assert(sizeof(struct pros_nvme_command)==64u,"NVMe command must be 64 bytes");
+_Static_assert(sizeof(struct pros_nvme_completion)==16u,"NVMe completion must be 16 bytes");
+int pros_nvme_build_identify_command(struct pros_nvme_command*cmd,uint16_t cid,uint32_t nsid,uint8_t cns,uint64_t prp1,uint64_t prp2){
+ if(!cmd||cns>3u||prp1==0u||(prp1&4095u)||(prp2&&(prp2&4095u)))return PROS_NVME_EINVAL;
+ if((cns==1u&&nsid!=0u)||(cns==0u&&nsid==0u))return PROS_NVME_EINVAL;
+ cmd->command_dword0=0x06u|((uint32_t)cid<<16);cmd->namespace_id=nsid;
+ cmd->reserved=0u;cmd->metadata_pointer=0u;cmd->data_pointer1=prp1;cmd->data_pointer2=prp2;
+ cmd->command_dword10=(uint32_t)cns;cmd->command_dword11=0u;cmd->command_dword12=0u;
+ cmd->command_dword13=0u;cmd->command_dword14=0u;cmd->command_dword15=0u;
+ return PROS_NVME_OK;
+}
+int pros_nvme_completion_check(const struct pros_nvme_completion*cqe,uint8_t phase){
+ if(!cqe||phase>1u)return PROS_NVME_EINVAL;
+ if((cqe->status&1u)!=phase)return PROS_NVME_EAGAIN;
+ return (cqe->status&0xFFFEu)==0u?PROS_NVME_OK:PROS_NVME_EIO;
+}
 int pros_nvme_plan_prps(uint64_t addr,uint64_t bytes,uint32_t page,struct pros_nvme_prp_plan*out){
  uint64_t off,first,remain,pages;
  if(!out||!bytes||addr>UINT64_MAX-(bytes-1u)||page<4096u||page>PROS_NVME_MAX_PAGE_SIZE||(page&(page-1u)))return PROS_NVME_EINVAL;
