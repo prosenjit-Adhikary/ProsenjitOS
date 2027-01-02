@@ -260,10 +260,16 @@ ordered(release, (
 
 require(process, "void process_test_fail_next_unregister(void)",
         "post-release unregister fault injection")
-require(test, "fail_next_vnode_put", "vnode-put retry fault injection")
+require(test, "fail_vnode_put_after_successes", "partial vnode-put retry fault injection")
 require(test, "fail_next_address_space_destroy", "address-space retry fault injection")
 require(test, "process_test_fail_next_unregister()", "post-release retry fault injection")
 require(test, "destroyed_before + 1u", "no double address-space destruction on retry")
+require(process, "((child->root_vnode || child->cwd_vnode) && !child->root_mount)",
+        "partial vnode teardown retry admission")
+if "((child->root_vnode == NULL) != (child->cwd_vnode == NULL))" in wait_reap:
+    raise SystemExit("WAIT must admit a valid partially released root/cwd pair for retry")
+require(test, "staged_child.cwd_vnode || !staged_child.address_space.root",
+        "successful first vnode put is preserved across retry")
 
 thread_reap_start = thread.index("int thread_reap_process(")
 thread_reap_end = thread.index("\nint thread_reap_kernel(", thread_reap_start)
