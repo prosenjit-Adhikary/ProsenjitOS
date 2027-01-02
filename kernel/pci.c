@@ -1030,6 +1030,92 @@ int pci_map_ahci_global_registers(
     return PROS_PCI_OK;
 }
 
+int pci_map_nvme_register_page(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped)
+{
+    struct pros_pci_bar_assignment current = {0};
+    struct pros_pci_bar_assignment verify = {0};
+    uint32_t live_class = 0u, live_header = 0u;
+    uint64_t virtual_address = 0u;
+    int rc;
+
+    if (!mapped)
+        return PROS_PCI_EINVAL;
+    mapped->physical_address = 0u;
+    mapped->virtual_address = 0u;
+    mapped->size = 0u;
+    if (!device || !assignment ||
+        device->class_code != 0x01u || device->subclass != 0x08u ||
+        device->prog_if != 0x02u || (device->header_type & 0x7Fu) != 0u)
+        return PROS_PCI_EUNSUPPORTED;
+    if (assignment->bus != device->bus ||
+        assignment->slot != device->slot ||
+        assignment->function != device->function ||
+        assignment->vendor_id != device->vendor_id ||
+        assignment->device_id != device->device_id ||
+        assignment->bar_index != 0u || assignment->is_io ||
+        assignment->is_64bit > 1u || assignment->prefetchable > 1u ||
+        assignment->base == 0u ||
+        (assignment->base & 0xFFFu) != 0u ||
+        assignment->base > UINT64_MAX - 0x1000u ||
+        (assignment->command & PCI_COMMAND_MASTER) != 0u)
+        return PROS_PCI_EIO;
+
+    if (pci_config_read32(device->bus, device->slot, device->function,
+                          0x08u, &live_class) != PROS_PCI_OK ||
+        pci_config_read32(device->bus, device->slot, device->function,
+                          0x0Cu, &live_header) != PROS_PCI_OK ||
+        (uint8_t)(live_class >> 24) != 0x01u ||
+        (uint8_t)(live_class >> 16) != 0x08u ||
+        (uint8_t)(live_class >> 8) != 0x02u ||
+        ((live_header >> 16) & 0x7Fu) != 0u)
+        return PROS_PCI_EIO;
+
+    rc = pci_read_bar_assignment(device, 0u, &current);
+    if (rc != PROS_PCI_OK ||
+        current.base != assignment->base ||
+        current.command != assignment->command ||
+        current.vendor_id != assignment->vendor_id ||
+        current.device_id != assignment->device_id ||
+        current.bus != assignment->bus || current.slot != assignment->slot ||
+        current.function != assignment->function ||
+        current.bar_index != assignment->bar_index ||
+        current.is_io != assignment->is_io ||
+        current.is_64bit != assignment->is_64bit ||
+        current.prefetchable != assignment->prefetchable ||
+        (current.command & PCI_COMMAND_MASTER) != 0u)
+        return PROS_PCI_EIO;
+
+    if (pci_map_mmio_region(assignment->base, 0x1000u,
+                            &virtual_address) != 0)
+        return PROS_PCI_EIO;
+    rc = pci_enable_memory_space(device);
+    if (rc != PROS_PCI_OK) {
+        paging_unmap_mmio_region(virtual_address, 0x1000u);
+        return rc;
+    }
+    rc = pci_read_bar_assignment(device, 0u, &verify);
+    if (rc != PROS_PCI_OK ||
+        verify.base != assignment->base ||
+        verify.vendor_id != assignment->vendor_id ||
+        verify.device_id != assignment->device_id ||
+        verify.is_io != assignment->is_io ||
+        verify.is_64bit != assignment->is_64bit ||
+        verify.prefetchable != assignment->prefetchable ||
+        (verify.command & PCI_COMMAND_MASTER) != 0u ||
+        (verify.command & PCI_COMMAND_MEMORY) == 0u) {
+        paging_unmap_mmio_region(virtual_address, 0x1000u);
+        return PROS_PCI_EIO;
+    }
+
+    mapped->physical_address = assignment->base;
+    mapped->virtual_address = virtual_address;
+    mapped->size = 0x1000u;
+    return PROS_PCI_OK;
+}
+
 int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
     const struct pros_pci_bar_assignment *assignment,
