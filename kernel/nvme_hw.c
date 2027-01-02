@@ -277,7 +277,9 @@ static int nvme_register_namespaces(struct pros_nvme_controller *c)
                 return PROS_NVME_EIO;
             if (pros_nvme_validate_namespace(
                     (const uint8_t *)c->identify_namespace.virtual_address,
-                    &geometry) != PROS_NVME_OK)
+                    &geometry) != PROS_NVME_OK ||
+                (c->max_transfer_bytes != 0u &&
+                 c->max_transfer_bytes < geometry.logical_block_size))
                 continue;
             slot = &c->namespaces[c->namespace_count];
             slot->controller = c;
@@ -344,6 +346,16 @@ static void nvme_release_all(struct pros_nvme_controller *c)
     (void)nvme_dma_release(c, &c->identify_controller);
     c->namespace_count = 0u;
     c->registered = 0u;
+}
+static void nvme_recover_failed_controller(struct pros_nvme_controller *c)
+{
+    if (!c || !c->failed)
+        return;
+    if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
+        nvme_release_all(c);
+        pci_unmap_mmio_bar(&c->bar);
+        c->initialized = 0u;
+    }
 }
 static int nvme_startup_fail(struct pros_nvme_controller *c, int error)
 {
@@ -497,10 +509,11 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
             (const uint8_t *)c->identify_controller.virtual_address,
             &c->caps, &c->identify) != PROS_NVME_OK)
         return nvme_startup_fail(c, PROS_NVME_EIO);
-    c->max_transfer_bytes = c->identify.maximum_transfer_bytes;
-    if (c->max_transfer_bytes == 0u ||
-        c->max_transfer_bytes > PROS_NVME_IO_CHUNK_BYTES)
+    if (c->identify.maximum_transfer_bytes == 0u ||
+        c->identify.maximum_transfer_bytes > PROS_NVME_IO_CHUNK_BYTES)
         c->max_transfer_bytes = PROS_NVME_IO_CHUNK_BYTES;
+    else
+        c->max_transfer_bytes = (uint32_t)c->identify.maximum_transfer_bytes;
     /* Identify namespace list and each active namespace before exposing disks. */
     if (nvme_register_namespaces(c) != PROS_NVME_OK)
         return nvme_startup_fail(c, PROS_NVME_ENODEV);
@@ -590,11 +603,7 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                 c->failed_prp = prp;
                 data = (struct pros_dma_buffer){0};
                 prp = (struct pros_dma_buffer){0};
-                if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
-                    nvme_release_all(c);
-                    pci_unmap_mmio_bar(&c->bar);
-                    c->initialized = 0u;
-                }
+                nvme_recover_failed_controller(c);
             }
             rc = PROS_BLOCK_EIO;
             goto io_cleanup;
@@ -664,6 +673,8 @@ static int nvme_block_flush(struct pros_block_device *block)
         return PROS_BLOCK_EIO;
     irq_flags = pros_ticket_lock_acquire(&c->io_lock);
     int rc = nvme_submit(c, &c->io, &command);
+    if (rc != PROS_NVME_OK && c->failed)
+        nvme_recover_failed_controller(c);
     pros_ticket_lock_release(&c->io_lock, irq_flags);
     return rc == PROS_NVME_OK ? PROS_BLOCK_OK : PROS_BLOCK_EIO;
 }
