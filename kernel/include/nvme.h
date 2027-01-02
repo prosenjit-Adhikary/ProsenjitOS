@@ -6,7 +6,7 @@
 #define PROS_NVME_EUNSUPPORTED -2
 #define PROS_NVME_EOVERFLOW -3
 #define PROS_NVME_EIO -4
-#define PROS_NVME_MAX_PAGE_SIZE 65536u
+#define PROS_NVME_MAX_PAGE_SIZE (1u << 27)
 struct pros_nvme_caps {
  uint16_t max_queue_entries;
  uint8_t timeout_500ms, doorbell_stride_shift, min_page_shift, max_page_shift;
