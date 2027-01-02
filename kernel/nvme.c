@@ -1,0 +1,41 @@
+#include "nvme.h"
+static uint16_t le16(const uint8_t*p){return (uint16_t)p[0]|(uint16_t)((uint16_t)p[1]<<8);}
+static uint32_t le32(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+static uint64_t le64(const uint8_t*p){return (uint64_t)le32(p)|((uint64_t)le32(p+4)<<32);}
+int pros_nvme_decode_capabilities(uint64_t cap,struct pros_nvme_caps*out){
+ struct pros_nvme_caps v; uint8_t min=(uint8_t)((cap>>48)&15u),max=(uint8_t)((cap>>52)&15u);
+ if(!out)return PROS_NVME_EINVAL;
+ if(min>max||max>4u)return PROS_NVME_EUNSUPPORTED;
+ v.max_queue_entries=(uint16_t)cap; v.contiguous_queues_required=(uint8_t)((cap>>16)&1u);
+ v.arbitration_mechanisms=(uint8_t)((cap>>17)&3u); v.timeout_500ms=(uint8_t)(cap>>24);
+ v.doorbell_stride_shift=(uint8_t)((cap>>32)&15u); v.subsystem_reset_supported=(uint8_t)((cap>>36)&1u);
+ v.command_sets=(uint8_t)((cap>>37)&255u); v.boot_partition_supported=(uint8_t)((cap>>45)&1u);
+ v.min_page_shift=(uint8_t)(12u+min); v.max_page_shift=(uint8_t)(12u+max); *out=v; return PROS_NVME_OK;
+}
+int pros_nvme_validate_namespace(const uint8_t id[4096],struct pros_nvme_namespace*out){
+ struct pros_nvme_namespace v; uint64_t sz,cap,use; uint8_t nlbaf,flbas,index,ds; uint16_t ms; uint32_t off;
+ if(!id||!out)return PROS_NVME_EINVAL;
+ sz=le64(id);cap=le64(id+8);use=le64(id+16);nlbaf=id[25];flbas=id[26];index=(uint8_t)(flbas&15u);
+ if(!sz||cap>sz||use>cap||index>nlbaf||index>=16u)return PROS_NVME_EIO;
+ off=128u+(uint32_t)index*4u;ms=le16(id+off);ds=id[off+2u];
+ /* This slice deliberately admits metadata-free namespaces only. */
+ if(ds<9u||ds>16u||ms!=0u||(flbas&0xE0u))return PROS_NVME_EUNSUPPORTED;
+ v.size_lbas=sz;v.capacity_lbas=cap;v.utilization_lbas=use;v.logical_block_size=1u<<ds;
+ v.metadata_size=ms;v.lba_format_index=index;v.metadata_extended=(uint8_t)((flbas>>4)&1u);
+ v.protection_information=(uint8_t)(id[29]&7u);*out=v;return PROS_NVME_OK;
+}
+int pros_nvme_plan_prps(uint64_t addr,uint64_t bytes,uint32_t page,struct pros_nvme_prp_plan*out){
+ uint64_t off,first,remain,pages;
+ if(!out||!bytes||addr>UINT64_MAX-(bytes-1u)||page<4096u||page>PROS_NVME_MAX_PAGE_SIZE||(page&(page-1u)))return PROS_NVME_EINVAL;
+ off=addr&(uint64_t)(page-1u);first=(uint64_t)page-off;
+ pages=bytes<=first?1u:1u+(bytes-first)/page+(((bytes-first)%page)!=0u);
+ if(pages>UINT32_MAX)return PROS_NVME_EOVERFLOW;
+ remain=pages;out->first_page_offset=off;out->data_page_count=(uint32_t)pages;
+ out->prp_list_entries=remain<=2u?0u:(uint32_t)(remain-1u);out->transfer_bytes=bytes;return PROS_NVME_OK;
+}
+int pros_nvme_doorbell_offset(uint32_t qid,uint8_t cq,uint8_t shift,uint64_t*out){
+ uint64_t index,stride;if(!out||cq>1u||shift>7u)return PROS_NVME_EINVAL;
+ index=(uint64_t)qid*2u+(cq?1u:0u);stride=4ULL<<shift;
+ if(index>(UINT64_MAX-0x1000u)/stride)return PROS_NVME_EOVERFLOW;
+ *out=0x1000u+index*stride;return PROS_NVME_OK;
+}
