@@ -6066,6 +6066,222 @@ int pros_xhci_program_dma_resources_selftest(void)
     return PROS_USB_XHCI_OK;
 }
 
+
+enum xhci_quiesce_test_fault {
+    XHCI_QUIESCE_TEST_NO_FAULT = 0u,
+    XHCI_QUIESCE_TEST_HALT_TIMEOUT,
+    XHCI_QUIESCE_TEST_RESET_TIMEOUT,
+    XHCI_QUIESCE_TEST_CNR_TIMEOUT,
+    XHCI_QUIESCE_TEST_DISABLE_FAILURE,
+    XHCI_QUIESCE_TEST_READBACK_FAILURE,
+    XHCI_QUIESCE_TEST_BUS_MASTER_STUCK,
+    XHCI_QUIESCE_TEST_RUN_STUCK,
+    XHCI_QUIESCE_TEST_HCHALTED_CLEAR
+};
+
+enum {
+    XHCI_QUIESCE_TEST_EVENT_HALT = 1u,
+    XHCI_QUIESCE_TEST_EVENT_DISABLE = 2u,
+    XHCI_QUIESCE_TEST_EVENT_READBACK = 3u
+};
+
+struct xhci_quiesce_test_model {
+    volatile uint8_t *bar;
+    uint32_t operational_offset;
+    uint32_t pci_command;
+    uint32_t events[3];
+    uint32_t event_count;
+    uint32_t disable_calls;
+    uint32_t read_calls;
+    enum xhci_quiesce_test_fault fault;
+};
+
+static struct xhci_quiesce_test_model *xhci_quiesce_test_active;
+
+static void xhci_quiesce_test_record(uint32_t event)
+{
+    struct xhci_quiesce_test_model *model = xhci_quiesce_test_active;
+    if (!model || model->event_count >=
+            sizeof(model->events) / sizeof(model->events[0]))
+        return;
+    model->events[model->event_count++] = event;
+}
+
+static uint32_t xhci_quiesce_test_mmio_read(void *context, uint32_t offset)
+{
+    struct xhci_quiesce_test_model *model = context;
+    return xhci_read32(model->bar, model->operational_offset + offset);
+}
+
+static void xhci_quiesce_test_mmio_write(void *context, uint32_t offset,
+                                         uint32_t value)
+{
+    struct xhci_quiesce_test_model *model = context;
+    if (offset == XHCI_USBCMD_OFFSET && (value & XHCI_USBCMD_HCRST) != 0u) {
+        if (model->fault == XHCI_QUIESCE_TEST_RESET_TIMEOUT) {
+            xhci_write32(model->bar, model->operational_offset + offset,
+                         value);
+        } else {
+            xhci_write32(model->bar, model->operational_offset + offset,
+                         value & ~XHCI_USBCMD_HCRST);
+        }
+        return;
+    }
+
+    xhci_write32(model->bar, model->operational_offset + offset, value);
+    if (offset == XHCI_USBCMD_OFFSET &&
+        (value & XHCI_USBCMD_RUN) == 0u &&
+        model->fault != XHCI_QUIESCE_TEST_HALT_TIMEOUT) {
+        uint32_t status = xhci_read32(model->bar,
+            model->operational_offset + XHCI_USBSTS_OFFSET);
+        status |= XHCI_USBSTS_HCHALTED;
+        if (model->fault == XHCI_QUIESCE_TEST_CNR_TIMEOUT)
+            status |= XHCI_USBSTS_CNR;
+        xhci_write32(model->bar,
+            model->operational_offset + XHCI_USBSTS_OFFSET, status);
+    }
+}
+
+static int xhci_quiesce_test_halt_reset(
+    struct pros_xhci_controller *controller, uint32_t max_polls)
+{
+    struct xhci_quiesce_test_model *model = xhci_quiesce_test_active;
+    volatile uint8_t *bar;
+    uint32_t op;
+    int rc;
+
+    if (!model || !controller)
+        return PROS_USB_XHCI_EINVAL;
+    xhci_quiesce_test_record(XHCI_QUIESCE_TEST_EVENT_HALT);
+    bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
+    op = controller->capabilities.operational_offset;
+    rc = xhci_halt_reset_sequence(model, xhci_quiesce_test_mmio_read,
+        xhci_quiesce_test_mmio_write, max_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    /* Inject corruption after the successful reset proof but before the
+     * independent final RUN/HCHalted readback in the production transaction. */
+    if (model->fault == XHCI_QUIESCE_TEST_RUN_STUCK)
+        xhci_write32(bar, op, XHCI_USBCMD_RUN);
+    else if (model->fault == XHCI_QUIESCE_TEST_HCHALTED_CLEAR)
+        xhci_write32(bar, op + XHCI_USBSTS_OFFSET, 0u);
+    return PROS_USB_XHCI_OK;
+}
+
+static int xhci_quiesce_test_disable_bus_master(
+    const struct pros_pci_device *device)
+{
+    struct xhci_quiesce_test_model *model = xhci_quiesce_test_active;
+    (void)device;
+    if (!model)
+        return PROS_PCI_EINVAL;
+    xhci_quiesce_test_record(XHCI_QUIESCE_TEST_EVENT_DISABLE);
+    ++model->disable_calls;
+    if (model->fault == XHCI_QUIESCE_TEST_DISABLE_FAILURE)
+        return PROS_PCI_EIO;
+    if (model->fault != XHCI_QUIESCE_TEST_BUS_MASTER_STUCK)
+        model->pci_command &= ~(1u << 2);
+    return PROS_PCI_OK;
+}
+
+static int xhci_quiesce_test_read_pci_command(
+    const struct pros_pci_device *device, uint32_t *command)
+{
+    struct xhci_quiesce_test_model *model = xhci_quiesce_test_active;
+    (void)device;
+    if (!model || !command)
+        return PROS_PCI_EINVAL;
+    xhci_quiesce_test_record(XHCI_QUIESCE_TEST_EVENT_READBACK);
+    ++model->read_calls;
+    if (model->fault == XHCI_QUIESCE_TEST_READBACK_FAILURE)
+        return PROS_PCI_EIO;
+    *command = model->pci_command;
+    return PROS_PCI_OK;
+}
+
+static const struct xhci_quiesce_ops xhci_quiesce_test_ops = {
+    xhci_quiesce_test_halt_reset,
+    xhci_quiesce_test_disable_bus_master,
+    xhci_quiesce_test_read_pci_command
+};
+
+static int xhci_quiesce_test_dma_is_pinned(
+    const struct pros_xhci_dma_resources *resources)
+{
+    const struct pros_xhci_device_slot *slot;
+    if (!resources)
+        return 0;
+    slot = &resources->device_slot;
+    return resources->hardware_referenced &&
+        resources->initialized &&
+        resources->dcbaa.physical_address != 0u &&
+        resources->command_ring_dma.physical_address != 0u &&
+        resources->event_ring_dma.physical_address != 0u &&
+        resources->erst_dma.physical_address != 0u &&
+        resources->scratchpads.pointer_array.physical_address != 0u &&
+        resources->scratchpads.buffer_pool.physical_address != 0u &&
+        slot->output_context.physical_address != 0u &&
+        slot->input_context.physical_address != 0u &&
+        slot->ep0_ring_dma.physical_address != 0u &&
+        slot->control_data.physical_address != 0u &&
+        slot->bulk_in_ring_dma.physical_address != 0u &&
+        slot->bulk_out_ring_dma.physical_address != 0u &&
+        slot->bulk_bounce.physical_address != 0u;
+}
+
+static int xhci_quiesce_test_expect_failure(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    enum xhci_quiesce_test_fault fault, int expected_rc,
+    const uint32_t *expected_events, uint32_t expected_event_count)
+{
+    struct xhci_quiesce_test_model model = {0};
+    volatile uint8_t *bar;
+    int rc;
+
+    if (!controller || !resources || !expected_events ||
+        expected_event_count > 3u)
+        return -1;
+
+    controller->initialized = 1u;
+    controller->ownership_claimed = 1u;
+    controller->legacy_smi_disabled = 1u;
+    controller->reset_complete = 0u;
+    resources->dma_quiesced = 0u;
+    resources->event_lock = 0u;
+    resources->event_ring_poisoned = 0u;
+    resources->device_slot.msc.initialized = 0u;
+    resources->device_slot.msc.io_state = 0x80000000u;
+    bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
+    model.bar = bar;
+    model.operational_offset = controller->capabilities.operational_offset;
+    model.pci_command = 1u << 2;
+    model.fault = fault;
+    xhci_write32(bar, model.operational_offset, XHCI_USBCMD_RUN);
+    xhci_write32(bar, model.operational_offset + XHCI_USBSTS_OFFSET, 0u);
+    xhci_quiesce_test_active = &model;
+    rc = xhci_controller_quiesce_with_ops(
+        controller, resources, 2u, &xhci_quiesce_test_ops);
+    xhci_quiesce_test_active = 0;
+
+    if (rc != expected_rc || model.event_count != expected_event_count ||
+        __atomic_load_n(&resources->event_lock, __ATOMIC_ACQUIRE) != 0u ||
+        resources->dma_quiesced != 0u ||
+        controller->initialized == 0u || controller->reset_complete != 0u ||
+        !xhci_quiesce_test_dma_is_pinned(resources))
+        return -2;
+    for (uint32_t i = 0u; i < expected_event_count; ++i) {
+        if (model.events[i] != expected_events[i])
+            return -3;
+    }
+    if (model.disable_calls !=
+            (expected_event_count >= 2u ? 1u : 0u) ||
+        model.read_calls != (expected_event_count >= 3u ? 1u : 0u))
+        return -4;
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_dma_resources_selftest(void)
 {
     static uint64_t mmio[64] __attribute__((aligned(64)));
