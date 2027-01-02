@@ -97,3 +97,7 @@ rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest
 pkg-host-tests:
 	bash scripts/test_pkg.sh
 	bash scripts/test_pkg_durability.sh
+
+# Bounded USTAR source parser short-read and corruption regressions.
+pkg-stream-test:
+	bash scripts/test_pkg_stream.sh
