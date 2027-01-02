@@ -114,6 +114,12 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
     uint8_t code;
     uint16_t keycode;
 
+    /* 0x00 and 0xFF report key-detection errors or buffer overrun. */
+    if (scancode == 0x00u || scancode == 0xFFu) {
+        ps2_extended_prefix = 0u;
+        ps2_pause_remaining = 0u;
+        return PROS_INPUT_OK;
+    }
     if (ps2_pause_remaining != 0u) {
         --ps2_pause_remaining;
         return PROS_INPUT_OK;
@@ -136,10 +142,23 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
 
     released = (uint8_t)((scancode & 0x80u) != 0u);
     code = (uint8_t)(scancode & 0x7Fu);
-    if (code == 0u)
-        return PROS_INPUT_EINVAL;
     keycode = (uint16_t)code | (extended ? 0x100u : 0u);
     return pros_input_submit_key(keycode, (uint8_t)!released, timestamp);
+}
+
+int pros_input_ps2_controller_byte(uint8_t status, uint8_t value,
+                                   uint64_t timestamp)
+{
+    if ((status & 0x20u) != 0u)
+        return PROS_INPUT_OK;
+    /* Timeout (bit 6) or parity (bit 7) error: the byte and any pending
+     * prefix cannot be trusted. */
+    if ((status & 0xC0u) != 0u) {
+        ps2_extended_prefix = 0u;
+        ps2_pause_remaining = 0u;
+        return PROS_INPUT_EIO;
+    }
+    return pros_input_ps2_scancode(value, timestamp);
 }
 
 int pros_input_reserve_events(struct pros_input_event *events,
@@ -532,8 +551,8 @@ void pros_ps2_keyboard_irq(void)
     uint8_t status = ps2_in8(0x64u);
     if ((status & 0x01u) != 0u) {
         uint8_t value = ps2_in8(0x60u);
-        if ((status & 0x20u) == 0u)
-            (void)pros_input_ps2_scancode(value, timer_uptime_ms());
+        (void)pros_input_ps2_controller_byte(status, value,
+                                             timer_uptime_ms());
     }
     pic_eoi_master();
 }
