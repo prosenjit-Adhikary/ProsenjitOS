@@ -609,16 +609,28 @@ static int install_files(struct pros_prosenjitfs *fs,
     if (!temp_init) {
         rc = create_and_verify_vfs_file(fs, INIT_STAGING_PATH,
                                         image, image_length);
-        if (rc != PROS_VFS_OK)
+        if (rc != PROS_VFS_OK) {
+            int cleanup_rc = cleanup_vfs_path(fs, INIT_STAGING_PATH);
+            if (cleanup_rc != PROS_VFS_OK)
+                fprintf(stderr,
+                        "failed to remove incomplete /init staging file: %d\\n",
+                        cleanup_rc);
             return rc;
+        }
         temp_init = 1;
     }
     if (!temp_manifest && !final_manifest) {
         rc = create_and_verify_vfs_file(fs, MANIFEST_STAGING_PATH,
                                         manifest,
                                         PROS_INIT_MANIFEST_BYTES);
-        if (rc != PROS_VFS_OK)
+        if (rc != PROS_VFS_OK) {
+            int cleanup_rc = cleanup_vfs_path(fs, MANIFEST_STAGING_PATH);
+            if (cleanup_rc != PROS_VFS_OK)
+                fprintf(stderr,
+                        "failed to remove incomplete /init.manifest staging file: %d\\n",
+                        cleanup_rc);
             return rc;
+        }
         temp_manifest = 1;
     }
 
