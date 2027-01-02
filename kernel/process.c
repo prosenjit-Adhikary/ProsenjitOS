@@ -575,6 +575,10 @@ int process_thread_attach_begin(struct pros_process *process)
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        process_exec_state(process) != PROS_EXEC_LOADING &&
+        process_exec_state(process) != PROS_EXEC_PUBLISHING &&
+        process_exec_state(process) != PROS_EXEC_UNLOADING &&
+        process_exec_state(process) != PROS_EXEC_POISONED &&
         object_retain(&process->object) == 0)
         rc = 0;
     pros_ticket_lock_release(&process_registry_lock, flags);
@@ -589,12 +593,49 @@ int process_thread_attach_lock(struct pros_process *process,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(process) || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
     *irq_flags_out = flags;
     return 0; /* Caller owns process_registry_lock until attach_unlock(). */
+}
+
+int process_thread_attach_begin_user(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        process_exec_state(process) == PROS_EXEC_PUBLISHING &&
+        object_retain(&process->object) == 0)
+        rc = 0;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_thread_attach_lock_user(struct pros_process *process,
+                                    uint64_t *irq_flags_out)
+{
+    if (!process || !irq_flags_out || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) || !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) != PROS_EXEC_PUBLISHING) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    *irq_flags_out = flags;
+    return 0;
 }
 
 void process_thread_attach_unlock(uint64_t irq_flags)
