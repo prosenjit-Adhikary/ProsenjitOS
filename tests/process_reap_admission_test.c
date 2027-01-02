@@ -21,7 +21,7 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
-static _Atomic int fail_next_vnode_put;
+static _Atomic int fail_vnode_put_after_successes = -1;
 static _Atomic int fail_next_address_space_destroy;
 static struct pros_thread *host_current_thread;
 static _Atomic uint32_t child_wait_wake_calls;
@@ -123,9 +123,17 @@ int vfs_vnode_put(struct pros_vfs_vnode *vnode)
     uint32_t count;
     if (!vnode || !vnode->initialized)
         return PROS_VFS_EINVAL;
-    if (atomic_exchange_explicit(&fail_next_vnode_put, 0,
-                                 memory_order_acq_rel))
-        return PROS_VFS_EIO;
+    int fail_after = atomic_load_explicit(&fail_vnode_put_after_successes,
+                                             memory_order_acquire);
+    if (fail_after >= 0) {
+        if (fail_after == 0) {
+            atomic_store_explicit(&fail_vnode_put_after_successes, -1,
+                                  memory_order_release);
+            return PROS_VFS_EIO;
+        }
+        atomic_fetch_sub_explicit(&fail_vnode_put_after_successes, 1,
+                                  memory_order_acq_rel);
+    }
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
     for (;;) {
         if (count == 0u)
@@ -696,15 +704,15 @@ int main(void)
         if (process_exit(&staged_child, 130) != 0)
             return 1;
 
-        atomic_store_explicit(&fail_next_vnode_put, 1, memory_order_release);
+        atomic_store_explicit(&fail_vnode_put_after_successes, 1, memory_order_release);
         observed = -1;
         if (process_wait(&parent_process, 2030u, &observed) != -4 ||
             observed != -1 ||
             process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
             !staged_child.root_mount || !staged_child.root_vnode ||
-            !staged_child.cwd_vnode || !staged_child.address_space.root ||
+            staged_child.cwd_vnode || !staged_child.address_space.root ||
             !staged_child.address_space.pending_unmaps ||
-            rootfs_test_root.refcount != 3u)
+            rootfs_test_root.refcount != 2u)
             return 1;
 
         atomic_store_explicit(&fail_next_address_space_destroy, 1,
