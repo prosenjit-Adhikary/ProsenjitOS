@@ -94,7 +94,7 @@ init-manifest-tool-test:
 rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test
 	bash scripts/test_rootfs_architecture_contract.sh
 # Host validation of the freestanding native package core.
-pkg-host-tests:
+pkg-host-tests: pkg-stream-test
 	bash scripts/test_pkg.sh
 	bash scripts/test_pkg_durability.sh
 
