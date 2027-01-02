@@ -17,6 +17,8 @@
 #define NVME_CC_IOSQES     (6u << 16)
 #define NVME_CC_IOCQES     (4u << 20)
 #define NVME_ADMIN_IDENTIFY 0x06u
+#define NVME_ADMIN_SET_FEATURES 0x09u
+#define NVME_FEATURE_NUMBER_OF_QUEUES 0x07u
 #define NVME_ADMIN_CREATE_IO_CQ 0x05u
 #define NVME_ADMIN_CREATE_IO_SQ 0x01u
 #define NVME_IO_FLUSH 0x00u
@@ -234,6 +236,12 @@ static int nvme_create_io_queues(struct pros_nvme_controller *c)
 {
     struct pros_nvme_command command = {0};
     uint32_t qsize = (uint32_t)c->io.depth - 1u;
+    /* Request one I/O SQ and one I/O CQ (zero-based counts in CDW11). */
+    command.command_dword0 = NVME_ADMIN_SET_FEATURES;
+    command.command_dword10 = NVME_FEATURE_NUMBER_OF_QUEUES;
+    command.command_dword11 = 0u;
+    if (nvme_admin_command(c, &command) != PROS_NVME_OK)
+        return PROS_NVME_EIO;
     if (nvme_queue_allocate(c, &c->io, NVME_IO_QID, c->admin.depth) != PROS_NVME_OK)
         return PROS_NVME_EIO;
     command.command_dword0 = NVME_ADMIN_CREATE_IO_CQ;
