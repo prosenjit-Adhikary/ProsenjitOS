@@ -240,8 +240,16 @@ int pros_pkg_selftest(uint32_t *fault_points)
 {
     static struct pros_pkg_key key;
     static struct pros_pkg_policy policy;
-    static const struct pros_pkg_fs ops = { &context, v_read, v_write, v_mkdir,
-                                            v_remove, v_sync, v_lock, v_unlock };
+    static const struct pros_pkg_fs ops = {
+        .ctx = &context,
+        .read = v_read,
+        .write = v_write,
+        .mkdir = v_mkdir,
+        .remove = v_remove,
+        .sync = v_sync,
+        .lock = v_lock,
+        .unlock = v_unlock
+    };
     struct pros_pkg_workspace *ws = kmalloc(sizeof(*ws));
     uint8_t *scratch = kmalloc(SCRATCH_BYTES);
     uint8_t *snapshot = kmalloc(DISK_BYTES);
