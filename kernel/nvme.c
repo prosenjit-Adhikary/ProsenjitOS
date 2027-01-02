@@ -19,7 +19,7 @@ int pros_nvme_validate_namespace(const uint8_t id[4096],struct pros_nvme_namespa
  if(!sz||cap>sz||use>cap||index>nlbaf||index>=16u)return PROS_NVME_EIO;
  off=128u+(uint32_t)index*4u;ms=le16(id+off);ds=id[off+2u];
  /* This slice deliberately admits metadata-free namespaces only. */
- if(ds<9u||ds>16u||ms!=0u||(flbas&0xE0u))return PROS_NVME_EUNSUPPORTED;
+ if(ds<9u||ds>16u||ms!=0u||(flbas&0xE0u)||(id[29]&7u))return PROS_NVME_EUNSUPPORTED;
  v.size_lbas=sz;v.capacity_lbas=cap;v.utilization_lbas=use;v.logical_block_size=1u<<ds;
  v.metadata_size=ms;v.lba_format_index=index;v.metadata_extended=(uint8_t)((flbas>>4)&1u);
  v.protection_information=(uint8_t)(id[29]&7u);*out=v;return PROS_NVME_OK;
