@@ -1563,6 +1563,7 @@ static int process_selftest_run(void)
     {
         struct pros_process reserved_storage;
         struct pros_process duplicate_pid_storage;
+        struct pros_process duplicate_register_storage;
         struct pros_process_create_reservation test_reservation = {
             .pid = 999u, .storage = &reserved_storage, .next = 0
         };
@@ -1577,6 +1578,16 @@ static int process_selftest_run(void)
                                               999u, PROS_SECURITY_LIMITED);
         int duplicate_storage_rc = process_create(0, &reserved_storage,
                                                   998u, PROS_SECURITY_LIMITED);
+        int duplicate_register_rc =
+            process_init(&duplicate_register_storage, 999u,
+                         PROS_SECURITY_LIMITED);
+        if (duplicate_register_rc == 0) {
+            duplicate_register_rc = process_register(&duplicate_register_storage);
+            if (duplicate_register_rc != 0)
+                (void)process_release_resources(&duplicate_register_storage);
+            else
+                (void)process_unregister(&duplicate_register_storage);
+        }
         int sentinel_ok = 1;
         for (size_t i = 0u; i < sizeof(duplicate_pid_storage); ++i) {
             if (((const unsigned char *)&duplicate_pid_storage)[i] != 0xA5u)
@@ -1589,7 +1600,8 @@ static int process_selftest_run(void)
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         process_create_reservation_remove_locked(&test_reservation);
         pros_ticket_lock_release(&process_registry_lock, flags);
-        if (duplicate_pid_rc == 0 || duplicate_storage_rc == 0 || !sentinel_ok)
+        if (duplicate_pid_rc == 0 || duplicate_storage_rc == 0 ||
+            duplicate_register_rc == 0 || !sentinel_ok)
             return -15;
     }
 
