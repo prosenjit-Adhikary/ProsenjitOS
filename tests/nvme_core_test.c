@@ -53,7 +53,7 @@ int main(void){
  T(list_pages==1u&&prp_list[0]==0x2000u&&prp_list[1]==0x3000u);
  T(pros_nvme_prp_list_page_count(514u,4096u,&list_pages)==PROS_NVME_OK&&list_pages==2u);
  T(pros_nvme_build_prp_list(0x2000u,514u,4096u,0x8000u,prp_list,1024u,&list_pages)==PROS_NVME_OK);
- T(list_pages==2u&&prp_list[0]==0x3000u&&prp_list[510]==0x202000u&&prp_list[511]==0x9000u&&prp_list[512]==0x203000u&&prp_list[513]==0x204000u);
+ T(list_pages==2u&&prp_list[0]==0x3000u&&prp_list[510]==0x201000u&&prp_list[511]==0x9000u&&prp_list[512]==0x202000u&&prp_list[513]==0x203000u);
  T(pros_nvme_build_prp_list(UINT64_MAX-0x7FFu,3u,4096u,0x8000u,prp_list,1024u,&list_pages)==PROS_NVME_EOVERFLOW);
  T(pros_nvme_build_io_command(&cmd,9u,2u,1u,0x123456789ULL,65536u,4096u,0x2000u,0x3000u)==PROS_NVME_OK);
  T(cmd.command_dword0==(2u|(9u<<16))&&cmd.namespace_id==1u&&cmd.command_dword10==0x23456789u&&cmd.command_dword11==1u&&cmd.command_dword12==0xFFFFu);
