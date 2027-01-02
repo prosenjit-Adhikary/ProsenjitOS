@@ -56,8 +56,10 @@ int pros_nvme_build_identify_command(struct pros_nvme_command*cmd,uint16_t cid,u
  return PROS_NVME_OK;
 }
 int pros_nvme_completion_check(const struct pros_nvme_completion*cqe,uint8_t phase){
- if(!cqe||phase>1u)return PROS_NVME_EINVAL;
- if((cqe->status&1u)!=phase)return PROS_NVME_EAGAIN;
+ if(!cqe||phase>1u)
+  return PROS_NVME_EINVAL;
+ if((cqe->status&1u)!=phase)
+  return PROS_NVME_EAGAIN;
  return (cqe->status&0xFFFEu)==0u?PROS_NVME_OK:PROS_NVME_EIO;
 }
 int pros_nvme_plan_prps(uint64_t addr,uint64_t bytes,uint32_t page,struct pros_nvme_prp_plan*out){
