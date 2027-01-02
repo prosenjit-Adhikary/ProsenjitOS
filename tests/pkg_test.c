@@ -319,7 +319,7 @@ int main(int argc, char **argv)
               image, 1u, &image_len,
               app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_ELIMIT);
         CHECK(image_len == 0u && manifest_len == 0u);
-        CHECK(pros_pkg_read_native_app(&m, "com.test.app",
+        CHECK(INSTALL(v1, 0) == PROS_PKG_OK);\n        CHECK(pros_pkg_read_native_app(&m, "com.test.app",
               image, sizeof(image), &image_len,
               app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_EFORMAT);
         struct node *sidecar = NULL;
