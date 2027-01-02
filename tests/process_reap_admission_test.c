@@ -786,6 +786,7 @@ int main(void)
         if (setup_child(&child_exec, 2020u) != 0 ||
             process_exec_load_begin(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_LOADING ||
+            process_set_state(&child_exec, PROS_PROCESS_DEAD) == 0 ||
             process_exec_load_begin(&child_exec) == 0 ||
             process_thread_attach_begin(&child_exec) == 0 ||
             process_exec_load_finish(&child_exec, 1) != 0 ||
