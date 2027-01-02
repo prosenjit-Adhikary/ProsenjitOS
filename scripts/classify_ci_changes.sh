@@ -535,6 +535,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # AHCI HBA admission is a PCI/MMIO storage boundary. Exercise its host
+  # decoder and both boot protocols; the first slice performs no DMA or I/O.
+  case "$path" in
+    kernel/ahci.c|kernel/include/ahci.h|tests/ahci_probe_test.c|docs/AHCI-DRIVER-IMPLEMENTATION.md)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      ;;
+  esac
+
   # xHCI PCI resource snapshots must be reused without a second BAR sizing transaction.
   case "$path" in
     kernel/usb_xhci.c|kernel/include/usb_xhci.h)
