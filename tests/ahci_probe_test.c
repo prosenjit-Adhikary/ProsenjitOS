@@ -53,6 +53,10 @@ static void test_rejects_invalid_register_snapshots(void)
     uint32_t cap = (7u << 8) | 3u;
     assert(pros_ahci_decode_hba(cap, 0u, 1u, 0x00010000u,
                                 &info) == PROS_AHCI_EIO);
+    /* GHC.HR set means a controller reset is still in progress. */
+    assert(pros_ahci_decode_hba(cap, 0x80000001u, 1u, 0x00010000u,
+                                &info) == PROS_AHCI_ESTATE);
+    assert(info.abar_physical == 0u && info.implemented_ports == 0u);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 0u, 0x00010000u,
                                 &info) == PROS_AHCI_OK);
     assert(info.port_count == 0u && info.implemented_ports == 0u);

@@ -9,8 +9,11 @@ PCI memory decoding, and PCI bus mastering already disabled. The driver
 revalidates the BAR snapshot before mapping one 4-KiB page.
 
 The probe reads only CAP, GHC, PI, VS and CAP2. It validates AHCI enablement,
-the advertised port-count bound, implemented-port bitmap, command-slot count,
-and a nonzero AHCI major version. The mapping is always released before the
+rejects GHC.HR while an HBA reset is still in progress, rejects an all-ones
+CAP2 snapshot, and checks the advertised port-count bound, implemented-port
+bitmap, command-slot count, and a nonzero AHCI major version. PCI BDF, device
+identity, BAR assignment and PCI Command state must match across the initial,
+pre-map and post-read snapshots. The mapping is always released before the
 result is published. A failed probe leaves no retained MMIO mapping.
 
 ## Explicit non-goals of this slice

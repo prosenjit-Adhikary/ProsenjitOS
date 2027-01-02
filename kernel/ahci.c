@@ -46,8 +46,12 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
     *info = (struct pros_ahci_hba_info){0};
 
     if (capabilities == UINT32_MAX || ghc == UINT32_MAX ||
-        version == UINT32_MAX ||
-        (ghc & PROS_AHCI_GHC_AE) == 0u)
+        version == UINT32_MAX)
+        return PROS_AHCI_EIO;
+    /* HR=1 means the HBA reset has not completed; do not consume its state. */
+    if ((ghc & PROS_AHCI_GHC_HR) != 0u)
+        return PROS_AHCI_ESTATE;
+    if ((ghc & PROS_AHCI_GHC_AE) == 0u)
         return PROS_AHCI_EIO;
 
     port_field = capabilities & 0x1Fu;
@@ -81,11 +85,43 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
     return PROS_AHCI_OK;
 }
 
+static int ahci_assignment_matches_device(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment)
+{
+    return device && assignment &&
+           assignment->bar_index == PROS_AHCI_ABAR_INDEX &&
+           assignment->bus == device->bus &&
+           assignment->slot == device->slot &&
+           assignment->function == device->function &&
+           assignment->vendor_id == device->vendor_id &&
+           assignment->device_id == device->device_id;
+}
+
+static int ahci_assignment_unchanged(
+    const struct pros_pci_bar_assignment *before,
+    const struct pros_pci_bar_assignment *after)
+{
+    return before && after &&
+           before->base == after->base &&
+           before->command == after->command &&
+           before->vendor_id == after->vendor_id &&
+           before->device_id == after->device_id &&
+           before->bus == after->bus &&
+           before->slot == after->slot &&
+           before->function == after->function &&
+           before->bar_index == after->bar_index &&
+           before->is_io == after->is_io &&
+           before->is_64bit == after->is_64bit &&
+           before->prefetchable == after->prefetchable;
+}
+
 int pros_ahci_probe_pci(const struct pros_pci_device *device,
                         struct pros_ahci_hba_info *info)
 {
     struct pros_pci_bar_assignment bar = {0};
     struct pros_pci_bar_assignment verify = {0};
+    struct pros_pci_bar_assignment after = {0};
     struct pros_ahci_hba_info result = {0};
     uint64_t mapped = 0u;
     uint32_t capabilities;
@@ -106,7 +142,7 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
         return rc == PROS_PCI_EUNSUPPORTED ?
                PROS_AHCI_EUNSUPPORTED : PROS_AHCI_EIO;
 
-    if (bar.bar_index != PROS_AHCI_ABAR_INDEX || bar.is_io ||
+    if (!ahci_assignment_matches_device(device, &bar) || bar.is_io ||
         bar.is_64bit || bar.prefetchable || bar.base == 0u ||
         (bar.base & (AHCI_ABAR_ALIGNMENT - 1u)) != 0u ||
         bar.base > UINT64_MAX - AHCI_ABAR_PROBE_BYTES)
@@ -118,14 +154,8 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
         return PROS_AHCI_ESTATE;
 
     rc = pci_read_bar_assignment(device, PROS_AHCI_ABAR_INDEX, &verify);
-    if (rc != PROS_PCI_OK || verify.base != bar.base ||
-        verify.command != bar.command ||
-        verify.vendor_id != bar.vendor_id ||
-        verify.device_id != bar.device_id ||
-        verify.bus != bar.bus || verify.slot != bar.slot ||
-        verify.function != bar.function ||
-        verify.is_io != bar.is_io || verify.is_64bit != bar.is_64bit ||
-        verify.prefetchable != bar.prefetchable)
+    if (rc != PROS_PCI_OK || !ahci_assignment_matches_device(device, &verify) ||
+        !ahci_assignment_unchanged(&bar, &verify))
         return PROS_AHCI_EIO;
 
     if (paging_map_mmio_region(bar.base, AHCI_ABAR_PROBE_BYTES, &mapped) != 0)
@@ -137,8 +167,16 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
     version = ahci_mmio_read32(mapped, AHCI_REG_VS);
     capabilities2 = ahci_mmio_read32(mapped, AHCI_REG_CAP2);
 
+    /* Recheck PCI resource identity while the read-only MMIO mapping is live.
+     * Always unmap before reporting an unstable or unreadable BAR snapshot. */
+    rc = pci_read_bar_assignment(device, PROS_AHCI_ABAR_INDEX, &after);
     paging_unmap_mmio_region(mapped, AHCI_ABAR_PROBE_BYTES);
     mapped = 0u;
+    if (rc != PROS_PCI_OK || !ahci_assignment_matches_device(device, &after) ||
+        !ahci_assignment_unchanged(&bar, &after))
+        return PROS_AHCI_EIO;
+    if (capabilities2 == UINT32_MAX)
+        return PROS_AHCI_EIO;
 
     rc = pros_ahci_decode_hba(capabilities, ghc, ports, version, &result);
     if (rc != PROS_AHCI_OK)
