@@ -2190,9 +2190,13 @@ static struct pros_process_spawn_slot *process_spawn_slot_reserve(
 static void process_spawn_slot_release_unregistered(
     struct pros_process_spawn_slot *slot)
 {
+    uint64_t flags;
     if (!slot)
         return;
+    /* Slot allocation and release share the registry lock. */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
     *slot = (struct pros_process_spawn_slot){0};
+    pros_ticket_lock_release(&process_registry_lock, flags);
 }
 
 static void process_spawn_slot_release_reaped(struct pros_process *process)
@@ -2398,8 +2402,11 @@ static int process_spawn_cleanup_slot(struct pros_process_spawn_slot *slot)
     child = &slot->process;
 
     if (!slot->registered) {
-        if (!slot->initialized)
+        if (!slot->initialized) {
+            /* process_init failed before the slot acquired an object. */
+            process_spawn_slot_release_unregistered(slot);
             return 0;
+        }
         rc = process_release_resources(child);
         if (rc != 0)
             return -1;
@@ -2480,11 +2487,9 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    if (slot->used) {
-        flags = pros_ticket_lock_acquire(&process_registry_lock);
-        *slot = (struct pros_process_spawn_slot){0};
-        pros_ticket_lock_release(&process_registry_lock, flags);
-    }
+    /* Successful cleanup owns and releases the slot inside the helper or
+     * process_wait(); do not touch this address again because another spawn
+     * may already have reused the slot. */
     return 0;
 }
 
