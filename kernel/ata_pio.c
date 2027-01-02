@@ -1379,6 +1379,7 @@ struct ata_pci_discovery_test_context {
     const struct pros_pci_device *inventory;
     uint32_t inventory_count;
     uint8_t present_mask;
+    uint16_t present_command_port;
     uint8_t fail_io_decode;
     uint32_t probe_calls;
     uint32_t bar_calls;
@@ -1464,7 +1465,8 @@ static int ata_pci_test_probe(void *context, struct pros_ata_pio *ata,
         else if (test->first_primary_lock != ata->channel_lock)
             test->lock_mismatch = 1u;
     }
-    if (test->present_mask & (uint8_t)(1u << drive)) {
+    if (command_port == test->present_command_port &&
+        (test->present_mask & (uint8_t)(1u << drive))) {
         if (block_device_init(&ata->block, 512u, 1024u,
                               ata_pci_test_block_read,
                               ata_pci_test_block_write, ata) != PROS_BLOCK_OK)
@@ -1494,6 +1496,7 @@ static int ata_pci_discovery_selftest(void)
     test.inventory = &one;
     test.inventory_count = 1u;
     test.present_mask = 1u;
+    test.present_command_port = 0xC000u;
     if (pros_ata_pio_discover_pci_with_ops(
             &one, 1u, ata_pci_test_read_config, &test,
             ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
@@ -1545,6 +1548,7 @@ static int ata_pci_discovery_selftest(void)
     test.inventory = &one;
     test.inventory_count = 1u;
     test.present_mask = 3u;
+    test.present_command_port = 0x1F0u;
     found = 99u;
     if (pros_ata_pio_discover_pci_with_ops(
             &one, 1u, ata_pci_test_read_config, &test,
