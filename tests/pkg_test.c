@@ -300,6 +300,45 @@ int main(int argc, char **argv)
     native_pkg = load(d, "native.pxapp");
     native_manifest = load(d, "native.manifest");
     native_image = load(d, "app1");
+    /* Atomic verified native-app snapshot: image and sidecar are copied under one store lock. */
+    wipe();
+    CHECK(INSTALL(native_pkg, 0) == PROS_PKG_OK);
+    {
+        uint8_t image[2048], app_manifest[PROS_PKG_NATIVE_APP_MANIFEST_BYTES];
+        uint64_t image_len = 0u, manifest_len = 0u;
+        CHECK(pros_pkg_read_native_app(&m, "com.test.nativeapp",
+              image, sizeof(image), &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_OK);
+        CHECK(image_len == native_image.n && image_len == 764u);
+        CHECK(!memcmp(image, native_image.d, image_len));
+        CHECK(manifest_len == native_manifest.n &&
+              manifest_len == PROS_PKG_NATIVE_APP_MANIFEST_BYTES);
+        CHECK(!memcmp(app_manifest, native_manifest.d, manifest_len));
+        image_len = manifest_len = 99u;
+        CHECK(pros_pkg_read_native_app(&m, "com.test.nativeapp",
+              image, 1u, &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_ELIMIT);
+        CHECK(image_len == 0u && manifest_len == 0u);
+        CHECK(pros_pkg_read_native_app(&m, "com.test.app",
+              image, sizeof(image), &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_EFORMAT);
+        struct node *sidecar = NULL;
+        for (int i = 0; i < NODES; ++i)
+            if (fsn[i].used && strstr(fsn[i].path, "/payload/meta/application.manifest"))
+                sidecar = &fsn[i];
+        CHECK(sidecar && sidecar->len == PROS_PKG_NATIVE_APP_MANIFEST_BYTES);
+        sidecar->data[60] ^= 1u;
+        CHECK(pros_pkg_read_native_app(&m, "com.test.nativeapp",
+              image, sizeof(image), &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_ECORRUPT);
+        CHECK(image_len == 0u && manifest_len == 0u);
+        sidecar->data[60] ^= 1u;
+    }
+    CHECK(pros_pkg_verify(&m, "com.test.nativeapp") == PROS_PKG_OK);
+    wipe();
+    printf("atomic native-app snapshot ok\\n");
+
+
 
     /* lifecycle */
     CHECK(INSTALL(v1, 0) == 0);
