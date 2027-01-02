@@ -154,6 +154,19 @@ require(boot_entry, "mov rdi, 0x00007FFFFFFFFFF0",
         "unmapped SPAWN request pointer")
 require(boot_entry, "cmp rax, -15                 ; PROSENJIT_SYSCALL_EACCES",
         "fail-closed SPAWN range rejection")
+
+# Keep the negative SPAWN probe on the successful path to the subsequent
+# timer-preemption acceptance loop; a wrong errno must fail this contract
+# before it can strand the CPL3 harness in .user_halt.
+ordered(boot_entry, (
+    "mov rax, 20                  ; PROSENJIT_SYS_PROCESS_SPAWN",
+    "mov rdi, 0x00007FFFFFFFFFF0",
+    "int 0x80\n    cmp rax, -15                 ; PROSENJIT_SYSCALL_EACCES",
+    "jne .user_halt",
+    "; Exercise the shared user/kernel ABI and verify the return value.",
+    "; AP user workers can publish the shared marker before this BSP",
+    ".wait_for_user_preemption:",
+), "CPL3 SPAWN probe must reach timer-preemption acceptance")
 require(syscall_abi, "#define PROSENJIT_SYSCALL_EACCES     0xFFFFFFFFFFFFFFF1ULL",
         "EACCES ABI errno value")
 require(syscall, "registers[0] = PROSENJIT_SYSCALL_EACCES;",
