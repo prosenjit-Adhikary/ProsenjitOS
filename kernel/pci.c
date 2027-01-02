@@ -1081,6 +1081,81 @@ int pci_usb_controller_type(const struct pros_pci_device *device,
     }
 }
 
+int pci_ide_interface_decode(
+    const struct pros_pci_device *device,
+    struct pros_pci_ide_interface *interface_info)
+{
+    struct pros_pci_ide_interface decoded = {0};
+    if (!device || !interface_info)
+        return PROS_PCI_EINVAL;
+    if (device->class_code != PROS_PCI_IDE_CLASS ||
+        device->subclass != PROS_PCI_IDE_SUBCLASS)
+        return PROS_PCI_EUNSUPPORTED;
+    /* ProgIF bits 4..6 are reserved; switchable bits are not permission. */
+    if ((device->prog_if & 0x70u) != 0u)
+        return PROS_PCI_EUNSUPPORTED;
+    decoded.primary_native_mode = (uint8_t)(device->prog_if & 0x01u);
+    decoded.primary_switchable = (uint8_t)((device->prog_if >> 1) & 0x01u);
+    decoded.secondary_native_mode = (uint8_t)((device->prog_if >> 2) & 0x01u);
+    decoded.secondary_switchable = (uint8_t)((device->prog_if >> 3) & 0x01u);
+    decoded.bus_master_capable = (uint8_t)((device->prog_if >> 7) & 0x01u);
+    *interface_info = decoded;
+    return PROS_PCI_OK;
+}
+
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar_assignment *command_bar,
+    const struct pros_pci_bar_assignment *control_bar,
+    struct pros_pci_ide_channel_resources *resources)
+{
+    struct pros_pci_ide_channel_resources decoded = {0};
+    uint8_t native_mode;
+    uint8_t expected_command_bar = primary ? 0u : 2u;
+    uint8_t expected_control_bar = primary ? 1u : 3u;
+    if (!interface_info || !resources || primary > 1u)
+        return PROS_PCI_EINVAL;
+    native_mode = primary ? interface_info->primary_native_mode :
+                            interface_info->secondary_native_mode;
+    if (native_mode > 1u)
+        return PROS_PCI_EINVAL;
+    if (!native_mode) {
+        /* Shared compatibility ports are claimed by discovery, not here. */
+        decoded.command_port = primary ? 0x1F0u : 0x170u;
+        decoded.control_port = primary ? 0x3F6u : 0x376u;
+        decoded.native_mode = 0u;
+        *resources = decoded;
+        return PROS_PCI_OK;
+    }
+    if (!command_bar || !control_bar ||
+        command_bar->bar_index != expected_command_bar ||
+        control_bar->bar_index != expected_control_bar ||
+        command_bar->bus != control_bar->bus ||
+        command_bar->slot != control_bar->slot ||
+        command_bar->function != control_bar->function ||
+        command_bar->vendor_id != control_bar->vendor_id ||
+        command_bar->device_id != control_bar->device_id ||
+        command_bar->command != control_bar->command ||
+        (command_bar->command & PCI_COMMAND_IO) == 0u ||
+        (control_bar->command & PCI_COMMAND_IO) == 0u ||
+        command_bar->is_io != 1u || control_bar->is_io != 1u ||
+        command_bar->is_64bit || control_bar->is_64bit ||
+        command_bar->base == 0u || control_bar->base == 0u ||
+        command_bar->base > 0xFFF8u || control_bar->base > 0xFFFAu ||
+        (command_bar->base & 3u) != 0u ||
+        (control_bar->base & 3u) != 0u)
+        return PROS_PCI_EUNSUPPORTED;
+    /* IDE task-file command window is 8 ports; control window is 4 ports. */
+    if (command_bar->base < control_bar->base + 4u &&
+        control_bar->base < command_bar->base + 8u)
+        return PROS_PCI_EUNSUPPORTED;
+    decoded.command_port = (uint16_t)command_bar->base;
+    decoded.control_port = (uint16_t)(control_bar->base + 2u);
+    decoded.native_mode = 1u;
+    *resources = decoded;
+    return PROS_PCI_OK;
+}
+
 struct pci_test_config {
     uint32_t registers[64];
     uint32_t bar_masks[6];
@@ -1825,6 +1900,76 @@ out:
 
 int pci_selftest(void)
 {
+    {
+        struct pros_pci_device ide_device = {0};
+        struct pros_pci_ide_interface interface_info = {0};
+        struct pros_pci_ide_channel_resources ports = {0};
+        struct pros_pci_bar_assignment command = {0}, control = {0};
+        ide_device.class_code = PROS_PCI_IDE_CLASS;
+        ide_device.subclass = PROS_PCI_IDE_SUBCLASS;
+        ide_device.prog_if = 0x8Fu;
+        if (pci_ide_interface_decode(&ide_device, &interface_info) !=
+                PROS_PCI_OK || !interface_info.primary_native_mode ||
+            !interface_info.primary_switchable ||
+            !interface_info.secondary_native_mode ||
+            !interface_info.secondary_switchable ||
+            !interface_info.bus_master_capable)
+            return -60;
+        ide_device.prog_if = 0x10u;
+        if (pci_ide_interface_decode(&ide_device, &interface_info) !=
+                PROS_PCI_EUNSUPPORTED)
+            return -61;
+        ide_device.prog_if = 0u;
+        if (pci_ide_interface_decode(&ide_device, &interface_info) !=
+                PROS_PCI_OK ||
+            pci_ide_channel_resources_decode(&interface_info, 1u, 0, 0,
+                                             &ports) != PROS_PCI_OK ||
+            ports.command_port != 0x1F0u || ports.control_port != 0x3F6u ||
+            ports.native_mode ||
+            pci_ide_channel_resources_decode(&interface_info, 0u, 0, 0,
+                                             &ports) != PROS_PCI_OK ||
+            ports.command_port != 0x170u || ports.control_port != 0x376u)
+            return -62;
+        interface_info.primary_native_mode = 1u;
+        command.bus = control.bus = 2u;
+        command.slot = control.slot = 3u;
+        command.function = control.function = 1u;
+        command.vendor_id = control.vendor_id = 0x1234u;
+        command.device_id = control.device_id = 0x5678u;
+        command.bar_index = 0u;
+        control.bar_index = 1u;
+        command.base = 0xC000u;
+        control.base = 0xC008u;
+        command.command = control.command = PCI_COMMAND_IO;
+        command.is_io = control.is_io = 1u;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_OK ||
+            ports.command_port != 0xC000u ||
+            ports.control_port != 0xC00Au || !ports.native_mode)
+            return -63;
+        control.command = PCI_COMMAND_IO | PCI_COMMAND_MASTER;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_EUNSUPPORTED)
+            return -64;
+        control.command = PCI_COMMAND_IO;
+        control.base = 0xFFFCu;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_EUNSUPPORTED)
+            return -68;
+        control.base = command.base + 4u;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_EUNSUPPORTED)
+            return -65;
+        control.base = 0xC008u;
+        control.bar_index = 3u;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_EUNSUPPORTED)
+            return -66;
+        if (pci_ide_interface_decode(0, &interface_info) != PROS_PCI_EINVAL ||
+            pci_ide_channel_resources_decode(&interface_info, 2u, 0, 0,
+                                             &ports) != PROS_PCI_EINVAL)
+            return -67;
+    }
     struct pros_pci_bar bar;
     struct pros_pci_device usb;
     uint8_t controller_type = 0u;
