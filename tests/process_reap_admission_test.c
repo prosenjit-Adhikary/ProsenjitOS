@@ -211,6 +211,67 @@ static void *claim_worker(void *unused)
     return 0;
 }
 
+
+static struct pros_process *exec_claim_target;
+static _Atomic uint32_t exec_claim_successes;
+static _Atomic uint32_t exec_claim_failures;
+static _Atomic int exec_unload_result;
+static _Atomic int exec_exit_result;
+static int exec_exit_code;
+
+static void *exec_claim_worker(void *unused)
+{
+    (void)unused;
+    if (process_exec_user_claim(exec_claim_target) == 0)
+        atomic_fetch_add_explicit(&exec_claim_successes, 1u, memory_order_relaxed);
+    else
+        atomic_fetch_add_explicit(&exec_claim_failures, 1u, memory_order_relaxed);
+    return 0;
+}
+
+static void *exec_unload_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&exec_unload_result,
+        process_exec_unload_begin(exec_claim_target), memory_order_release);
+    return 0;
+}
+
+static void *exec_exit_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&exec_exit_result,
+        process_exit(exec_claim_target, exec_exit_code), memory_order_release);
+    return 0;
+}
+
+static int run_exec_ordered_pair(struct pros_process *target,
+                                 void *(*first_worker)(void *),
+                                 void *(*second_worker)(void *))
+{
+    pthread_t first, second;
+    int first_created = 0, second_created = 0, rc = -1;
+    uint64_t flags;
+    exec_claim_target = target;
+    flags = process_test_registry_lock();
+    if (pthread_create(&first, 0, first_worker, 0) != 0)
+        goto out;
+    first_created = 1;
+    if (wait_for_waiters(2u) != 0)
+        goto out;
+    if (pthread_create(&second, 0, second_worker, 0) != 0)
+        goto out;
+    second_created = 1;
+    if (wait_for_waiters(3u) != 0)
+        goto out;
+    rc = 0;
+out:
+    process_test_registry_unlock(flags);
+    if (first_created && pthread_join(first, 0) != 0) rc = -1;
+    if (second_created && pthread_join(second, 0) != 0) rc = -1;
+    return rc;
+}
+
 static void *lookup_worker(void *unused)
 {
     (void)unused;
@@ -704,6 +765,124 @@ int main(void)
     if (process_wait(&parent_process, 2003u, &observed) != 0 ||
         observed != 88)
         return 1;
+
+
+    /* N-18a: loading is exclusive, and success authorizes exactly one publish. */
+    {
+        struct pros_process child_exec;
+        if (setup_child(&child_exec, 2020u) != 0 ||
+            process_exec_load_begin(&child_exec) != 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_LOADING ||
+            process_thread_attach_begin(&child_exec) == 0 ||
+            process_exec_load_finish(&child_exec, 1) != 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_AUTHORIZED ||
+            process_exec_user_claim(&child_exec) != 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_PUBLISHING ||
+            process_exec_user_finish(&child_exec) != 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_SPENT ||
+            process_exit(&child_exec, 120) != 0 ||
+            process_wait(&parent_process, 2020u, &observed) != 0 ||
+            observed != 120) {
+            fprintf(stderr, "N-18a load/authorize/publish lifecycle failed\n");
+            return 1;
+        }
+    }
+
+    /* N-18b publication wins the registry ticket: unload and exit must lose. */
+    {
+        struct pros_process child_exec;
+        if (setup_child(&child_exec, 2021u) != 0)
+            return 1;
+        atomic_store_explicit(&child_exec.exec_state, PROS_EXEC_AUTHORIZED,
+                              memory_order_release);
+        atomic_store(&exec_claim_successes, 0u);
+        atomic_store(&exec_claim_failures, 0u);
+        atomic_store(&exec_unload_result, -99);
+        if (run_exec_ordered_pair(&child_exec, exec_claim_worker,
+                                  exec_unload_worker) != 0 ||
+            atomic_load(&exec_claim_successes) != 1u ||
+            atomic_load(&exec_claim_failures) != 0u ||
+            atomic_load(&exec_unload_result) == 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_PUBLISHING ||
+            process_exec_user_finish(&child_exec) != 0 ||
+            process_exit(&child_exec, 121) != 0 ||
+            process_wait(&parent_process, 2021u, &observed) != 0 ||
+            observed != 121) {
+            fprintf(stderr, "N-18b publication-first ordering failed\n");
+            return 1;
+        }
+    }
+
+    /* N-18c unload wins the ticket: a concurrent first-thread claim must lose. */
+    {
+        struct pros_process child_exec;
+        if (setup_child(&child_exec, 2022u) != 0)
+            return 1;
+        atomic_store_explicit(&child_exec.exec_state, PROS_EXEC_AUTHORIZED,
+                              memory_order_release);
+        atomic_store(&exec_claim_successes, 0u);
+        atomic_store(&exec_claim_failures, 0u);
+        atomic_store(&exec_unload_result, -99);
+        if (run_exec_ordered_pair(&child_exec, exec_unload_worker,
+                                  exec_claim_worker) != 0 ||
+            atomic_load(&exec_unload_result) != 0 ||
+            atomic_load(&exec_claim_successes) != 0u ||
+            atomic_load(&exec_claim_failures) != 1u ||
+            process_exec_state(&child_exec) != PROS_EXEC_UNLOADING ||
+            process_exec_unload_finish(&child_exec, 1) != 0 ||
+            process_exit(&child_exec, 122) != 0 ||
+            process_wait(&parent_process, 2022u, &observed) != 0 ||
+            observed != 122) {
+            fprintf(stderr, "N-18c unload-first ordering failed\n");
+            return 1;
+        }
+    }
+
+    /* N-18d exit wins the ticket: a zombie cannot claim first-thread setup. */
+    {
+        struct pros_process child_exec;
+        if (setup_child(&child_exec, 2023u) != 0)
+            return 1;
+        atomic_store_explicit(&child_exec.exec_state, PROS_EXEC_AUTHORIZED,
+                              memory_order_release);
+        atomic_store(&exec_claim_successes, 0u);
+        atomic_store(&exec_claim_failures, 0u);
+        atomic_store(&exec_exit_result, -99);
+        exec_exit_code = 123;
+        if (run_exec_ordered_pair(&child_exec, exec_exit_worker,
+                                  exec_claim_worker) != 0 ||
+            atomic_load(&exec_exit_result) != 0 ||
+            atomic_load(&exec_claim_successes) != 0u ||
+            atomic_load(&exec_claim_failures) != 1u ||
+            process_state(&child_exec) != PROS_PROCESS_ZOMBIE ||
+            process_exec_state(&child_exec) != PROS_EXEC_AUTHORIZED ||
+            process_wait(&parent_process, 2023u, &observed) != 0 ||
+            observed != 123) {
+            fprintf(stderr, "N-18d exit-first ordering failed\n");
+            return 1;
+        }
+    }
+
+    /* Failed rollback is fail-closed and cannot be scheduled or exited. */
+    {
+        struct pros_process child_exec;
+        if (setup_child(&child_exec, 2024u) != 0 ||
+            process_exec_load_begin(&child_exec) != 0 ||
+            process_exec_load_poison(&child_exec) != 0 ||
+            process_exec_state(&child_exec) != PROS_EXEC_POISONED ||
+            process_thread_attach_begin(&child_exec) == 0 ||
+            process_exit(&child_exec, 124) == 0) {
+            fprintf(stderr, "poisoned execution lifecycle was not fail-closed\n");
+            return 1;
+        }
+        /* Reset only the isolated host fixture to exercise ordinary teardown. */
+        atomic_store_explicit(&child_exec.exec_state, PROS_EXEC_EMPTY,
+                              memory_order_release);
+        if (process_exit(&child_exec, 124) != 0 ||
+            process_wait(&parent_process, 2024u, &observed) != 0 ||
+            observed != 124)
+            return 1;
+    }
 
     /* Retire the BSP current-process pin before final registry unlink. */
     process_set_current(0);
