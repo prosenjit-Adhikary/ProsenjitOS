@@ -8,6 +8,7 @@ mkdir -p "$out/fixtures"
 f="$out/fixtures"
 build="python3 scripts/pxpkg_build.py build --name App --publisher Test"
 
+bash scripts/test_pkg_stream.sh
 python3 tests/test_pxpkg_execution_manifest.py
 
 python3 scripts/pxpkg_build.py keygen --key "$f/a.pem" >/dev/null
