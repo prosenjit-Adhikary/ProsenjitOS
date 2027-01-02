@@ -992,11 +992,10 @@ jobs:
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
-          # Suppress default PCI devices (notably PIIX PCI IDE) so SeaBIOS
-          # boots the disk through the explicit ISA IDE EDD3 path. Re-add
-          # qemu-xhci explicitly: this fixture must still validate PCI xHCI
-          # discovery, controller lifecycle, and persistent DMA ownership.
-          # PCI IDE identity matching is covered separately by resolver tests.
+          # Suppress implicit devices, then explicitly add the PIIX3 PCI IDE controller.
+          # SeaBIOS must publish a PCI/ATA EDD3 locator and the kernel must match
+          # its BDF/channel/unit against independently discovered ATA devices.
+          # Keep qemu-xhci explicit so the same boot validates USB controller ownership.
           timeout -k 2s 30s qemu-system-x86_64 \
             -machine pc \
             -cpu qemu64 \
@@ -1005,8 +1004,8 @@ jobs:
             -smp 1 \
             -drive if=none,id=nativeboot,format=raw,file=build/prosenjit-native-bios.img \
             -device qemu-xhci,id=usb \
-            -device isa-ide,id=legacyide \
-            -device ide-hd,drive=nativeboot,bus=legacyide.0,bootindex=0 \
+            -device piix3-ide,id=pciide \
+            -device ide-hd,drive=nativeboot,bus=pciide.0,bootindex=0 \
             -display none \
             -serial stdio \
             -debugcon file:build/native-qemu-debugcon.log \
@@ -1090,6 +1089,7 @@ jobs:
             echo "::error::Native BIOS handoff did not publish a validated EDD1 or EDD3 firmware locator"
             exit 1
           fi
+          require_native_log "ProsenjitOS: EDD3 PCI IDE unique controller/channel/unit match passed"
           require_native_log "ProsenjitOS: ATA PIO device probe passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
