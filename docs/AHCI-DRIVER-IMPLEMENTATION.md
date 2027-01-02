@@ -6,7 +6,8 @@ The native AHCI path starts with exact PCI class matching (01/06/01) and a
 read-only probe of the standard ABAR (BAR5). Admission requires a programmed,
 32-bit, non-prefetchable memory BAR with the AHCI alignment, firmware-enabled
 PCI memory decoding, and PCI bus mastering already disabled. The driver
-revalidates the BAR snapshot before mapping one 4-KiB page.
+revalidates live PCI class/subclass/ProgIF and header type, then revalidates
+the BAR snapshot before mapping one 4-KiB page.
 
 The probe reads only CAP, GHC, PI, VS and CAP2. It rejects an all-ones
 readback from every required register, including CAP2, before publishing the
