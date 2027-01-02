@@ -172,7 +172,7 @@ def body(name: str) -> str:
     # address_space_destroy() comment above the real definition.
     import re
     pattern = re.compile(
-        r"\\b" + re.escape(name) + r"\\s*\\([^;{}]*\\)\\s*\\{",
+        r"\b" + re.escape(name) + r"\s*\([^;{}]*\)\s*\{",
         re.MULTILINE,
     )
     match = pattern.search(source)
