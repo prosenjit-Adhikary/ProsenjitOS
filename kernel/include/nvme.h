@@ -132,4 +132,8 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
                                struct pros_nvme_controller *controller);
 int pros_nvme_storage_selftest(struct pros_nvme_controller *controller);
 int pros_nvme_controller_selftest(void);
+#ifdef PROS_NVME_HOST_TEST
+int pros_nvme_test_dma_release(struct pros_nvme_controller *controller,
+                               struct pros_dma_buffer *buffer);
+#endif
 #endif
