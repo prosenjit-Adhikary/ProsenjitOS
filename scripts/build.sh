@@ -114,6 +114,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 bash "$ROOT/scripts/test_native_stage2_edd.sh"
+# Prove compound PCI BAR reads cannot interleave with another CPU's config access.
+gcc -std=c11 -Wall -Wextra -Werror -pthread -DPROSENJIT_HOST_TEST \
+    -ffunction-sections -fdata-sections -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/pci.c" "$ROOT/tests/pci_config_concurrency_test.c" \
+    -Wl,--gc-sections -o "$BUILD/pci_config_concurrency_test"
+"$BUILD/pci_config_concurrency_test"
+bash "$ROOT/scripts/test_xhci_probe_order.sh"
 
 # Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper
 # is reached when a normal userspace caller has interrupts enabled.

@@ -164,6 +164,9 @@ struct pros_xhci_controller {
     uint8_t ownership_claimed;
     uint8_t legacy_smi_disabled;
     uint8_t reset_complete;
+    /* Probe-only first-page mapping; never a full BAR extent. */
+    uint8_t bootstrap_active;
+    uint64_t bootstrap_bar_base;
 };
 
 /* Parse read-only xHCI capability registers from a bounded MMIO window. */
@@ -173,6 +176,8 @@ int pros_xhci_parse_capabilities(const volatile void *mmio,
 /* Clear/read back PCI bus mastering, then probe BAR0 without enabling DMA. */
 int pros_xhci_probe(const struct pros_pci_device *device,
                     struct pros_xhci_controller *controller);
+/* Size/map the full BAR only after ownership, SMI shutdown and halt/reset. */
+int pros_xhci_finalize_bar(struct pros_xhci_controller *controller);
 /* Walk the bounded xECP chain and return the legacy-support capability offset. */
 int pros_xhci_find_legacy_support(const volatile void *mmio,
                                   uint64_t bar_size,

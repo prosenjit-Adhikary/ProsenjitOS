@@ -93,18 +93,31 @@ int pci_get_interrupt_capabilities(
 int pci_read_bar_assignment(const struct pros_pci_device *device,
                             uint8_t bar_index,
                             struct pros_pci_bar_assignment *assignment);
-/* Probe and restore a type-0/type-1 header BAR; uncertain rollback quarantines the BDF. */
-int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
-                struct pros_pci_bar *bar);
+/* Explicit proof required before the destructive BAR sizing transaction. */
+struct pros_pci_quiesce_proof {
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint8_t ownership_claimed;
+    uint8_t bus_master_disabled;
+    uint8_t device_halted;
+};
+/* Restore failure quarantines the BDF for the remainder of boot. */
+int pci_get_bar_quiesced(const struct pros_pci_device *device,
+                         uint8_t bar_index,
+                         const struct pros_pci_quiesce_proof *proof,
+                         struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
 int pci_enable_memory_space(const struct pros_pci_device *device);
 /* Map an already validated BAR resource snapshot; does not re-size the BAR. */
 int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
                               const struct pros_pci_bar *bar,
                               struct pros_pci_mmio_bar *mapped);
-/* Map a memory BAR uncached; this does not enable bus mastering or DMA. */
-int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
-                     struct pros_pci_mmio_bar *mapped);
+/* Map only the first xHCI bootstrap page from a read-only assigned BAR snapshot. */
+int pci_map_mmio_bar_bootstrap_page(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped);
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped);
 /* Toggle bus-master DMA permission while preserving other PCI command bits. */
 int pci_enable_bus_master(const struct pros_pci_device *device);
@@ -115,5 +128,17 @@ int pci_enable_memory_and_bus_master(const struct pros_pci_device *device);
 int pci_usb_controller_type(const struct pros_pci_device *device,
                             uint8_t *controller_type);
 int pci_selftest(void);
+
+#ifdef PROSENJIT_HOST_TEST
+struct pros_pci_config_test_backend {
+    int (*read32)(void *context, uint8_t bus, uint8_t slot,
+                  uint8_t function, uint8_t offset, uint32_t *value);
+    int (*write32)(void *context, uint8_t bus, uint8_t slot,
+                   uint8_t function, uint8_t offset, uint32_t value);
+    void *context;
+};
+int pci_host_test_set_config_backend(
+    const struct pros_pci_config_test_backend *backend);
+#endif
 
 #endif
