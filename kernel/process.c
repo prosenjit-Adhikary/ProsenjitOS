@@ -134,6 +134,14 @@ static uint32_t process_exit_queue_count;
 static struct pros_process_exit_job process_exit_retry_job;
 static struct pros_ticket_lock process_exit_queue_lock =
     PROS_TICKET_LOCK_INITIALIZER;
+#if defined(PROS_PROCESS_TEST_HOOKS)
+static _Atomic uint32_t process_test_unregister_failures;
+void process_test_fail_next_unregister(void)
+{
+    atomic_store_explicit(&process_test_unregister_failures, 1u,
+                          memory_order_release);
+}
+#endif
 #ifndef PROSENJIT_HOST_TEST
 static struct pros_thread process_exit_worker_thread;
 #endif
@@ -317,6 +325,12 @@ static int process_reap_claim(struct pros_process *parent,
 static int process_unregister_internal(struct pros_process *process,
                                        int reap_owner)
 {
+#if defined(PROS_PROCESS_TEST_HOOKS)
+    if (reap_owner &&
+        atomic_exchange_explicit(&process_test_unregister_failures, 0u,
+                                 memory_order_acq_rel) != 0u)
+        return -1;
+#endif
     struct pros_process **link;
     uint32_t expected_refs = reap_owner ? 2u : 1u;
     if (!process || !process_registry_cpu_allowed())
@@ -803,12 +817,38 @@ static int process_has_children(const struct pros_process *process) {
     return 0;
 }
 
+/*
+ * Address-space teardown is a staged operation. A failed TLB-ACK drain leaves
+ * the root intact and can be retried; a completed destroy clears root and all
+ * owned/pending state. Accept that completed state on a later WAIT retry.
+ */
+static int process_address_space_reapable(
+    const struct pros_address_space *space)
+{
+    if (!space)
+        return -1;
+    if (space->root)
+        return address_space_can_destroy(space);
+    if (space->owned_pages || space->pending_unmaps ||
+        __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u)
+        return -1;
+    return 0;
+}
+
 static int process_release_resources(struct pros_process *process) {
     struct pros_vfs_vnode *vnode;
     if (!process) return -1;
+    /*
+     * Each release below is independently retryable: handle_table_close_all()
+     * validates before detaching; vnode_put() either decrements the owned
+     * reference or leaves it untouched; address_space_destroy() preserves
+     * its root until pending TLB work is acknowledged. The ownership fields
+     * themselves record completed stages, so no separate journal is needed.
+     */
     if (handle_table_close_all(&process->handles) != 0) return -1;
 
-    /* Reap admission is exclusive here; drop each owned reference once. */
     vnode = process->cwd_vnode;
     if (vnode) {
         if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
@@ -820,7 +860,10 @@ static int process_release_resources(struct pros_process *process) {
         process->root_vnode = 0;
     }
     process->root_mount = 0;
-    return address_space_destroy(&process->address_space);
+
+    if (process->address_space.root)
+        return address_space_destroy(&process->address_space);
+    return process_address_space_reapable(&process->address_space);
 }
 
 int process_init(struct pros_process *process,
@@ -1318,7 +1361,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
      * references the address space.
      */
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-        address_space_can_destroy(&child->address_space) != 0 ||
+        process_address_space_reapable(&child->address_space) != 0 ||
         ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||
