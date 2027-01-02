@@ -41,11 +41,14 @@ as native ProsenjitOS kernel drivers.
   platform-bus INPUT driver. It reuses the Set-1 decoder, bounded input-event
   queue, IRQ1 handler and PIC EOI path. Probe requires controller setup and
   keyboard ACK; rollback/remove mask IRQ1 and leave the first port disabled.
-- xHCI controller discovery/ownership, USB MSC pieces, a bounded USB HID boot
-  interface descriptor parser, and boot keyboard/mouse report decoders exist.
-  Their host tests validate parsing/decoding only; live HID interface
-  configuration, interrupt-IN transfer scheduling and delivery from xHCI into
-  the input queue are not integrated.
+- xHCI has a single-device USB bootstrap path and a live boot-HID input
+  slice: the selected keyboard/mouse interface is put into boot protocol,
+  configured for one interrupt-IN endpoint, and polled from the privileged
+  input-read syscall. Completed reports pass through the existing bounded
+  decoder into the shared input queue. DMA rings/reports remain controller-owned
+  until shutdown proves quiescence. This is not a general HID stack: generic
+  report descriptors, interrupt-driven scheduling, multiple simultaneous HID
+  devices, hotplug/reconnect and USB 3.x ports remain incomplete.
 
 The input event queue has a privileged PROSENJIT_SYS_INPUT_READ syscall. The
 default syscall policy denies it to ordinary processes; an authorized policy
@@ -81,7 +84,7 @@ This is a lifecycle-safe network backend primitive, not a physical NIC driver.
 
 ## Remaining hardware and platform work
 
-Live generic USB HID enumeration/transfer delivery, a production physical NIC,
+Generic USB HID report-descriptor support, HID hotplug/reconnect and interrupt-driven transfer scheduling, a production physical NIC,
 AHCI SATA command/DMA integration, NVMe, hardware audio, GPU acceleration,
 generic DMA/IOMMU mediation, dynamic driver
 module loading/unloading and isolated user-mode drivers remain separate
