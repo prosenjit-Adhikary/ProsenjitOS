@@ -77,7 +77,7 @@ typedef int (*pros_ata_pci_bar_read_fn)(
 typedef int (*pros_ata_pci_probe_fn)(void *context, struct pros_ata_pio *ata,
                                      uint16_t command_port,
                                      uint16_t control_port, uint8_t drive);
-/* Deterministic discovery core; callbacks permit host fault-injection tests. */
+/* One-shot discovery core; callbacks permit deterministic host fixtures. */
 int pros_ata_pio_discover_pci_with_ops(
     const struct pros_pci_device *inventory, uint32_t inventory_count,
     pros_ata_pci_config_read_fn read_config32, void *config_context,

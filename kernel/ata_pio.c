@@ -967,6 +967,7 @@ int pros_ata_pio_resolve_edd3_legacy(
 static volatile uint32_t ata_pci_channel_locks[ATA_PCI_DISCOVERY_MAX_CONTROLLERS][2];
 static struct pros_pci_device ata_pci_inventory[PROS_PCI_MAX_DEVICES];
 static volatile uint32_t ata_pci_discovery_busy;
+static volatile uint32_t ata_pci_discovery_complete;
 
 static int ata_pci_live_config_read(void *context, uint8_t bus, uint8_t slot,
                                     uint8_t function, uint8_t offset,
@@ -1027,7 +1028,8 @@ int pros_ata_pio_discover_pci_with_ops(
         !probe)
         return PROS_ATA_EINVAL;
     *count = 0u;
-    if (__atomic_exchange_n(&ata_pci_discovery_busy, 1u, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&ata_pci_discovery_complete, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_exchange_n(&ata_pci_discovery_busy, 1u, __ATOMIC_ACQUIRE))
         return PROS_ATA_EIO;
 
     for (uint32_t i = 0u; i < inventory_count; ++i) {
@@ -1130,8 +1132,6 @@ int pros_ata_pio_discover_pci_with_ops(
                     }
                 }
             }
-            __atomic_store_n(&ata_pci_channel_locks[controller_count][channel],
-                             0u, __ATOMIC_RELAXED);
         }
         ++controller_count;
     }
@@ -1144,10 +1144,6 @@ int pros_ata_pio_discover_pci_with_ops(
             resources = &plans[p].channel[channel];
             for (uint8_t drive = 0u; drive < 2u; ++drive) {
                 struct pros_ata_pio candidate = {0};
-                if (probe_context == (void *)(uintptr_t)UINTPTR_MAX) {
-                    rc = PROS_ATA_EIO;
-                    goto rollback;
-                }
                 candidate.channel_lock =
                     &ata_pci_channel_locks[p][channel];
                 rc = probe(probe_context, &candidate, resources->command_port,
@@ -1179,6 +1175,7 @@ int pros_ata_pio_discover_pci_with_ops(
         }
     }
     *count = found;
+    __atomic_store_n(&ata_pci_discovery_complete, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ata_pci_discovery_busy, 0u, __ATOMIC_RELEASE);
     return PROS_ATA_OK;
 
