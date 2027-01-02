@@ -4976,6 +4976,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
         int native_rc;
+#ifdef PROSENJIT_TEST_BOOT
+        struct pros_vfs_file native_file;
+        uint32_t done = 0u;
+#endif
         uint8_t native_nvme_root_selected = 0u;
         if (native_nvme_root_device) {
             native_root_ata.block = *native_nvme_root_device;
@@ -4989,8 +4993,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         struct pros_partition native_partition;
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
-        struct pros_vfs_file native_file;
-        uint32_t done = 0u;
         uint64_t translated_lba = 0u;
         uint32_t trace_count = 0u;
         uint8_t sector[512];
