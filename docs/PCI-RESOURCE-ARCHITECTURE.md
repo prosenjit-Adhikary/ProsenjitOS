@@ -29,7 +29,10 @@ channel and unit identity independently of registry order.
 
 EDD3-to-device matching remains a separate boot-locator gate: callers must match
 the complete BDF/channel/unit against this independently discovered inventory and
-reject zero or multiple matches. This pass does not switch IDE modes, enable PCI
+reject zero or multiple matches. Deterministic ATA discovery fixtures cover native
+BAR admission, disabled I/O decode, duplicate compatibility-port ownership,
+master/slave sequencing, shared channel-lock identity, EDD3 identity ambiguity,
+and registry-capacity rollback. This pass does not switch IDE modes, enable PCI
 I/O decode, size BARs, or probe arbitrary ports.
 
 ## Configuration-space transaction safety
