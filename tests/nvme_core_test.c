@@ -23,6 +23,6 @@ int main(void){
  T(pros_nvme_plan_prps(UINT64_MAX-3,8,4096,&p)==PROS_NVME_EINVAL);
  T(pros_nvme_doorbell_offset(0,0,0,&off)==0&&off==0x1000);
  T(pros_nvme_doorbell_offset(1,1,2,&off)==0&&off==0x1030);
- T(pros_nvme_doorbell_offset(1,2,2,&off)==PROS_NVME_EINVAL);
+ T(pros_nvme_doorbell_offset(1,2,2,&off)==PROS_NVME_EINVAL);\n T(pros_nvme_doorbell_offset(0,1,15,&off)==PROS_NVME_OK&&off==0x1000u+4ULL*32768ULL);\n T(pros_nvme_doorbell_offset(0,1,16,&off)==PROS_NVME_EINVAL);
  puts("ProsenjitOS NVMe core tests passed");return 0;
 }
