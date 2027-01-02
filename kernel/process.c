@@ -2439,8 +2439,7 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
         __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(
-            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY)) == 0u) {
+        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY)) == 0u) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -2685,8 +2684,7 @@ int process_wait_block_current(struct pros_process *parent, uint64_t pid,
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
         __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(
-            PROSENJIT_SYS_PROCESS_WAIT)) == 0u) {
+        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT)) == 0u) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -2796,8 +2794,7 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     if (!process_is_registered_locked(process) || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_exec_state(process) != PROS_EXEC_SPENT ||
-        (process->syscall_policy & PROSENJIT_SYSCALL_POLICY(
-            PROSENJIT_SYS_PROCESS_EXIT)) == 0u ||
+        (process->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_EXIT)) == 0u ||
         __atomic_load_n(&process->exit_work_queued, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(process)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
