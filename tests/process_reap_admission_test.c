@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "process.h"
+#include "abi/syscall.h"
 #include "thread.h"
 #include "rootfs.h"
 #include "vfs.h"
@@ -20,21 +21,39 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
+static struct pros_thread *host_current_thread;
+static _Atomic uint32_t child_wait_wake_calls;
+static struct pros_thread *child_wait_last_woken;
 
 /*
- * This host target links process.c without the production scheduler. The
- * existing reap tests never register a child waiter, so these narrow stubs
- * satisfy only the newly referenced scheduler symbols without simulating
- * scheduler behavior or weakening the production implementation.
+ * This host target links process.c without the production scheduler. These
+ * narrow stubs model only the state transitions needed by the process-wait
+ * admission tests; scheduler policy and queue behavior remain production code.
  */
 struct pros_thread *thread_current(void)
 {
+    return host_current_thread;
+}
+
+int thread_block(void *wait_channel)
+{
+    if (!host_current_thread || !wait_channel ||
+        __atomic_load_n(&host_current_thread->state, __ATOMIC_ACQUIRE) !=
+            PROS_THREAD_RUNNING || host_current_thread->wait_channel)
+        return -1;
+    host_current_thread->wait_channel = wait_channel;
+    __atomic_store_n(&host_current_thread->state, PROS_THREAD_BLOCKED,
+                     __ATOMIC_RELEASE);
     return 0;
 }
 
 int thread_wake(struct pros_thread *thread)
 {
-    return thread ? -1 : 0;
+    if (!thread)
+        return -1;
+    child_wait_last_woken = thread;
+    atomic_fetch_add_explicit(&child_wait_wake_calls, 1u, memory_order_relaxed);
+    return 0;
 }
 
 static _Atomic int claim_result;
@@ -421,6 +440,81 @@ int main(void)
     if (setup_parent() != 0) {
         fprintf(stderr, "process registry setup failed\n");
         return 1;
+    }
+
+    /* Runtime WAIT admission: validate caller identity, policy, exclusive
+     * waiter ownership, child completion detachment and wake delivery. */
+    {
+        struct pros_process child_wait;
+        struct pros_thread waiter = {0};
+        struct pros_thread competing_waiter = {0};
+        uint64_t saved_policy = parent_process.syscall_policy;
+        uint8_t blocked = 0u;
+        int32_t wait_exit = -1;
+
+        if (setup_child(&child_wait, 2010u) != 0)
+            return 1;
+        process_set_current(&parent_process);
+        waiter.process = &parent_process;
+        atomic_store_explicit(&waiter.state, PROS_THREAD_RUNNING,
+                              memory_order_release);
+        host_current_thread = &waiter;
+
+        parent_process.syscall_policy &=
+            ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT);
+        if (process_wait_block_current(&parent_process, 2010u, &waiter,
+                                       &wait_exit, &blocked) == 0 || blocked != 0u)
+            return 1;
+        parent_process.syscall_policy = saved_policy |
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT);
+
+        waiter.blocked_object = (struct pros_object *)(uintptr_t)0x1u;
+        if (process_wait_block_current(&parent_process, 2010u, &waiter,
+                                       &wait_exit, &blocked) == 0 ||
+            child_wait.waiter_thread != 0)
+            return 1;
+        waiter.blocked_object = 0;
+
+        competing_waiter.process = &parent_process;
+        atomic_store_explicit(&competing_waiter.state, PROS_THREAD_RUNNING,
+                              memory_order_release);
+        if (process_wait_block_current(&parent_process, 2010u,
+                                       &competing_waiter, &wait_exit,
+                                       &blocked) == 0 ||
+            child_wait.waiter_thread != 0)
+            return 1;
+
+        if (process_wait_block_current(&parent_process, 2010u, &waiter,
+                                       &wait_exit, &blocked) != 0 ||
+            blocked != 1u || child_wait.waiter_thread != &waiter ||
+            waiter.blocked_syscall != PROSENJIT_SYS_PROCESS_WAIT ||
+            atomic_load_explicit(&waiter.blocked_wait_kind,
+                                 memory_order_acquire) != PROS_THREAD_WAIT_CHILD ||
+            waiter.wait_channel != &child_wait ||
+            atomic_load_explicit(&waiter.state, memory_order_acquire) !=
+                PROS_THREAD_BLOCKED)
+            return 1;
+
+        blocked = 0u;
+        if (process_wait_block_current(&parent_process, 2010u, &waiter,
+                                       &wait_exit, &blocked) == 0 ||
+            blocked != 0u || child_wait.waiter_thread != &waiter)
+            return 1;
+
+        atomic_store_explicit(&child_wait_wake_calls, 0u, memory_order_release);
+        child_wait_last_woken = 0;
+        if (process_exit(&child_wait, 75) != 0 ||
+            process_state(&child_wait) != PROS_PROCESS_ZOMBIE ||
+            child_wait.waiter_thread != 0 ||
+            atomic_load_explicit(&child_wait_wake_calls, memory_order_acquire) != 1u ||
+            child_wait_last_woken != &waiter)
+            return 1;
+        if (process_wait(&parent_process, 2010u, &wait_exit) != 0 ||
+            wait_exit != 75)
+            return 1;
+
+        host_current_thread = 0;
+        process_set_current(0);
     }
 
     /* Published native root ownership survives exit until the child is reaped. */
@@ -933,12 +1027,12 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    /* The fixture has fifteen successful process teardowns, including
-     * the five execution-lifecycle ordering/rollback cases. The injected
-     * thread-reap failure is retried once, so reap is +1. */
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 15u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 16u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 15u) {
+    /* The fixture has sixteen successful process teardowns, including the
+     * runtime WAIT case and five execution-lifecycle ordering/rollback cases.
+     * The injected thread-reap failure is retried once, so reap is +1. */
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 16u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 17u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 16u) {
         fprintf(stderr,
                 "resource teardown accounting mismatch: terminate=%u reap=%u destroy=%u\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
