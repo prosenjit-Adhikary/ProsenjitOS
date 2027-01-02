@@ -954,18 +954,17 @@ int pros_ata_pio_resolve_edd3_legacy(
     return PROS_ATA_OK;
 }
 
-int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
-                              uint16_t io_base, uint8_t drive)
+int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
+                          uint16_t io_base, uint16_t ctrl_base,
+                          uint8_t drive)
 {
-    uint16_t ctrl_base;
     int rc;
-    if (!ata)
+    if (!ata || io_base == 0u || ctrl_base == 0u || drive > 1u ||
+        io_base > 0xFFF8u || ctrl_base > 0xFFFCu ||
+        (io_base < ctrl_base + 4u && ctrl_base < io_base + 8u))
         return PROS_ATA_EINVAL;
-    rc = ata_legacy_port_pair(io_base, drive, &ctrl_base);
-    if (rc != PROS_ATA_OK)
-        return rc;
 
-    /* Probe always selects native port I/O; injected ops are test-only. */
+    /* The channel lock serializes master/slave task-file access. */
     ata->io_ops = 0;
     ata->io_context = 0;
     ata->io_base = io_base;
@@ -980,13 +979,24 @@ int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                            ata_read, ata_write, ata);
     if (rc != PROS_BLOCK_OK)
         return PROS_ATA_EIO;
-
     rc = ata_identify(ata);
     if (rc != PROS_ATA_OK)
         return rc;
-
     return block_device_set_flush(&ata->block, ata_flush) == PROS_BLOCK_OK
         ? PROS_ATA_OK : PROS_ATA_EIO;
+}
+
+int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
+                              uint16_t io_base, uint8_t drive)
+{
+    uint16_t ctrl_base;
+    int rc;
+    if (!ata)
+        return PROS_ATA_EINVAL;
+    rc = ata_legacy_port_pair(io_base, drive, &ctrl_base);
+    if (rc != PROS_ATA_OK)
+        return rc;
+    return pros_ata_pio_probe_at(ata, io_base, ctrl_base, drive);
 }
 
 int pros_ata_pio_probe(struct pros_ata_pio *ata)

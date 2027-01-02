@@ -3384,7 +3384,6 @@ static void kernel_probe_ahci_inventory(
     serial_hex64(rejected);
     serial_write("\n");
 }
-
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
