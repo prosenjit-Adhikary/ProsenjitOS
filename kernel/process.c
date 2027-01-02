@@ -2730,6 +2730,7 @@ int process_spawn_path(struct pros_process *parent,
     goto out;
 
 cleanup:
+    pros_app_authorization_clear(&app_authorization);
     if (load_started) {
         if (process_exec_load_finish(&slot->process, 0) != 0)
             (void)process_exec_load_poison(&slot->process);
