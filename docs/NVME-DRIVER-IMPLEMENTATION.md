@@ -10,7 +10,7 @@ currently provides:
 - Namespace Identify geometry validation, including NSZE/NCAP/NUSE ordering,
   zero-based LBA format selection, and logical-block-size decoding.
 - A checked PRP transfer-page planner for controller page sizes from 4 KiB to
-  64 KiB, including unaligned PRP1 offsets and arithmetic-overflow rejection.
+  128 MiB, including unaligned PRP1 offsets and arithmetic-overflow rejection.
 - Checked SQ/CQ doorbell offset calculation using CAP.DSTRD.
 
 The current namespace admission slice deliberately accepts metadata-free LBA
