@@ -8,6 +8,7 @@ from pathlib import Path
 
 syscall = Path("kernel/syscall.c").read_text(encoding="utf-8")
 abi = Path("include/abi/process.h").read_text(encoding="utf-8")
+syscall_abi = Path("include/abi/syscall.h").read_text(encoding="utf-8")
 
 
 def require(source: str, fragment: str, label: str) -> None:
@@ -153,6 +154,10 @@ require(boot_entry, "mov rdi, 0x00007FFFFFFFFFF0",
         "unmapped SPAWN request pointer")
 require(boot_entry, "cmp rax, -15                 ; PROSENJIT_SYSCALL_EACCES",
         "fail-closed SPAWN range rejection")
+require(syscall_abi, "#define PROSENJIT_SYSCALL_EACCES     0xFFFFFFFFFFFFFFF1ULL",
+        "EACCES ABI errno value")
+require(syscall, "registers[0] = PROSENJIT_SYSCALL_EACCES;",
+        "SPAWN invalid-range errno mapping")
 require(kernel_source,
         "init_process.syscall_policy |=\n        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);",
         "test-only SPAWN syscall admission")
