@@ -17,6 +17,7 @@
 
 extern int kernel_usb_hid_poll(void);
 #include "vfs.h"
+#include "prosenjitfs.h"
 #include "file_object.h"
 #include "directory_object.h"
 #include "../include/abi/syscall.h"
@@ -1092,6 +1093,25 @@ ipc_receive_retry:
                 rc = process_unlink(process, path);
             else
                 rc = process_rmdir(process, path);
+            if (registers[0] == PROSENJIT_SYS_MKDIR &&
+                rc != PROS_VFS_OK) {
+                uint32_t mkdir_stage = 0u, tx_stage = 0u, tx_count = 0u;
+                int mkdir_rc = 0;
+                (void)prosenjitfs_mkdir_diag_get(
+                    &mkdir_stage, &mkdir_rc, &tx_stage, &tx_count);
+                syscall_serial_write(
+                    "ProsenjitOS: CPL3 MKDIR diagnostic rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)rc);
+                syscall_serial_write("; PFS stage=");
+                syscall_serial_hex64(mkdir_stage);
+                syscall_serial_write("; PFS rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)mkdir_rc);
+                syscall_serial_write("; TX stage=");
+                syscall_serial_hex64(tx_stage);
+                syscall_serial_write("; TX count=");
+                syscall_serial_hex64(tx_count);
+                syscall_serial_write("\\n");
+            }
             (void)object_release(&process->object);
             registers[0] = rc == PROS_VFS_OK
                 ? PROSENJIT_SYSCALL_OK : syscall_map_vfs_error(rc);
