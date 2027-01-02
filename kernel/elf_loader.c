@@ -769,7 +769,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
      * caller-supplied stack addresses.
      */
     if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
-        rollback_user_pages(process, start, end);
+        if (rollback_user_pages(process, start, end) != 0)
+            return PROS_ELF_EROLLBACK;
         return PROS_ELF_ECONFLICT;
     }
     {
