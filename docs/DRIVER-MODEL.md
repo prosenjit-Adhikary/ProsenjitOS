@@ -157,9 +157,18 @@ transition/active-callback reservations. Concurrent transmit callbacks are
 serialized; stop/unregister return EBUSY while a callback is active. The opaque
 driver context remains driver-owned and must outlive registration.
 
-This registry does not create a physical Ethernet adapter. A production NIC,
-interrupt/RX queue, DMA ownership and hardware-backed packet acceptance remain
-open work.
+The registry provides a bounded registry-owned Ethernet RX queue. Hardware
+drivers submit complete Ethernet frames through `pros_netdev_receive()`, which
+copies the frame before returning; a network worker can drain frames through
+`pros_netdev_dequeue()`. Frames are bounded to 14..1518 bytes. Queue overflow
+returns ENOSPC and increments `rx_dropped`; an undersized dequeue buffer returns
+the required length without consuming the frame. A successful stop or
+unregister drops any queued frames and accounts them before device state is
+cleared.
+
+This is only the RX-ingress foundation. It does not create a physical Ethernet
+adapter, DMA descriptor ring, RX interrupt/polling driver, Ethernet protocol
+dispatch worker, or hardware-backed packet acceptance.
 
 ## Security boundary
 

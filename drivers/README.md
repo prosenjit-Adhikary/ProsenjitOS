@@ -70,11 +70,15 @@ arbitrary driver internals, callbacks, interrupt handlers, MMIO or DMA buffers
 automatically SMP-safe. Callback code and opaque bus/driver contexts still
 require their owning modules to remain resident.
 
-The generic network-device registry also serializes metadata with a ticket lock,
-copies interface names and callback tables, exposes value snapshots instead of
-borrowed slot pointers, and reserves start/stop/transmit callbacks outside the
-lock. Stop/unregister fail with EBUSY while a transmit callback is in flight.
-This is a lifecycle-safe network backend primitive, not a physical NIC driver.
+The generic network-device registry serializes metadata with a ticket
+lock, copies interface names and callback tables, exposes value snapshots, and
+reserves start/stop/transmit callbacks outside the lock. It now provides a
+bounded registry-owned Ethernet RX queue: drivers submit copied frames with
+`pros_netdev_receive()`, and a network worker can drain them with
+`pros_netdev_dequeue()`. Queue overflow is reported and counted, undersized
+dequeue buffers leave the frame queued, and successful stop/unregister drops
+remaining queued frames with accounting. This is a receive-ingress foundation,
+not a physical NIC driver or a complete network stack binding.
 
 ## Remaining hardware and platform work
 

@@ -11,6 +11,8 @@
 #define TX_THREADS 4u
 #define TX_PER_THREAD 1500u
 #define FRAME_BYTES 64u
+#define RX_THREADS 4u
+#define RX_PER_THREAD 1200u
 
 struct net_context {
     pthread_mutex_t mutex;
@@ -83,6 +85,14 @@ struct tx_thread_args {
     atomic_uint *failures;
 };
 
+struct rx_thread_args {
+    uint32_t id;
+    atomic_uint *accepted;
+    atomic_uint *rejected;
+    atomic_uint *finished;
+    atomic_uint *failures;
+};
+
 static void *tx_worker(void *opaque)
 {
     struct tx_thread_args *args = (struct tx_thread_args *)opaque;
@@ -117,6 +127,67 @@ static void *blocking_tx_worker(void *opaque)
     return 0;
 }
 
+static void *rx_producer_worker(void *opaque)
+{
+    struct rx_thread_args *args = (struct rx_thread_args *)opaque;
+    uint8_t frame[FRAME_BYTES];
+    for (uint32_t n = 0u; n < RX_PER_THREAD; ++n) {
+        for (uint32_t i = 0u; i < FRAME_BYTES; ++i)
+            frame[i] = (uint8_t)(args->id + n + i);
+        {
+            int rc = pros_netdev_receive(args->id, frame, sizeof(frame));
+            if (rc == PROS_NETDEV_OK)
+                atomic_fetch_add_explicit(args->accepted, 1u,
+                                          memory_order_relaxed);
+            else if (rc == PROS_NETDEV_ENOSPC)
+                atomic_fetch_add_explicit(args->rejected, 1u,
+                                          memory_order_relaxed);
+            else
+                atomic_fetch_add_explicit(args->failures, 1u,
+                                          memory_order_relaxed);
+        }
+    }
+    atomic_fetch_add_explicit(args->finished, 1u, memory_order_release);
+    return 0;
+}
+
+struct rx_consumer_args {
+    uint32_t id;
+    atomic_uint *accepted;
+    atomic_uint *finished;
+    atomic_uint *consumed;
+    atomic_uint *failures;
+};
+
+static void *rx_consumer_worker(void *opaque)
+{
+    struct rx_consumer_args *args = (struct rx_consumer_args *)opaque;
+    uint8_t frame[FRAME_BYTES];
+    for (;;) {
+        uint32_t length = 0u;
+        int rc = pros_netdev_dequeue(args->id, frame, sizeof(frame), &length);
+        if (rc == PROS_NETDEV_OK) {
+            if (length != FRAME_BYTES)
+                atomic_fetch_add_explicit(args->failures, 1u,
+                                          memory_order_relaxed);
+            atomic_fetch_add_explicit(args->consumed, 1u,
+                                      memory_order_relaxed);
+            continue;
+        }
+        if (rc != PROS_NETDEV_ENOENT) {
+            atomic_fetch_add_explicit(args->failures, 1u,
+                                      memory_order_relaxed);
+            return 0;
+        }
+        if (atomic_load_explicit(args->finished, memory_order_acquire) ==
+                RX_THREADS &&
+            atomic_load_explicit(args->consumed, memory_order_relaxed) >=
+                atomic_load_explicit(args->accepted, memory_order_acquire))
+            return 0;
+        sched_yield();
+    }
+}
+
 int main(void)
 {
     struct net_context ctx = {0};
@@ -131,8 +202,20 @@ int main(void)
     pthread_t workers[TX_THREADS];
     atomic_uint successes = 0u;
     atomic_uint failures = 0u;
+    atomic_uint rx_accepted = 0u;
+    atomic_uint rx_rejected = 0u;
+    atomic_uint rx_finished = 0u;
+    atomic_uint rx_consumed = 0u;
+    atomic_uint rx_failures = 0u;
+    struct rx_thread_args rx_args;
+    struct rx_consumer_args rx_consumer_args;
+    pthread_t rx_workers[RX_THREADS];
+    pthread_t rx_consumer;
     struct tx_thread_args blocking_args;
     struct tx_thread_args worker_args;
+    uint8_t rx_frame[FRAME_BYTES];
+    uint8_t rx_out[FRAME_BYTES];
+    uint32_t rx_length = 0u;
 
     if (pthread_mutex_init(&ctx.mutex, 0) != 0 ||
         pthread_cond_init(&ctx.condition, 0) != 0)
@@ -153,9 +236,55 @@ int main(void)
     if (pros_netdev_get_info(device.id, &info) != PROS_NETDEV_OK ||
         strcmp(info.name, "owned-eth") != 0 || info.id != device.id)
         return 4;
+    /* RX admission remains closed until the hardware start callback succeeds. */
+    if (pros_netdev_receive(device.id, frame, FRAME_BYTES) !=
+            PROS_NETDEV_EPERM) return 18;
     if (pros_netdev_start(device.id) != PROS_NETDEV_OK ||
         atomic_load_explicit(&ctx.starts, memory_order_relaxed) != 1u)
         return 5;
+    if (pros_netdev_receive(device.id, frame, 13u) != PROS_NETDEV_EBOUNDS ||
+        pros_netdev_receive(device.id, frame,
+                            PROS_NETDEV_RX_FRAME_MAX + 1u) !=
+            PROS_NETDEV_EBOUNDS)
+        return 30;
+
+    for (uint32_t i = 0u; i < FRAME_BYTES; ++i)
+        rx_frame[i] = (uint8_t)(i ^ 0xA5u);
+    if (pros_netdev_receive(device.id, rx_frame, FRAME_BYTES) !=
+        PROS_NETDEV_OK)
+        return 31;
+    if (pros_netdev_dequeue(device.id, rx_out, FRAME_BYTES - 1u,
+                            &rx_length) != PROS_NETDEV_EBOUNDS ||
+        rx_length != FRAME_BYTES)
+        return 19;
+    rx_frame[0] ^= 0xFFu;
+    if (pros_netdev_dequeue(device.id, rx_out, FRAME_BYTES,
+                            &rx_length) != PROS_NETDEV_OK ||
+        rx_length != FRAME_BYTES)
+        return 20;
+    for (uint32_t i = 0u; i < FRAME_BYTES; ++i)
+        if (rx_out[i] != (uint8_t)(i ^ 0xA5u))
+            return 21;
+
+    /* Queue overflow is bounded, reported and reflected in rx_dropped. */
+    for (uint32_t n = 0u; n < PROS_NETDEV_RX_QUEUE_MAX; ++n) {
+        rx_frame[0] = (uint8_t)n;
+        if (pros_netdev_receive(device.id, rx_frame, FRAME_BYTES) !=
+            PROS_NETDEV_OK)
+            return 22;
+    }
+    if (pros_netdev_receive(device.id, rx_frame, FRAME_BYTES) !=
+        PROS_NETDEV_ENOSPC)
+        return 23;
+    for (uint32_t n = 0u; n < PROS_NETDEV_RX_QUEUE_MAX; ++n) {
+        if (pros_netdev_dequeue(device.id, rx_out, FRAME_BYTES,
+                                &rx_length) != PROS_NETDEV_OK ||
+            rx_length != FRAME_BYTES || rx_out[0] != (uint8_t)n)
+            return 24;
+    }
+    if (pros_netdev_dequeue(device.id, rx_out, FRAME_BYTES,
+                            &rx_length) != PROS_NETDEV_ENOENT)
+        return 25;
 
     duplicate.name = "owned-eth";
     duplicate.ctx = &ctx;
@@ -207,22 +336,56 @@ int main(void)
     if (atomic_load_explicit(&failures, memory_order_relaxed) != 0u)
         return 14;
 
+    rx_args = (struct rx_thread_args) {
+        device.id, &rx_accepted, &rx_rejected, &rx_finished, &rx_failures
+    };
+    rx_consumer_args = (struct rx_consumer_args) {
+        device.id, &rx_accepted, &rx_finished, &rx_consumed, &rx_failures
+    };
+    if (pthread_create(&rx_consumer, 0, rx_consumer_worker,
+                       &rx_consumer_args) != 0)
+        return 26;
+    for (uint32_t i = 0u; i < RX_THREADS; ++i) {
+        if (pthread_create(&rx_workers[i], 0, rx_producer_worker,
+                           &rx_args) != 0)
+            return 27;
+    }
+    for (uint32_t i = 0u; i < RX_THREADS; ++i)
+        if (pthread_join(rx_workers[i], 0) != 0)
+            return 28;
+    if (pthread_join(rx_consumer, 0) != 0 ||
+        atomic_load_explicit(&rx_failures, memory_order_relaxed) != 0u ||
+        atomic_load_explicit(&rx_consumed, memory_order_relaxed) !=
+            atomic_load_explicit(&rx_accepted, memory_order_relaxed) ||
+        atomic_load_explicit(&rx_accepted, memory_order_relaxed) +
+            atomic_load_explicit(&rx_rejected, memory_order_relaxed) !=
+            RX_THREADS * RX_PER_THREAD)
+        return 29;
+
     if (pros_netdev_get_stats(device.id, &stats) != PROS_NETDEV_OK)
         return 15;
     {
         uint64_t expected_packets =
             1u + atomic_load_explicit(&successes, memory_order_relaxed);
+        uint64_t accepted_rx =
+            1u + PROS_NETDEV_RX_QUEUE_MAX +
+            atomic_load_explicit(&rx_accepted, memory_order_relaxed);
+        uint64_t rejected_rx =
+            1u + atomic_load_explicit(&rx_rejected, memory_order_relaxed);
         if (stats.tx_packets != expected_packets ||
             stats.tx_bytes != stats.tx_packets * FRAME_BYTES ||
             stats.tx_errors != 0u ||
             stats.tx_packets != atomic_load_explicit(&ctx.transmissions,
-                                                      memory_order_relaxed)) {
+                                                      memory_order_relaxed) ||
+            stats.rx_packets != accepted_rx ||
+            stats.rx_bytes != accepted_rx * FRAME_BYTES ||
+            stats.rx_dropped != rejected_rx) {
             fprintf(stderr,
-                    "netdev stats mismatch: packets=%llu expected=%llu bytes=%llu errors=%llu callbacks=%u\\n",
+                    "netdev stats mismatch: tx=%llu expected=%llu rx=%llu dropped=%llu callbacks=%u\\n",
                     (unsigned long long)stats.tx_packets,
                     (unsigned long long)expected_packets,
-                    (unsigned long long)stats.tx_bytes,
-                    (unsigned long long)stats.tx_errors,
+                    (unsigned long long)stats.rx_packets,
+                    (unsigned long long)stats.rx_dropped,
                     atomic_load_explicit(&ctx.transmissions, memory_order_relaxed));
             return 16;
         }
@@ -238,6 +401,6 @@ int main(void)
 
     pthread_cond_destroy(&ctx.condition);
     pthread_mutex_destroy(&ctx.mutex);
-    puts("SMP-safe network-device registry tests passed: owned descriptors, callback reservation, re-entry, teardown exclusion and concurrent transmit accounting");
+    puts("SMP-safe network-device registry tests passed: TX lifecycle, copied RX queue, overflow/drop accounting, bounded dequeue and concurrent RX producers/consumer");
     return 0;
 }

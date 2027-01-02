@@ -9,9 +9,13 @@
 #define PROS_NETDEV_ENODEV  -3
 #define PROS_NETDEV_EPERM   -4
 #define PROS_NETDEV_EBUSY   -5
+#define PROS_NETDEV_EBOUNDS -6
+#define PROS_NETDEV_ENOENT  -7
 
 #define PROS_NETDEV_MAX 8u
 #define PROS_NETDEV_NAME_MAX 31u
+#define PROS_NETDEV_RX_QUEUE_MAX 8u
+#define PROS_NETDEV_RX_FRAME_MAX 1518u
 
 struct pros_netdev_stats {
     uint64_t rx_packets;
@@ -20,6 +24,7 @@ struct pros_netdev_stats {
     uint64_t tx_bytes;
     uint64_t rx_errors;
     uint64_t tx_errors;
+    uint64_t rx_dropped;
 };
 
 struct pros_netdev_ops {
@@ -59,6 +64,18 @@ int pros_netdev_get_info(uint32_t id, struct pros_netdev_info *);
 int pros_netdev_start(uint32_t id);
 int pros_netdev_stop(uint32_t id);
 int pros_netdev_transmit(uint32_t id, const void *frame, uint32_t length);
+/*
+ * Copy one complete Ethernet frame into the registry-owned bounded RX queue.
+ * ENOSPC means the frame was not accepted. Frames are limited to 1518 bytes.
+ * Drivers must not retain a pointer to the caller's buffer.
+ */
+int pros_netdev_receive(uint32_t id, const void *frame, uint32_t length);
+/*
+ * Dequeue one copied RX frame. EBOUNDS leaves the frame queued so the caller
+ * can retry with a sufficiently large buffer; ENOENT means the queue is empty.
+ */
+int pros_netdev_dequeue(uint32_t id, void *frame, uint32_t capacity,
+                       uint32_t *length_out);
 int pros_netdev_get_stats(uint32_t id, struct pros_netdev_stats *);
 int pros_netdev_selftest(void);
 

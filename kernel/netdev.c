@@ -10,6 +10,11 @@ enum pros_netdev_state {
     PROS_NETDEV_STATE_STOPPING
 };
 
+struct pros_netdev_rx_frame {
+    uint16_t length;
+    uint8_t bytes[PROS_NETDEV_RX_FRAME_MAX];
+};
+
 struct pros_netdev_slot {
     uint32_t id;
     char name[PROS_NETDEV_NAME_MAX + 1u];
@@ -17,6 +22,10 @@ struct pros_netdev_slot {
     struct pros_netdev_ops ops;
     struct pros_netdev_stats stats;
     uint32_t active_callbacks;
+    struct pros_netdev_rx_frame rx_queue[PROS_NETDEV_RX_QUEUE_MAX];
+    uint32_t rx_head;
+    uint32_t rx_tail;
+    uint32_t rx_count;
     enum pros_netdev_state state;
     uint8_t used;
     uint8_t transmit_busy;
@@ -67,6 +76,27 @@ static int netdev_allocate_id_locked(uint32_t *id_out)
         }
     }
     return PROS_NETDEV_ENOSPC;
+}
+
+static void netdev_saturating_add(uint64_t *value, uint64_t amount)
+{
+    if (UINT64_MAX - *value < amount)
+        *value = UINT64_MAX;
+    else
+        *value += amount;
+}
+
+/* Called with netdev_lock held after the device has stopped accepting RX. */
+static void netdev_rx_discard_locked(struct pros_netdev_slot *slot)
+{
+    if (!slot)
+        return;
+    netdev_saturating_add(&slot->stats.rx_dropped, slot->rx_count);
+    for (uint32_t i = 0u; i < PROS_NETDEV_RX_QUEUE_MAX; ++i)
+        slot->rx_queue[i].length = 0u;
+    slot->rx_head = 0u;
+    slot->rx_tail = 0u;
+    slot->rx_count = 0u;
 }
 
 static void netdev_clear_slot(struct pros_netdev_slot *slot)
@@ -271,6 +301,8 @@ int pros_netdev_stop(uint32_t id)
             --slot->active_callbacks;
         slot->state = rc == PROS_NETDEV_OK ?
                       PROS_NETDEV_STATE_DOWN : PROS_NETDEV_STATE_RUNNING;
+        if (rc == PROS_NETDEV_OK)
+            netdev_rx_discard_locked(slot);
     }
     netdev_lock_release(flags);
     return rc;
@@ -317,6 +349,8 @@ int pros_netdev_unregister(uint32_t id)
             return rc;
         }
     }
+    /* Stop succeeded; count and discard frames still owned by the RX queue. */
+    netdev_rx_discard_locked(slot);
     netdev_clear_slot(slot);
     netdev_lock_release(flags);
     return PROS_NETDEV_OK;
@@ -377,6 +411,105 @@ int pros_netdev_transmit(uint32_t id, const void *frame, uint32_t length)
     return rc;
 }
 
+int pros_netdev_receive(uint32_t id, const void *frame, uint32_t length)
+{
+    struct pros_netdev_slot *slot;
+    uint64_t flags;
+
+    if (id == 0u || !frame)
+        return PROS_NETDEV_EINVAL;
+    if (length < 14u || length > PROS_NETDEV_RX_FRAME_MAX)
+        return PROS_NETDEV_EBOUNDS;
+
+    flags = netdev_lock_acquire();
+    slot = ready ? netdev_find_locked(id) : 0;
+    if (!slot) {
+        netdev_lock_release(flags);
+        return PROS_NETDEV_ENODEV;
+    }
+    if (slot->state != PROS_NETDEV_STATE_RUNNING) {
+        int rc = slot->state == PROS_NETDEV_STATE_STARTING ||
+                 slot->state == PROS_NETDEV_STATE_STOPPING ?
+                 PROS_NETDEV_EBUSY : PROS_NETDEV_EPERM;
+        netdev_lock_release(flags);
+        return rc;
+    }
+    if (slot->rx_count >= PROS_NETDEV_RX_QUEUE_MAX) {
+        netdev_saturating_add(&slot->stats.rx_dropped, 1u);
+        netdev_lock_release(flags);
+        return PROS_NETDEV_ENOSPC;
+    }
+
+    {
+        struct pros_netdev_rx_frame *entry = &slot->rx_queue[slot->rx_tail];
+        const uint8_t *source = (const uint8_t *)frame;
+        for (uint32_t i = 0u; i < length; ++i)
+            entry->bytes[i] = source[i];
+        entry->length = (uint16_t)length;
+        slot->rx_tail = (slot->rx_tail + 1u) % PROS_NETDEV_RX_QUEUE_MAX;
+        ++slot->rx_count;
+    }
+    netdev_saturating_add(&slot->stats.rx_packets, 1u);
+    netdev_saturating_add(&slot->stats.rx_bytes, length);
+    netdev_lock_release(flags);
+    return PROS_NETDEV_OK;
+}
+
+int pros_netdev_dequeue(uint32_t id, void *frame, uint32_t capacity,
+                        uint32_t *length_out)
+{
+    struct pros_netdev_slot *slot;
+    uint64_t flags;
+
+    if (length_out)
+        *length_out = 0u;
+    if (id == 0u || !frame || !length_out || capacity == 0u)
+        return PROS_NETDEV_EINVAL;
+
+    flags = netdev_lock_acquire();
+    slot = ready ? netdev_find_locked(id) : 0;
+    if (!slot) {
+        netdev_lock_release(flags);
+        return PROS_NETDEV_ENODEV;
+    }
+    if (slot->state != PROS_NETDEV_STATE_RUNNING) {
+        int rc = slot->state == PROS_NETDEV_STATE_STARTING ||
+                 slot->state == PROS_NETDEV_STATE_STOPPING ?
+                 PROS_NETDEV_EBUSY : PROS_NETDEV_EPERM;
+        netdev_lock_release(flags);
+        return rc;
+    }
+    if (slot->rx_count == 0u) {
+        netdev_lock_release(flags);
+        return PROS_NETDEV_ENOENT;
+    }
+
+    {
+        struct pros_netdev_rx_frame *entry = &slot->rx_queue[slot->rx_head];
+        uint32_t length = entry->length;
+        if (length == 0u || length > PROS_NETDEV_RX_FRAME_MAX) {
+            netdev_lock_release(flags);
+            return PROS_NETDEV_EBUSY;
+        }
+        if (capacity < length) {
+            *length_out = length;
+            netdev_lock_release(flags);
+            return PROS_NETDEV_EBOUNDS;
+        }
+        {
+            uint8_t *destination = (uint8_t *)frame;
+            for (uint32_t i = 0u; i < length; ++i)
+                destination[i] = entry->bytes[i];
+        }
+        entry->length = 0u;
+        slot->rx_head = (slot->rx_head + 1u) % PROS_NETDEV_RX_QUEUE_MAX;
+        --slot->rx_count;
+        *length_out = length;
+    }
+    netdev_lock_release(flags);
+    return PROS_NETDEV_OK;
+}
+
 int pros_netdev_get_stats(uint32_t id, struct pros_netdev_stats *stats)
 {
     struct pros_netdev_slot *slot;
@@ -423,7 +556,12 @@ int pros_netdev_selftest(void)
     };
     struct pros_netdev_info info;
     struct pros_netdev_stats stats;
+    uint8_t rx_frame[64];
+    uint8_t rx_out[64];
+    uint32_t rx_length = 0u;
 
+    for (uint32_t i = 0u; i < sizeof(rx_frame); ++i)
+        rx_frame[i] = (uint8_t)(i ^ 0x5Au);
     test_start_count = test_stop_count = test_tx_count = 0u;
     if (pros_netdev_init() != PROS_NETDEV_OK) return -1;
     if (pros_netdev_register(&device) != PROS_NETDEV_OK || device.id == 0u) return -2;
@@ -433,13 +571,61 @@ int pros_netdev_selftest(void)
         info.id != device.id || !info.registered || info.running ||
         info.transitioning || info.name[0] != 's') return -5;
     if (pros_netdev_transmit(device.id, frame, sizeof(frame)) != PROS_NETDEV_EPERM) return -6;
-    if (pros_netdev_start(device.id) != PROS_NETDEV_OK) return -7;
-    if (pros_netdev_transmit(device.id, frame, sizeof(frame)) != PROS_NETDEV_OK) return -8;
+    if (pros_netdev_receive(device.id, rx_frame, sizeof(rx_frame)) !=
+            PROS_NETDEV_EPERM) return -7;
+    if (pros_netdev_start(device.id) != PROS_NETDEV_OK) return -8;
+    if (pros_netdev_receive(device.id, rx_frame, 13u) != PROS_NETDEV_EBOUNDS ||
+        pros_netdev_receive(device.id, rx_frame,
+                            PROS_NETDEV_RX_FRAME_MAX + 1u) !=
+            PROS_NETDEV_EBOUNDS)
+        return -22;
+    if (pros_netdev_transmit(device.id, frame, sizeof(frame)) != PROS_NETDEV_OK) return -9;
+
+    /* The queue owns its copy; an undersized dequeue must not consume it. */
+    if (pros_netdev_receive(device.id, rx_frame, sizeof(rx_frame)) !=
+            PROS_NETDEV_OK) return -10;
+    rx_frame[0] ^= 0xFFu;
+    if (pros_netdev_dequeue(device.id, rx_out, sizeof(rx_out) - 1u,
+                            &rx_length) != PROS_NETDEV_EBOUNDS ||
+        rx_length != sizeof(rx_out)) return -11;
+    if (pros_netdev_dequeue(device.id, rx_out, sizeof(rx_out),
+                            &rx_length) != PROS_NETDEV_OK ||
+        rx_length != sizeof(rx_out)) return -12;
+    for (uint32_t i = 0u; i < sizeof(rx_out); ++i)
+        if (rx_out[i] != (uint8_t)(i ^ 0x5Au)) return -13;
+    if (pros_netdev_dequeue(device.id, rx_out, sizeof(rx_out),
+                            &rx_length) != PROS_NETDEV_ENOENT) return -14;
+
+    /* Overflow is bounded and accounted; all accepted frames remain ordered. */
+    for (uint32_t n = 0u; n < PROS_NETDEV_RX_QUEUE_MAX; ++n) {
+        rx_frame[0] = (uint8_t)n;
+        if (pros_netdev_receive(device.id, rx_frame, sizeof(rx_frame)) !=
+            PROS_NETDEV_OK) return -15;
+    }
+    if (pros_netdev_receive(device.id, rx_frame, sizeof(rx_frame)) !=
+            PROS_NETDEV_ENOSPC) return -16;
+    for (uint32_t n = 0u; n < PROS_NETDEV_RX_QUEUE_MAX; ++n) {
+        if (pros_netdev_dequeue(device.id, rx_out, sizeof(rx_out),
+                                &rx_length) != PROS_NETDEV_OK ||
+            rx_length != sizeof(rx_out) || rx_out[0] != (uint8_t)n)
+            return -17;
+    }
     if (pros_netdev_get_stats(device.id, &stats) != PROS_NETDEV_OK ||
-        stats.tx_packets != 1u || stats.tx_bytes != sizeof(frame)) return -9;
-    if (pros_netdev_stop(device.id) != PROS_NETDEV_OK) return -10;
-    if (test_start_count != 1u || test_stop_count != 1u || test_tx_count != 1u) return -11;
-    if (pros_netdev_unregister(device.id) != PROS_NETDEV_OK) return -12;
-    if (pros_netdev_get_info(device.id, &info) != PROS_NETDEV_ENODEV) return -13;
+        stats.tx_packets != 1u || stats.tx_bytes != sizeof(frame) ||
+        stats.rx_packets != 1u + PROS_NETDEV_RX_QUEUE_MAX ||
+        stats.rx_bytes != (1u + PROS_NETDEV_RX_QUEUE_MAX) * sizeof(rx_out) ||
+        stats.rx_dropped != 1u) return -18;
+
+    /* Successful stop drops and accounts frames still waiting in the queue. */
+    if (pros_netdev_receive(device.id, rx_frame, sizeof(rx_frame)) !=
+        PROS_NETDEV_OK)
+        return -19;
+    if (pros_netdev_stop(device.id) != PROS_NETDEV_OK) return -20;
+    if (pros_netdev_get_stats(device.id, &stats) != PROS_NETDEV_OK ||
+        stats.rx_dropped != 2u)
+        return -21;
+    if (test_start_count != 1u || test_stop_count != 1u || test_tx_count != 1u) return -23;
+    if (pros_netdev_unregister(device.id) != PROS_NETDEV_OK) return -24;
+    if (pros_netdev_get_info(device.id, &info) != PROS_NETDEV_ENODEV) return -25;
     return 0;
 }
