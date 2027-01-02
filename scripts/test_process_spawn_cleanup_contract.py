@@ -1,57 +1,155 @@
 #!/usr/bin/env python3
-"""Static contract for retryable pre-registration native-spawn cleanup."""
+"""Static contract for staged native process spawn, wait and exit safety."""
 from pathlib import Path
 
-source = Path("kernel/process.c").read_text(encoding="utf-8")
+process = Path("kernel/process.c").read_text(encoding="utf-8")
+thread = Path("kernel/thread.c").read_text(encoding="utf-8")
+thread_header = Path("kernel/include/thread.h").read_text(encoding="utf-8")
+syscall = Path("kernel/syscall.c").read_text(encoding="utf-8")
+syscall_abi = Path("include/abi/syscall.h").read_text(encoding="utf-8")
+process_header = Path("kernel/include/process.h").read_text(encoding="utf-8")
+kernel = Path("kernel/kernel.c").read_text(encoding="utf-8")
+app_manifest = Path("kernel/init_manifest.c").read_text(encoding="utf-8")
 
-# The VFS boundary must reject truncated and overlong manifest files before
-# reading the fixed-size canonical manifest buffer.
-spawn_start = source.index("int process_spawn_path(")
-manifest_open = source.index("slot->manifest_open = 1u;", spawn_start)
-manifest_read = source.index("while (total < sizeof(slot->manifest_bytes))", manifest_open)
-manifest_guard = source[manifest_open:manifest_read]
+
+def require(source: str, fragment: str, label: str) -> None:
+    if fragment not in source:
+        raise SystemExit(f"missing {label} contract: {fragment}")
+
+
+def ordered(source: str, fragments: tuple[str, ...], label: str) -> None:
+    positions = [source.find(fragment) for fragment in fragments]
+    if any(position < 0 for position in positions) or positions != sorted(positions):
+        raise SystemExit(f"invalid {label} ordering: {fragments}")
+
+
+# Spawn reads only a process-rooted executable handle, copies the complete file
+# into kernel-owned storage, checks for truncation/trailing bytes, verifies the
+# detached NATIVE_APP manifest and ELF before reserving a child PID.
+read_file_start = process.index("static int process_spawn_read_file(")
+read_file_end = process.index("static struct pros_process_spawn_slot *process_spawn_slot_reserve", read_file_start)
+read_file = process[read_file_start:read_file_end]
 for fragment in (
-    "!slot->manifest_file.vnode",
-    "slot->manifest_file.vnode->type != PROS_VFS_NODE_FILE",
-    "slot->manifest_file.vnode->size != PROS_APP_MANIFEST_BYTES",
-    "goto spawn_finish;",
+    "process_file_open(process, path, flags, &file)",
+    "file.vnode->type != PROS_VFS_NODE_FILE",
+    "file.vnode->size > maximum",
+    "vfs_file_read(&file, bytes + done, want, &got)",
+    "vfs_file_read(&file, &extra, 1u, &got)",
+    "got != 0u",
+    "vfs_file_close(&file)",
 ):
-    if fragment not in manifest_guard:
-        raise SystemExit(f"missing canonical manifest VFS guard: {fragment}")
-if not (manifest_guard.index("slot->manifest_file.vnode->size") <
-        manifest_guard.index("goto spawn_finish;")):
-    raise SystemExit("manifest size is not checked before fixed-buffer read")
-start = source.index("if (cleanup_mode == 3u && slot->process_initialized &&")
-end = source.index("\n    rc = process_spawn_close_files(slot);", start)
-body = source[start:end]
+    require(read_file, fragment, "bounded process-rooted executable read")
 
-required = [
-    "process_spawn_close_files(slot)",
-    "process_release_resources(&slot->process)",
-    "pros_ticket_lock_release(&process_registry_lock, flags)",
-    "vfs_exec_snapshot_release(&slot->image_snapshot)",
-    "slot->manifest_bytes",
-    "object_release(&slot->process.object)",
-    "flags = pros_ticket_lock_acquire(&process_registry_lock)",
-    "slot->cleanup_token == token",
-    "memset(slot, 0, sizeof(*slot))",
-]
-function_start = source.index("int process_spawn_cleanup_retry(")
-if "candidate->cleanup_busy = 1u" not in source[function_start:start]:
-    raise SystemExit("cleanup slot is not exclusively claimed before retry")
+spawn_start = process.index("int process_spawn_path(")
+spawn_end = process.index("\nint process_wait_block_current(", spawn_start)
+spawn = process[spawn_start:spawn_end]
+ordered(spawn, (
+    "process_spawn_read_file(parent, image_path",
+    "process_spawn_read_file(parent, manifest_path",
+    "pros_app_manifest_parse(",
+    "pros_app_manifest_verify(",
+    "pros_elf_validate(",
+    "process_spawn_slot_reserve(parent)",
+    "process_spawn_register_staged(slot, parent)",
+    "process_exec_load_begin(&slot->process)",
+    "pros_elf_load_with_args(",
+    "process_exec_load_finish(&slot->process",
+    "pros_app_manifest_admit(",
+    "thread_init_user(",
+    "process_thread_publish_begin(",
+    "spawn_staged, 0u",
+    "thread_enqueue(&slot->thread)",
+), "signed staged child construction/publication")
 
-for fragment in required:
-    if fragment not in body:
-        raise SystemExit(f"missing spawn cleanup contract fragment: {fragment}")
+# Unpublished children are invisible to PID lookup until the publication gate
+# is committed. PID reservations also conflict with ordinary process_create.
+lookup_start = process.index("static struct pros_process *process_lookup_locked(")
+lookup_end = process.index("\n}", lookup_start) + 2
+lookup = process[lookup_start:lookup_end]
+require(lookup, "spawn_staged", "hidden staged PID")
+require(process, "process_spawn_slots[i].pid == pid", "reserved PID collision")
 
-unlock = body.index("pros_ticket_lock_release(&process_registry_lock, flags)")
-snapshot = body.index("vfs_exec_snapshot_release(&slot->image_snapshot)")
-wipe = body.index("slot->manifest_bytes")
-finalize = body.index("object_release(&slot->process.object)")
-relock = body.index("flags = pros_ticket_lock_acquire(&process_registry_lock)")
-revalidate = body.index("slot->cleanup_token == token")
-clear = body.index("memset(slot, 0, sizeof(*slot))")
-if not (unlock < snapshot < wipe < finalize < relock < revalidate < clear):
-    raise SystemExit("spawn cleanup ownership/lock ordering is invalid")
+# Failed construction must either release its private slot or retain an
+# explicit retry token. A successful no-thread unregister clears the slot.
+cleanup_start = process.index("static int process_spawn_cleanup_slot(")
+cleanup_end = process.index("\nint process_spawn_cleanup_retry(", cleanup_start)
+cleanup = process[cleanup_start:cleanup_end]
+ordered(cleanup, (
+    "process_release_resources(child)",
+    "process_unregister_internal(child, 0)",
+    "process_spawn_slot_release_unregistered(slot)",
+), "spawn rollback ownership")
+retry_start = process.index("int process_spawn_cleanup_retry(")
+retry_end = process.index("\nstatic int process_spawn_mark_cleanup_pending(", retry_start)
+retry = process[retry_start:retry_end]
+require(retry, "candidate->cleanup_busy = 1u", "exclusive cleanup retry")
+require(retry, "candidate->cleanup_token == token", "unforgeable retry-token match")
 
-print("Native spawn cleanup contract passed (retry ownership, snapshot wipe, finalizer outside registry lock).")
+# Child WAIT uses a typed wait target. The scheduler must never cast a child
+# process pointer into an IPC channel.
+for fragment in (
+    "PROS_THREAD_WAIT_NONE = 0",
+    "PROS_THREAD_WAIT_IPC = 1",
+    "PROS_THREAD_WAIT_CHILD = 2",
+    "blocked_wait_kind",
+):
+    require(thread_header, fragment, "typed thread wait")
+require(process, "PROS_THREAD_WAIT_CHILD", "child waiter registration")
+require(thread, "wait_kind == PROS_THREAD_WAIT_CHILD", "child waiter cancellation")
+require(thread, "wait_kind == PROS_THREAD_WAIT_IPC", "IPC-only wake retry")
+require(thread, "ipc_channel_wake_one(", "IPC wake path")
+require(thread, "process_cancel_child_wait(prev)", "stale child waiter cancellation")
+require(thread, "thread_unblock_current(void)", "self-exit enqueue rollback")
+
+# Parent wait registration and child ZOMBIE publication are synchronized; an
+# early completion is deferred until a safe CPL3 frame exists.
+wait_start = process.index("int process_wait_block_current(")
+wait_end = process.index("\nvoid process_cancel_child_wait(", wait_start)
+wait = process[wait_start:wait_end]
+ordered(wait, (
+    "child->waiter_thread = thread",
+    "thread->blocked_syscall = PROSENJIT_SYS_PROCESS_WAIT",
+    "thread_block(child)",
+    "PROS_THREAD_WAIT_CHILD",
+), "child wait registration")
+require(process, "waiter_thread = 0", "waiter detachment on child exit/reap")
+require(thread, "wait_wake_pending", "deferred user-frame wake")
+
+# A user's own exit parks before the worker can start teardown. The worker is
+# initialized on the production boot path before the signed /init is started.
+exit_start = process.index("int process_request_user_exit(")
+exit_body = process[exit_start:]
+ordered(exit_body, (
+    "thread_block_current()",
+    "process_spawn_queue_exit(process, exit_code)",
+    "thread_unblock_current()",
+), "user exit queue/block ordering")
+require(process_header, "process_loader_worker_init(void)", "exit worker API")
+require(kernel, "process_loader_worker_init()", "production exit worker bootstrap")
+ordered(kernel, (
+    "process_loader_worker_init()",
+    "pros_init_start(&native_init_process",
+), "worker before native /init")
+
+# The syscall ABI is append-only and every new process syscall has a kernel
+# dispatch case with a bounded, copied spawn request.
+for number, name in (
+    (20, "PROCESS_SPAWN"),
+    (21, "PROCESS_WAIT"),
+    (22, "PROCESS_TERMINATE"),
+    (23, "PROCESS_SPAWN_CLEANUP_RETRY"),
+    (24, "PROCESS_EXIT"),
+):
+    require(syscall_abi, f"PROSENJIT_SYS_{name} = {number}", "stable process syscall number")
+    require(syscall, f"case PROSENJIT_SYS_{name}:", "process syscall dispatch")
+for fragment in (
+    "address_space_validate_user_range",
+    "copy_from_user(&process->address_space, allocation, user_request",
+    "PROSENJIT_PROCESS_SPAWN_REQUEST_MAX",
+    "syscall_spawn_string_valid",
+    "process_spawn_path(process,",
+):
+    require(syscall, fragment, "bounded pointer-free spawn request")
+require(app_manifest, "application_trust_key_lookup", "separate application trust domain")
+
+print("Native process lifecycle contract passed (signed spawn, staged publication, typed WAIT, retry cleanup, and syscall ABI).")
