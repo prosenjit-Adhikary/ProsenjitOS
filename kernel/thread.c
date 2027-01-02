@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include "thread.h"
+#include "../include/abi/syscall.h"
 #include "ap_cpu_prepare.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "segment_state.h"
@@ -1022,6 +1023,7 @@ static int thread_initialize(struct pros_thread *thread,
     atomic_init(&thread->wait_channel, NULL);
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    atomic_init(&thread->wait_wake_pending, 0u);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -1306,6 +1308,7 @@ int thread_terminate_process(struct pros_process *process) {
             terminated_current = 1;
         thread->state = PROS_THREAD_DEAD;
         thread->blocked_syscall = 0;
+        __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->next = 0;
@@ -1925,6 +1928,13 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         __atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind,
                          __ATOMIC_RELEASE);
 
+        /* Retry process WAIT if the child published ZOMBIE before this
+         * fresh CPL3 frame became safe to rewind and enqueue. */
+        if (frame_kind == PROS_INTERRUPT_FRAME_USER &&
+            __atomic_exchange_n(&prev->wait_wake_pending, 0u,
+                                __ATOMIC_ACQ_REL) != 0u)
+            (void)thread_wake(prev);
+
         /*
          * A sender may have queued a message while this thread's old frame
          * was invalidated but before this syscall-entry frame was saved.
@@ -2137,6 +2147,23 @@ int thread_block(void *wait_channel) {
     return 0;
 }
 
+int thread_block_current(void)
+{
+    if (!thread_scheduler_cpu_execution_allowed())
+        return -1;
+    uint64_t flags = thread_runq_lock_acquire();
+    struct pros_thread *current = thread_current_local();
+    if (!current || current->state != PROS_THREAD_RUNNING ||
+        current->wait_channel != 0 ||
+        __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) != 0) {
+        thread_runq_lock_release(flags);
+        return -1;
+    }
+    current->state = PROS_THREAD_BLOCKED;
+    thread_runq_lock_release(flags);
+    return 0;
+}
+
 int thread_wake(struct pros_thread *thread) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
@@ -2149,6 +2176,18 @@ int thread_wake(struct pros_thread *thread) {
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
          !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u)) {
+        /*
+         * Child exit can win the race after WAIT registration but before the
+         * interrupt entry frame has been copied into thread-owned storage.
+         * Record a deferred wake only for PROCESS_WAIT; IPC retains its own
+         * channel-queue retry protocol.
+         */
+        if (thread->blocked_syscall == PROSENJIT_SYS_PROCESS_WAIT &&
+            thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE) {
+            __atomic_store_n(&thread->wait_wake_pending, 1u, __ATOMIC_RELEASE);
+            thread_runq_lock_release(flags);
+            return 1;
+        }
         thread_runq_lock_release(flags);
         return -1;
     }
@@ -2170,6 +2209,7 @@ int thread_wake(struct pros_thread *thread) {
         return -1;
     }
     if (blocked_syscall != 0) thread->blocked_syscall = 0;
+    __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
     thread->wait_channel = 0;
     thread_runq_lock_release(flags);
 #ifndef PROSENJIT_HOST_TEST
