@@ -6,7 +6,7 @@ static void p32(uint8_t*p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>
 static void p64(uint8_t*p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8u*i));}
 #define T(x) do{if(!(x)){fprintf(stderr,"NVMe test failed line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void){
- struct pros_nvme_caps c;struct pros_nvme_controller_info ci;struct pros_nvme_namespace n;struct pros_nvme_command cmd;struct pros_nvme_completion cqe;struct pros_nvme_prp_plan p;struct pros_pci_device inv[4],found[2];uint32_t found_count=99u;uint8_t id[4096],ctrl[4096];uint64_t off;
+ struct pros_nvme_caps c;struct pros_nvme_controller_info ci;struct pros_nvme_namespace n;struct pros_nvme_command cmd;struct pros_nvme_completion cqe;struct pros_nvme_prp_plan p;uint64_t prp_list[1024];uint32_t list_pages=99u;struct pros_pci_device inv[4],found[2];uint32_t found_count=99u;uint8_t id[4096],ctrl[4096];uint64_t off;
  uint64_t cap=63u|(1ULL<<16)|(3ULL<<17)|(10ULL<<24)|(2ULL<<32)|(1ULL<<36)|(1ULL<<37);
  memset(inv,0,sizeof(inv));inv[0]=(struct pros_pci_device){.bus=0,.slot=1,.function=0,.vendor_id=0x8086,.device_id=0xF1A5,.class_code=1,.subclass=8,.prog_if=2,.header_type=0};
  inv[1]=(struct pros_pci_device){.bus=0,.slot=2,.function=0,.vendor_id=0x1234,.device_id=0x5678,.class_code=1,.subclass=6,.prog_if=1,.header_type=0};
@@ -46,6 +46,22 @@ int main(void){
  memset(id,0,sizeof(id));p64(id,1);p64(id+8,1);p16(id+128,8);id[130]=9;
  T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EUNSUPPORTED);
  T(pros_nvme_plan_prps(0x1FF0,8192,4096,&p)==0);T(p.first_page_offset==4080&&p.data_page_count==3&&p.prp_list_entries==2);
+ T(pros_nvme_prp_list_page_count(1u,4096u,&list_pages)==PROS_NVME_OK&&list_pages==0u);
+ T(pros_nvme_prp_list_page_count(2u,4096u,&list_pages)==PROS_NVME_OK&&list_pages==0u);
+ T(pros_nvme_prp_list_page_count(3u,4096u,&list_pages)==PROS_NVME_OK&&list_pages==1u);
+ T(pros_nvme_build_prp_list(0x1FF0u,3u,4096u,0x8000u,prp_list,1024u,&list_pages)==PROS_NVME_OK);
+ T(list_pages==1u&&prp_list[0]==0x2000u&&prp_list[1]==0x3000u);
+ T(pros_nvme_prp_list_page_count(514u,4096u,&list_pages)==PROS_NVME_OK&&list_pages==2u);
+ T(pros_nvme_build_prp_list(0x2000u,514u,4096u,0x8000u,prp_list,1024u,&list_pages)==PROS_NVME_OK);
+ T(list_pages==2u&&prp_list[0]==0x3000u&&prp_list[510]==0x202000u&&prp_list[511]==0x9000u&&prp_list[512]==0x203000u&&prp_list[513]==0x204000u);
+ T(pros_nvme_build_prp_list(UINT64_MAX-0x7FFu,3u,4096u,0x8000u,prp_list,1024u,&list_pages)==PROS_NVME_EOVERFLOW);
+ T(pros_nvme_build_io_command(&cmd,9u,2u,1u,0x123456789ULL,65536u,4096u,0x2000u,0x3000u)==PROS_NVME_OK);
+ T(cmd.command_dword0==(2u|(9u<<16))&&cmd.namespace_id==1u&&cmd.command_dword10==0x23456789u&&cmd.command_dword11==1u&&cmd.command_dword12==0xFFFFu);
+ T(pros_nvme_build_io_command(&cmd,10u,1u,1u,4u,1u,4096u,0x4000u,0u)==PROS_NVME_OK&&cmd.command_dword0==(1u|(10u<<16)));
+ T(pros_nvme_build_io_command(&cmd,11u,0u,1u,0u,0u,4096u,0u,0u)==PROS_NVME_OK&&cmd.command_dword0==(11u<<16));
+ T(pros_nvme_build_io_command(&cmd,1u,0u,1u,1u,0u,4096u,0u,0u)==PROS_NVME_EINVAL);
+ T(pros_nvme_build_io_command(&cmd,1u,2u,1u,0u,0u,4096u,0x1000u,0u)==PROS_NVME_EINVAL);
+ T(pros_nvme_build_io_command(&cmd,1u,3u,1u,0u,1u,4096u,0x1000u,0u)==PROS_NVME_EUNSUPPORTED);
  T(pros_nvme_plan_prps(0x2000,4096,4096,&p)==0&&p.data_page_count==1);
  T(pros_nvme_plan_prps(0x2000,0,4096,&p)==PROS_NVME_EINVAL);
  T(pros_nvme_plan_prps(0x2000,1,3000,&p)==PROS_NVME_EINVAL);
