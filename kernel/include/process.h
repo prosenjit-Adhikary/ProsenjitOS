@@ -201,6 +201,10 @@ int process_thread_attach_lock_user(struct pros_process *process,
 void process_thread_attach_unlock(uint64_t irq_flags);
 
 #if defined(PROS_PROCESS_TEST_HOOKS)
+void process_test_exit_worker_enable(void);
+int process_test_exit_queue_push(struct pros_process *process, int32_t exit_code);
+int process_test_exit_queue_pop(struct pros_process **process_out,
+                                int32_t *exit_code_out);
 uint64_t process_test_registry_lock(void);
 void process_test_registry_unlock(uint64_t irq_flags);
 uint32_t process_test_registry_lock_waiters(void);
