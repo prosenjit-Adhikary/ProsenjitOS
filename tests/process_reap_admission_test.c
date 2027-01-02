@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "process.h"
+#include "thread.h"
 #include "rootfs.h"
 #include "vfs.h"
 #include <string.h>
@@ -19,6 +20,22 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
+
+/*
+ * This host target links process.c without the production scheduler. The
+ * existing reap tests never register a child waiter, so these narrow stubs
+ * satisfy only the newly referenced scheduler symbols without simulating
+ * scheduler behavior or weakening the production implementation.
+ */
+struct pros_thread *thread_current(void)
+{
+    return 0;
+}
+
+int thread_wake(struct pros_thread *thread)
+{
+    return thread ? -1 : 0;
+}
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
