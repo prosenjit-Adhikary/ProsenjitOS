@@ -35,8 +35,12 @@ struct pros_ahci_hba_info {
     uint8_t function;
 };
 
-/* Exact PCI class match; no vendor-specific matching or mode switching. */
+/* Exact cached PCI class match; no vendor-specific matching or mode switching. */
 int pros_ahci_is_controller(const struct pros_pci_device *device);
+/* Revalidate live class/subclass/ProgIF and header-type config registers. */
+int pros_ahci_validate_live_identity(const struct pros_pci_device *device,
+                                     uint32_t live_class_word,
+                                     uint32_t live_header_word);
 
 /* Pure validation of the read-only HBA register snapshot. */
 int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
