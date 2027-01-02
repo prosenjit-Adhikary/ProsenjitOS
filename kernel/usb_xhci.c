@@ -2498,6 +2498,111 @@ static int xhci_release_unpublished_bulk_dma(struct pros_xhci_device_slot *slot)
     return failed ? PROS_USB_XHCI_EIO : PROS_USB_XHCI_OK;
 }
 
+static int xhci_release_unpublished_hid_dma(
+    struct pros_xhci_device_slot *slot)
+{
+    int failed = 0;
+    if (!slot)
+        return PROS_USB_XHCI_EINVAL;
+    if (slot->hid_report_dma.physical_address &&
+        pros_usb_dma_free(&slot->hid_report_dma) != PROS_USB_DMA_OK)
+        failed = 1;
+    if (slot->hid_in_ring_dma.physical_address &&
+        pros_usb_dma_free(&slot->hid_in_ring_dma) != PROS_USB_DMA_OK)
+        failed = 1;
+    if (slot->hid_report_dma.physical_address ||
+        slot->hid_in_ring_dma.physical_address)
+        return PROS_USB_XHCI_EIO;
+    slot->hid_in_ring = (struct pros_xhci_transfer_ring){0};
+    slot->hid_rings_allocated = 0u;
+    slot->hid_cleanup_pending = 0u;
+    return failed ? PROS_USB_XHCI_EIO : PROS_USB_XHCI_OK;
+}
+
+/* Allocate the HID interrupt ring and report buffer as one rollback-safe pair. */
+static int xhci_allocate_unpublished_hid_dma(
+    struct pros_xhci_device_slot *slot)
+{
+    int rc;
+    if (!slot || slot->hid_endpoint_configured ||
+        slot->hid_report_dma.physical_address != 0u ||
+        slot->hid_in_ring_dma.physical_address != 0u ||
+        slot->hid_rings_allocated)
+        return PROS_USB_XHCI_EINVAL;
+    if (slot->hid_cleanup_pending &&
+        xhci_release_unpublished_hid_dma(slot) != PROS_USB_XHCI_OK)
+        return PROS_USB_XHCI_EIO;
+
+    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
+                            PROSENJIT_PAGE_SIZE, &slot->hid_in_ring_dma);
+    if (rc != PROS_USB_DMA_OK)
+        goto fail;
+    rc = pros_usb_dma_alloc(slot->hid_max_packet_in,
+                            PROSENJIT_PAGE_SIZE, &slot->hid_report_dma);
+    if (rc != PROS_USB_DMA_OK)
+        goto fail;
+    rc = pros_xhci_transfer_ring_init(&slot->hid_in_ring,
+                                      &slot->hid_in_ring_dma, 256u);
+    if (rc != PROS_XHCI_RING_OK)
+        goto fail;
+    slot->hid_rings_allocated = 1u;
+    return PROS_USB_XHCI_OK;
+
+fail:
+    slot->hid_cleanup_pending = 1u;
+    if (xhci_release_unpublished_hid_dma(slot) != PROS_USB_XHCI_OK)
+        return PROS_USB_XHCI_EIO;
+    return PROS_USB_XHCI_EIO;
+}
+
+/* Convert USB interrupt bInterval to the xHCI endpoint-context interval. */
+static int xhci_hid_interval(uint8_t speed, uint8_t b_interval,
+                             uint8_t *interval_out)
+{
+    uint32_t microframes, exponent;
+    if (!interval_out || b_interval == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    if (speed == 3u) {
+        if (b_interval > 16u)
+            return PROS_USB_XHCI_EUNSUPPORTED;
+        *interval_out = (uint8_t)(b_interval - 1u);
+        return PROS_USB_XHCI_OK;
+    }
+    if (speed != 1u && speed != 2u)
+        return PROS_USB_XHCI_EUNSUPPORTED;
+    microframes = (uint32_t)b_interval * 8u;
+    exponent = 0u;
+    while (exponent < 10u &&
+           (1u << (exponent + 1u)) <= microframes)
+        ++exponent;
+    if (exponent < 3u)
+        exponent = 3u;
+    *interval_out = (uint8_t)exponent;
+    return PROS_USB_XHCI_OK;
+}
+
+static int xhci_hid_interval_selftest(void)
+{
+    uint8_t value = 0u;
+    if (xhci_hid_interval(3u, 1u, &value) != PROS_USB_XHCI_OK ||
+        value != 0u ||
+        xhci_hid_interval(3u, 16u, &value) != PROS_USB_XHCI_OK ||
+        value != 15u ||
+        xhci_hid_interval(2u, 1u, &value) != PROS_USB_XHCI_OK ||
+        value != 3u ||
+        xhci_hid_interval(2u, 2u, &value) != PROS_USB_XHCI_OK ||
+        value != 4u ||
+        xhci_hid_interval(1u, 255u, &value) != PROS_USB_XHCI_OK ||
+        value != 10u ||
+        xhci_hid_interval(3u, 17u, &value) !=
+            PROS_USB_XHCI_EUNSUPPORTED ||
+        xhci_hid_interval(4u, 1u, &value) !=
+            PROS_USB_XHCI_EUNSUPPORTED ||
+        xhci_hid_interval(2u, 0u, &value) != PROS_USB_XHCI_EINVAL)
+        return -1;
+    return PROS_USB_XHCI_OK;
+}
+
 /* Allocate every unpublished EP0 resource as one rollback-safe operation. */
 static int xhci_allocate_unpublished_slot_dma(
     struct pros_xhci_device_slot *slot,
@@ -3073,8 +3178,391 @@ int pros_xhci_configure_msc_interface(
     return rc;
 }
 
+static int xhci_bind_device_slot_owner(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    struct pros_xhci_device_slot *slot;
+
+    if (!controller || !resources || completion_polls == 0u ||
+        interrupter >= controller->capabilities.max_interrupters)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+    if (!slot->initialized || !slot->addressed)
+        return PROS_USB_XHCI_EINVAL;
+    if ((slot->controller && slot->controller != controller) ||
+        (slot->resources && slot->resources != resources))
+        return PROS_USB_XHCI_EIO;
+
+    /* HID-only devices need the same persistent owner links as MSC devices. */
+    slot->controller = controller;
+    slot->resources = resources;
+    slot->interrupter = interrupter;
+    slot->completion_polls = completion_polls;
+    return PROS_USB_XHCI_OK;
+}
+
+static int pros_xhci_configure_hid_interface_unlocked(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    static const uint8_t get_config_header[8] =
+        {0x80u, 6u, 0u, 2u, 0u, 0u, 9u, 0u};
+    struct pros_xhci_device_slot *slot;
+    struct pros_usb_hid_interface selected;
+    const uint8_t *descriptor;
+    uint8_t get_full_config[8] =
+        {0x80u, 6u, 0u, 2u, 0u, 0u, 0u, 0u};
+    uint8_t set_configuration[8] =
+        {0x00u, 9u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t set_protocol[8] =
+        {0x21u, 0x0Bu, 0u, 0u, 0u, 0u, 0u, 0u};
+    /* One 4-ms idle interval makes the host poll return even with no key press. */
+    uint8_t set_idle[8] =
+        {0x21u, 0x0Au, 0u, 1u, 0u, 0u, 0u, 0u};
+    uint32_t total_length;
+    int rc;
+
+    if (!controller || !resources ||
+        !resources->device_slot.initialized ||
+        !resources->device_slot.addressed ||
+        !resources->device_slot.device_descriptor_valid ||
+        resources->device_slot.hid_interface_valid)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, get_config_header, 9u, 1u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    descriptor = (const uint8_t *)slot->control_data.virtual_address;
+    if (descriptor[0] != 9u || descriptor[1] != 2u)
+        return PROS_USB_XHCI_EIO;
+    total_length = (uint32_t)descriptor[2] |
+                   ((uint32_t)descriptor[3] << 8);
+    if (total_length < 9u || total_length > slot->control_data.size)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    get_full_config[6] = (uint8_t)total_length;
+    get_full_config[7] = (uint8_t)(total_length >> 8);
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, get_full_config, total_length, 1u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    descriptor = (const uint8_t *)slot->control_data.virtual_address;
+    rc = pros_usb_hid_select_interface(descriptor, total_length, &selected);
+    if (rc != PROS_USB_DESC_OK)
+        return rc == PROS_USB_DESC_ENOTFOUND ||
+               rc == PROS_USB_DESC_EUNSUPPORTED ?
+               PROS_USB_XHCI_EUNSUPPORTED : PROS_USB_XHCI_EIO;
+
+    if (slot->msc_interface_valid) {
+        if (slot->msc_configuration_value != selected.configuration_value)
+            return PROS_USB_XHCI_EIO;
+    } else {
+        set_configuration[2] = selected.configuration_value;
+        rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+            interrupter, set_configuration, 0u, 0u, completion_polls);
+        if (rc != PROS_USB_XHCI_OK)
+            return rc;
+    }
+
+    set_protocol[4] = selected.interface_number;
+    set_idle[4] = selected.interface_number;
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, set_protocol, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, set_idle, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    rc = xhci_bind_device_slot_owner(controller, resources,
+                                     interrupter, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    slot->hid_interface_number = selected.interface_number;
+    slot->hid_endpoint_in = selected.endpoint_in;
+    slot->hid_configuration_value = selected.configuration_value;
+    slot->hid_interval = selected.interval;
+    slot->hid_protocol = (uint8_t)selected.protocol;
+    slot->hid_max_packet_in = selected.max_packet_in;
+    slot->hid_interface_valid = 1u;
+    slot->hid_decoder = (struct pros_usb_hid_decoder){0};
+    return PROS_USB_XHCI_OK;
+}
+
+int pros_xhci_configure_hid_interface(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    int rc;
+    if (!resources)
+        return PROS_USB_XHCI_EINVAL;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EIO;
+    rc = pros_xhci_configure_hid_interface_unlocked(controller, resources,
+        interrupter, completion_polls);
+    xhci_event_unlock(resources);
+    return rc;
+}
+
+
 
 #define XHCI_TRB_TYPE_CONFIGURE_ENDPOINT 12u
+
+static int pros_xhci_configure_hid_endpoint_unlocked(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    struct pros_xhci_device_slot *slot;
+    uint64_t context_size, input_required, output_required;
+    uint64_t op, doorbell, iman, expected_command, event_address;
+    uint32_t dci, current_max_dci, command, status, poll;
+    uint32_t *input_control, *slot_context, *ep_in;
+    uint8_t interval, event_type, completion_code, command_posted = 0u;
+    volatile uint8_t *bar;
+    struct pros_xhci_trb event;
+    int rc;
+
+    if (!controller || !resources || !controller->initialized ||
+        !controller->reset_complete || !controller->bar.virtual_address ||
+        !resources->initialized || !resources->hardware_referenced ||
+        !resources->command_ring.initialized ||
+        !resources->event_ring.initialized || !resources->erst.initialized ||
+        resources->command_ring.outstanding_count != 0u ||
+        interrupter >= controller->capabilities.max_interrupters ||
+        completion_polls == 0u || !resources->device_slot.initialized ||
+        !resources->device_slot.addressed ||
+        !resources->device_slot.device_descriptor_valid ||
+        !resources->device_slot.hid_interface_valid ||
+        resources->device_slot.hid_endpoint_configured ||
+        resources->device_slot.hid_io_poisoned)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+
+    if (!(slot->hid_endpoint_in & 0x80u) ||
+        (slot->hid_endpoint_in & 0x0Fu) == 0u ||
+        (slot->hid_endpoint_in & 0x70u) != 0u ||
+        slot->hid_max_packet_in == 0u ||
+        slot->hid_max_packet_in > 64u)
+        return PROS_USB_XHCI_EINVAL;
+    if (slot->speed == 2u && slot->hid_max_packet_in > 8u)
+        return PROS_USB_XHCI_EUNSUPPORTED;
+    rc = xhci_hid_interval(slot->speed, slot->hid_interval, &interval);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    dci = (uint32_t)(slot->hid_endpoint_in & 0x0Fu) * 2u + 1u;
+    if (dci > 31u)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    context_size = controller->capabilities.context_size_64 ? 64u : 32u;
+    input_required = context_size * 33u;
+    output_required = context_size * 32u;
+    if (!slot->input_context.virtual_address ||
+        slot->input_context.size < input_required ||
+        !slot->output_context.virtual_address ||
+        slot->output_context.size < output_required ||
+        ((uintptr_t)slot->input_context.virtual_address & 63u) != 0u ||
+        ((uintptr_t)slot->output_context.virtual_address & 63u) != 0u)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    rc = xhci_allocate_unpublished_hid_dma(slot);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    if (pros_usb_dma_sync_for_cpu(&slot->output_context, 0u,
+            slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+            PROS_USB_DMA_OK) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+
+    {
+        uint8_t *input = (uint8_t *)slot->input_context.virtual_address;
+        const uint8_t *output =
+            (const uint8_t *)slot->output_context.virtual_address;
+        for (uint64_t i = 0u; i < input_required; ++i)
+            input[i] = 0u;
+        for (uint64_t i = 0u; i < context_size; ++i)
+            input[context_size + i] = output[i];
+    }
+    input_control = (uint32_t *)(void *)slot->input_context.virtual_address;
+    slot_context = (uint32_t *)(void *)(
+        (uint8_t *)slot->input_context.virtual_address + context_size);
+    ep_in = (uint32_t *)(void *)(
+        (uint8_t *)slot->input_context.virtual_address +
+        (uint64_t)(dci + 1u) * context_size);
+    current_max_dci = (slot_context[0] >> 27) & 0x1Fu;
+    {
+        const uint32_t *output_ep = (const uint32_t *)(const void *)(
+            (const uint8_t *)slot->output_context.virtual_address +
+            (uint64_t)dci * context_size);
+        /* Never replace an endpoint context already owned by another interface. */
+        if ((output_ep[0] & 0x07u) != 0u) {
+            rc = PROS_USB_XHCI_EBUSY;
+            goto alloc_failed;
+        }
+    }
+    if (dci > current_max_dci)
+        slot_context[0] = (slot_context[0] & ~(0x1Fu << 27)) |
+                          (dci << 27);
+    input_control[1] = 1u | (1u << dci);
+
+    /* Interrupt-IN: CErr=3, endpoint type 7, service interval and packet size. */
+    ep_in[0] = (uint32_t)interval << 16;
+    ep_in[1] = (3u << 1) | (7u << 3) |
+               ((uint32_t)slot->hid_max_packet_in << 16);
+    ep_in[2] = (uint32_t)slot->hid_in_ring.physical_address | 1u;
+    ep_in[3] = (uint32_t)(slot->hid_in_ring.physical_address >> 32);
+    ep_in[4] = slot->hid_max_packet_in;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    slot->hid_rings_allocated = 1u;
+
+    op = controller->capabilities.operational_offset;
+    doorbell = controller->capabilities.doorbell_offset;
+    iman = (uint64_t)controller->capabilities.runtime_offset + 0x20u +
+           (uint64_t)interrupter * 0x20u;
+    if (!xhci_range_valid(op, 0x40u, controller->bar.size) ||
+        !xhci_range_valid(doorbell, 4u, controller->bar.size) ||
+        !xhci_range_valid(iman + 0x18u, 8u, controller->bar.size) ||
+        (op & 3u) != 0u || (doorbell & 3u) != 0u ||
+        (iman & 7u) != 0u || (controller->bar.virtual_address & 7u) != 0u) {
+        rc = PROS_USB_XHCI_EBOUNDS;
+        goto alloc_failed;
+    }
+    bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
+    command = xhci_read32(bar, (uint32_t)op);
+    status = xhci_read32(bar, (uint32_t)(op + 4u));
+    if ((command & XHCI_USBCMD_RUN) == 0u ||
+        (status & (XHCI_USBSTS_HCHALTED | XHCI_USBSTS_HCE)) != 0u ||
+        xhci_read32(bar, (uint32_t)(iman + 0x08u)) !=
+            resources->erst.entry_count) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+    rc = xhci_read_pci_command(&controller->pci, &status);
+    if (rc != PROS_PCI_OK || (status & (1u << 2)) == 0u) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+    if (pros_usb_dma_sync_for_device(&slot->output_context, 0u,
+            slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+            PROS_USB_DMA_OK ||
+        pros_usb_dma_sync_for_device(&slot->input_context, 0u,
+            slot->input_context.size, PROS_DMA_TO_DEVICE) !=
+            PROS_USB_DMA_OK) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+    rc = pros_xhci_command_ring_enqueue(&resources->command_ring,
+        slot->input_context.physical_address, 0u,
+        (XHCI_TRB_TYPE_CONFIGURE_ENDPOINT << PROS_XHCI_TRB_TYPE_SHIFT) |
+        ((uint32_t)slot->slot_id << XHCI_TRB_SLOT_ID_SHIFT),
+        &expected_command);
+    if (rc != PROS_XHCI_RING_OK) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+    command_posted = 1u;
+    if (xhci_sync_command_ring_for_device(resources) != PROS_USB_XHCI_OK) {
+        slot->hid_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    xhci_write32(bar, (uint32_t)doorbell, 0u);
+
+    for (poll = 0u; poll < completion_polls; ++poll) {
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
+                                          &event_address);
+        if (rc == PROS_XHCI_RING_EEMPTY) {
+            __asm__ volatile ("pause" ::: "memory");
+            continue;
+        }
+        if (rc != PROS_XHCI_RING_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (pros_xhci_event_type(&event, &event_type) != PROS_XHCI_RING_OK) {
+            (void)xhci_acknowledge_event_ring_owned(controller, resources, interrupter);
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (event_type == XHCI_TRB_TYPE_PORT_STATUS_CHANGE) {
+            rc = xhci_record_port_status_change(resources, controller, &event);
+            if (xhci_acknowledge_event_ring_owned(controller, resources, interrupter) !=
+                    PROS_USB_XHCI_OK || rc != PROS_USB_XHCI_OK) {
+                slot->hid_io_poisoned = 1u;
+                return PROS_USB_XHCI_EIO;
+            }
+            continue;
+        }
+        if (event_type != 33u) {
+            (void)xhci_acknowledge_event_ring_owned(controller, resources, interrupter);
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EUNSUPPORTED;
+        }
+        rc = pros_xhci_command_ring_handle_completion(
+            &resources->command_ring, &event, &completion_code);
+        if (xhci_acknowledge_event_ring_owned(controller, resources, interrupter) !=
+                PROS_USB_XHCI_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (rc != PROS_XHCI_RING_OK || event.parameter != expected_command ||
+            (uint8_t)(event.control >> XHCI_TRB_SLOT_ID_SHIFT) != slot->slot_id ||
+            completion_code != 1u) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (pros_usb_dma_sync_for_cpu(&slot->output_context, 0u,
+                slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+                PROS_USB_DMA_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        slot->hid_in_dci = (uint8_t)dci;
+        slot->hid_endpoint_configured = 1u;
+        return PROS_USB_XHCI_OK;
+    }
+    slot->hid_io_poisoned = 1u;
+    return PROS_USB_XHCI_ECOMPLETION;
+
+alloc_failed:
+    if (!command_posted) {
+        slot->hid_cleanup_pending = 1u;
+        if (xhci_release_unpublished_hid_dma(slot) != PROS_USB_XHCI_OK)
+            return PROS_USB_XHCI_EIO;
+    } else {
+        slot->hid_io_poisoned = 1u;
+    }
+    return rc;
+}
+
+int pros_xhci_configure_hid_endpoint(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    int rc;
+    if (!resources)
+        return PROS_USB_XHCI_EINVAL;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EIO;
+    rc = pros_xhci_configure_hid_endpoint_unlocked(controller, resources,
+        interrupter, completion_polls);
+    xhci_event_unlock(resources);
+    return rc;
+}
 
 /*
  * Configure the selected BOT bulk IN/OUT endpoints in one atomic
@@ -3598,6 +4086,191 @@ static int xhci_event_lock_selftest(void)
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_hid_interrupt_in_unlocked(
+    struct pros_xhci_device_slot *slot, uint64_t timestamp,
+    uint32_t completion_polls)
+{
+    struct pros_xhci_controller *controller;
+    struct pros_xhci_dma_resources *resources;
+    volatile uint8_t *bar;
+    struct pros_xhci_trb event;
+    uint64_t doorbell_offset, trb_address;
+    uint32_t command, status, poll, residual;
+    uint8_t event_type, completion_code;
+    uint32_t actual;
+    int rc;
+
+    if (!slot || !slot->controller || !slot->resources ||
+        !slot->hid_endpoint_configured || slot->hid_io_poisoned ||
+        slot->hid_in_halted || !slot->hid_in_ring.initialized ||
+        !slot->hid_report_dma.virtual_address ||
+        slot->hid_max_packet_in == 0u || completion_polls == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    controller = slot->controller;
+    resources = slot->resources;
+
+    doorbell_offset = (uint64_t)controller->capabilities.doorbell_offset +
+                      (uint64_t)slot->slot_id * sizeof(uint32_t);
+    if (!xhci_range_valid(doorbell_offset, sizeof(uint32_t),
+                          controller->bar.size) ||
+        (doorbell_offset & 3u) != 0u ||
+        (controller->bar.virtual_address & 7u) != 0u) {
+        slot->hid_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
+    bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
+    command = xhci_read32(bar, controller->capabilities.operational_offset);
+    status = xhci_read32(bar,
+        controller->capabilities.operational_offset + 4u);
+    if ((command & XHCI_USBCMD_RUN) == 0u ||
+        (status & (XHCI_USBSTS_HCHALTED | XHCI_USBSTS_HCE)) != 0u) {
+        slot->hid_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
+
+    if (slot->hid_in_ring.outstanding_count > 1u) {
+        slot->hid_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
+    if (slot->hid_in_ring.outstanding_count == 0u) {
+        /* Post one TD only; later bounded polls resume this same completion. */
+        rc = pros_usb_dma_sync_for_device(&slot->hid_report_dma, 0u,
+            slot->hid_max_packet_in, PROS_DMA_FROM_DEVICE);
+        if (rc != PROS_USB_DMA_OK)
+            return PROS_USB_XHCI_EIO;
+        rc = pros_xhci_transfer_ring_enqueue_normal(&slot->hid_in_ring,
+            &slot->hid_report_dma, slot->hid_max_packet_in, &trb_address);
+        if (rc != PROS_XHCI_RING_OK)
+            return PROS_USB_XHCI_EIO;
+        rc = pros_usb_dma_sync_for_device(&slot->hid_in_ring_dma, 0u,
+            slot->hid_in_ring_dma.size, PROS_DMA_TO_DEVICE);
+        if (rc != PROS_USB_DMA_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        xhci_write32(bar, (uint32_t)doorbell_offset, slot->hid_in_dci);
+    }
+
+    for (poll = 0u; poll < completion_polls; ++poll) {
+        uint64_t event_address;
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
+                                          &event_address);
+        if (rc == PROS_XHCI_RING_EEMPTY) {
+            __asm__ volatile ("pause" ::: "memory");
+            continue;
+        }
+        if (rc != PROS_XHCI_RING_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (pros_xhci_event_type(&event, &event_type) != PROS_XHCI_RING_OK) {
+            (void)xhci_acknowledge_event_ring_owned(
+                controller, resources, slot->interrupter);
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (event_type == XHCI_TRB_TYPE_PORT_STATUS_CHANGE) {
+            rc = xhci_record_port_status_change(resources, controller, &event);
+            if (xhci_acknowledge_event_ring_owned(
+                    controller, resources, slot->interrupter) !=
+                    PROS_USB_XHCI_OK || rc != PROS_USB_XHCI_OK) {
+                slot->hid_io_poisoned = 1u;
+                return PROS_USB_XHCI_EIO;
+            }
+            continue;
+        }
+        if (event_type != 32u) {
+            (void)xhci_acknowledge_event_ring_owned(
+                controller, resources, slot->interrupter);
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+
+        rc = pros_xhci_transfer_ring_handle_event(&slot->hid_in_ring,
+            &event, slot->slot_id, slot->hid_in_dci, &completion_code);
+        residual = event.status & 0x00FFFFFFu;
+        if (xhci_acknowledge_event_ring_owned(
+                controller, resources, slot->interrupter) !=
+                PROS_USB_XHCI_OK || rc != PROS_XHCI_RING_OK ||
+            residual > slot->hid_max_packet_in) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        actual = (uint32_t)slot->hid_max_packet_in - residual;
+        if (completion_code == 6u) {
+            slot->hid_in_halted = 1u;
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (completion_code != 1u && completion_code != 13u) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        if (actual == 0u)
+            return PROS_USB_XHCI_OK;
+        if (pros_usb_dma_sync_for_cpu(&slot->hid_report_dma, 0u,
+                actual, PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+
+        if (slot->hid_protocol == PROS_USB_HID_BOOT_KEYBOARD) {
+            if (actual < 8u)
+                return PROS_USB_XHCI_OK;
+            rc = pros_usb_hid_decode_boot_keyboard(&slot->hid_decoder,
+                (const uint8_t *)slot->hid_report_dma.virtual_address,
+                actual, timestamp);
+        } else if (slot->hid_protocol == PROS_USB_HID_BOOT_MOUSE) {
+            if (actual < 3u)
+                return PROS_USB_XHCI_OK;
+            rc = pros_usb_hid_decode_boot_mouse(&slot->hid_decoder,
+                (const uint8_t *)slot->hid_report_dma.virtual_address,
+                actual, timestamp);
+        } else {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EUNSUPPORTED;
+        }
+        /* ErrorRollOver and a full input queue do not corrupt decoder state. */
+        if (rc == PROS_USB_HID_EAGAIN || rc == PROS_USB_HID_EBUSY)
+            return PROS_USB_XHCI_OK;
+        return rc == PROS_USB_HID_OK ? PROS_USB_XHCI_OK :
+                                      PROS_USB_XHCI_EIO;
+    }
+
+    /*
+     * The TD remains outstanding and owns the report buffer. Do not submit a
+     * second TD or poison the slot merely because this bounded poll expired;
+     * the next input read resumes waiting for this same completion.
+     */
+    return PROS_USB_XHCI_ECOMPLETION;
+}
+
+int pros_xhci_poll_hid_input(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint64_t timestamp, uint32_t completion_polls)
+{
+    struct pros_xhci_device_slot *slot;
+    int rc;
+    if (!controller || !resources || completion_polls == 0u ||
+        !resources->initialized || !resources->hardware_referenced ||
+        interrupter >= controller->capabilities.max_interrupters)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+    if (!slot->hid_endpoint_configured)
+        return PROS_USB_XHCI_ENODEV;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EBUSY;
+    rc = xhci_hid_interrupt_in_unlocked(slot, timestamp, completion_polls);
+    xhci_event_unlock(resources);
+    return rc;
+}
+
 static int xhci_bulk_transfer_one(struct pros_xhci_device_slot *slot,
                                   uint8_t endpoint, void *buffer,
                                   uint32_t length, uint8_t data_in,
@@ -4108,14 +4781,14 @@ int pros_xhci_init_mass_storage(struct pros_xhci_controller *controller,
         interrupter >= controller->capabilities.max_interrupters)
         return PROS_USB_XHCI_EINVAL;
     slot = &resources->device_slot;
+    rc = xhci_bind_device_slot_owner(controller, resources,
+                                     interrupter, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
     rc = pros_usb_dma_alloc(65536u, PROSENJIT_PAGE_SIZE,
                             &slot->bulk_bounce);
     if (rc != PROS_USB_DMA_OK)
         return PROS_USB_XHCI_EIO;
-    slot->controller = controller;
-    slot->resources = resources;
-    slot->interrupter = interrupter;
-    slot->completion_polls = completion_polls;
     transport.context = slot;
     transport.bulk_out = xhci_msc_bulk_out;
     transport.bulk_in = xhci_msc_bulk_in;
@@ -4374,6 +5047,18 @@ static int xhci_detach_gate_selftest(void)
 
 int pros_xhci_controller_owner_selftest(void)
 {
+    struct pros_xhci_dma_resources hid_only_resources = {0};
+    struct pros_xhci_controller hid_only_controller = {0};
+    hid_only_resources.device_slot.initialized = 1u;
+    hid_only_resources.device_slot.addressed = 1u;
+    hid_only_controller.capabilities.max_interrupters = 1u;
+    if (xhci_bind_device_slot_owner(&hid_only_controller,
+            &hid_only_resources, 0u, 1u) != PROS_USB_XHCI_OK ||
+        hid_only_resources.device_slot.controller != &hid_only_controller ||
+        hid_only_resources.device_slot.resources != &hid_only_resources ||
+        hid_only_resources.device_slot.interrupter != 0u ||
+        hid_only_resources.device_slot.completion_polls != 1u)
+        return -6;
     if (xhci_detach_gate_selftest() != 0)
         return -2;
     struct pros_xhci_dma_resources resources = {0};
@@ -4697,6 +5382,8 @@ int pros_xhci_selftest(void) {
         return -111;
     if (xhci_bulk_halted_gate_selftest() != PROS_USB_XHCI_OK)
         return -109;
+    if (xhci_hid_interval_selftest() != PROS_USB_XHCI_OK)
+        return -113;
     if (xhci_unpublished_dma_cleanup_selftest() != PROS_USB_XHCI_OK)
         return -110;
     if (xhci_slot_bulk_allocation_exhaustion_selftest() != PROS_USB_XHCI_OK)
@@ -5330,6 +6017,8 @@ static int xhci_release_device_slot_dma(struct pros_xhci_dma_resources *resource
         return PROS_USB_XHCI_EIO;
     if (xhci_release_unpublished_bulk_dma(slot) != PROS_USB_XHCI_OK)
         failed = 1;
+    if (xhci_release_unpublished_hid_dma(slot) != PROS_USB_XHCI_OK)
+        failed = 1;
     if (xhci_release_unpublished_slot_dma(slot) != PROS_USB_XHCI_OK)
         failed = 1;
     if (slot->bulk_in_ring_dma.physical_address != 0u ||
@@ -5337,7 +6026,9 @@ static int xhci_release_device_slot_dma(struct pros_xhci_dma_resources *resource
         slot->control_data.physical_address != 0u ||
         slot->ep0_ring_dma.physical_address != 0u ||
         slot->input_context.physical_address != 0u ||
-        slot->output_context.physical_address != 0u)
+        slot->output_context.physical_address != 0u ||
+        slot->hid_in_ring_dma.physical_address != 0u ||
+        slot->hid_report_dma.physical_address != 0u)
         return PROS_USB_XHCI_EIO;
 
     slot->bulk_in_ring = (struct pros_xhci_transfer_ring){0};
@@ -5350,6 +6041,21 @@ static int xhci_release_device_slot_dma(struct pros_xhci_dma_resources *resource
     slot->ep0_io_poisoned = 0u;
     slot->bulk_in_halted = 0u;
     slot->bulk_out_halted = 0u;
+    slot->hid_in_ring = (struct pros_xhci_transfer_ring){0};
+    slot->hid_interface_number = 0u;
+    slot->hid_endpoint_in = 0u;
+    slot->hid_configuration_value = 0u;
+    slot->hid_interval = 0u;
+    slot->hid_protocol = 0u;
+    slot->hid_in_dci = 0u;
+    slot->hid_interface_valid = 0u;
+    slot->hid_rings_allocated = 0u;
+    slot->hid_cleanup_pending = 0u;
+    slot->hid_endpoint_configured = 0u;
+    slot->hid_io_poisoned = 0u;
+    slot->hid_in_halted = 0u;
+    slot->hid_max_packet_in = 0u;
+    slot->hid_decoder = (struct pros_usb_hid_decoder){0};
     slot->bulk_in_dci = 0u;
     slot->bulk_out_dci = 0u;
     slot->slot_id = 0u;

@@ -12,6 +12,8 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "input.h"
+
+extern int kernel_usb_hid_poll(void);
 #include "vfs.h"
 #include "file_object.h"
 #include "directory_object.h"
@@ -601,6 +603,8 @@ ipc_receive_retry:
                 return;
             }
 
+            /* Submit a bounded xHCI interrupt-IN poll before draining the shared queue. */
+            (void)kernel_usb_hid_poll();
             rc = pros_input_reserve_events(events, (uint32_t)capacity,
                                            &batch);
             if (rc == PROS_INPUT_ENOENT) {

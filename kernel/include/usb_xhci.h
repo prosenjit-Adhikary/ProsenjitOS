@@ -5,6 +5,7 @@
 #include "pci.h"
 #include "usb_dma.h"
 #include "usb_msc.h"
+#include "usb_hid.h"
 #include "usb_xhci_ring.h"
 
 #define PROS_USB_XHCI_OK 0
@@ -16,6 +17,7 @@
 #define PROS_USB_XHCI_ETIMEOUT -6
 #define PROS_USB_XHCI_ESTART -7
 #define PROS_USB_XHCI_ECOMPLETION -8
+#define PROS_USB_XHCI_EBUSY -9
 
 struct pros_xhci_capabilities {
     uint16_t version;
@@ -105,6 +107,24 @@ struct pros_xhci_device_slot {
     struct pros_xhci_controller *controller;
     struct pros_xhci_dma_resources *resources;
     struct pros_usb_msc msc;
+    /* Optional boot-HID endpoint; its DMA shares the controller quiescence lifetime. */
+    struct pros_usb_dma_buffer hid_in_ring_dma;
+    struct pros_usb_dma_buffer hid_report_dma;
+    struct pros_xhci_transfer_ring hid_in_ring;
+    struct pros_usb_hid_decoder hid_decoder;
+    uint8_t hid_interface_number;
+    uint8_t hid_endpoint_in;
+    uint8_t hid_configuration_value;
+    uint8_t hid_interval;
+    uint8_t hid_protocol;
+    uint8_t hid_in_dci;
+    uint8_t hid_interface_valid;
+    uint8_t hid_rings_allocated;
+    uint8_t hid_cleanup_pending;
+    uint8_t hid_endpoint_configured;
+    uint8_t hid_io_poisoned;
+    uint8_t hid_in_halted;
+    uint16_t hid_max_packet_in;
     uint8_t initialized;
     uint8_t addressed;
 };
@@ -272,6 +292,15 @@ int pros_xhci_get_device_descriptor(
 int pros_xhci_configure_msc_interface(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
+int pros_xhci_configure_hid_interface(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+int pros_xhci_configure_hid_endpoint(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+int pros_xhci_poll_hid_input(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint64_t, uint32_t);
 int pros_xhci_configure_bulk_endpoints(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);

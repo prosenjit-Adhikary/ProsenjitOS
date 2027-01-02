@@ -3362,6 +3362,34 @@ static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
     return pci_config_read32(bus, slot, function, offset, value);
 }
 
+/* Pump at most one boot-HID report per attached xHCI controller.
+ * Called only from the privileged input-read syscall after user ranges validate. */
+int kernel_usb_hid_poll(void)
+{
+    int result = PROS_USB_XHCI_OK;
+    uint64_t timestamp = timer_uptime_ms();
+
+    for (uint32_t i = 0u; i < xhci_attached_count; ++i) {
+        struct pros_xhci_controller *controller =
+            &xhci_attached_controllers[i];
+        struct pros_xhci_dma_resources *resources =
+            &xhci_attached_dma[i];
+        if (!resources->device_slot.hid_endpoint_configured)
+            continue;
+        if (resources->device_slot.hid_io_poisoned)
+            continue;
+        {
+            int rc = pros_xhci_poll_hid_input(
+                controller, resources, 0u, timestamp, 1000000u);
+            if (rc != PROS_USB_XHCI_OK &&
+                rc != PROS_USB_XHCI_EBUSY &&
+                rc != PROS_USB_XHCI_ENODEV)
+                result = rc;
+        }
+    }
+    return result;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -5621,10 +5649,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                             serial_hex64((uint64_t)(int64_t)bulk_config_rc);
                                             serial_write("\n");
                                         }
-                                    } else {
+                                    } else if (msc_config_rc != PROS_USB_XHCI_EUNSUPPORTED) {
                                         serial_write("ProsenjitOS: xHCI MSC interface configuration failed; rc = ");
                                         serial_hex64((uint64_t)(int64_t)msc_config_rc);
                                         serial_write("\n");
+                                    } else {
+                                        serial_write("ProsenjitOS: no compatible USB MSC interface on this device\n");
+                                    }
+
+                                    /* HID may share the active configuration with MSC or own it alone. */
+                                    if (msc_config_rc == PROS_USB_XHCI_OK ||
+                                        msc_config_rc == PROS_USB_XHCI_EUNSUPPORTED) {
+                                        int hid_interface_rc =
+                                            pros_xhci_configure_hid_interface(
+                                                &controller, resources, 0u, 1000000u);
+                                        if (hid_interface_rc == PROS_USB_XHCI_OK) {
+                                            int hid_endpoint_rc =
+                                                pros_xhci_configure_hid_endpoint(
+                                                    &controller, resources, 0u, 1000000u);
+                                            if (hid_endpoint_rc == PROS_USB_XHCI_OK) {
+                                                serial_write("ProsenjitOS: xHCI boot HID interrupt-IN input online; interface = ");
+                                                serial_hex64(resources->device_slot.hid_interface_number);
+                                                serial_write("; protocol = ");
+                                                serial_hex64(resources->device_slot.hid_protocol);
+                                                serial_write("\n");
+                                            } else {
+                                                serial_write("ProsenjitOS: xHCI boot HID endpoint configuration failed; rc = ");
+                                                serial_hex64((uint64_t)(int64_t)hid_endpoint_rc);
+                                                serial_write("\n");
+                                            }
+                                        } else if (hid_interface_rc != PROS_USB_XHCI_EUNSUPPORTED) {
+                                            serial_write("ProsenjitOS: xHCI boot HID interface configuration failed; rc = ");
+                                            serial_hex64((uint64_t)(int64_t)hid_interface_rc);
+                                            serial_write("\n");
+                                        }
                                     }
                                 } else {
                                     serial_write("ProsenjitOS: xHCI EP0 descriptor request failed; rc = ");
@@ -5725,6 +5783,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                         }
                     }
                     ++xhci_attached_count;
+                    if (resources->device_slot.hid_endpoint_configured) {
+                        int boot_hid_poll_rc = PROS_USB_XHCI_ECOMPLETION;
+                        for (uint32_t poll_attempt = 0u;
+                             poll_attempt < 16u &&
+                             resources->device_slot.hid_decoder.initialized == 0u;
+                             ++poll_attempt) {
+                            boot_hid_poll_rc = pros_xhci_poll_hid_input(
+                                &xhci_attached_controllers[owner_index],
+                                resources, 0u, timer_uptime_ms(), 1000000u);
+                            if (boot_hid_poll_rc != PROS_USB_XHCI_ECOMPLETION &&
+                                boot_hid_poll_rc != PROS_USB_XHCI_EBUSY)
+                                break;
+                        }
+                        if (boot_hid_poll_rc == PROS_USB_XHCI_OK &&
+                            resources->device_slot.hid_decoder.initialized != 0u) {
+                            serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report passed\n");
+                        } else if (boot_hid_poll_rc != PROS_USB_XHCI_OK) {
+                            serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report failed; DMA remains pinned; rc = ");
+                            serial_hex64((uint64_t)(int64_t)boot_hid_poll_rc);
+                            serial_write("\n");
+                        } else {
+                            serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report was short or not decoded; DMA remains pinned\n");
+                        }
+                    }
                     if (rc == PROS_USB_XHCI_OK) {
                         ++xhci_dma_programmed;
                         serial_write("ProsenjitOS: xHCI persistent DMA resources programmed; BDF = ");
