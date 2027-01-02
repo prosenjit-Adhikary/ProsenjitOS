@@ -156,4 +156,47 @@ for fragment in (
     require(syscall, fragment, "bounded pointer-free spawn request")
 require(app_manifest, "application_trust_key_lookup", "separate application trust domain")
 
-print("Native process lifecycle contract passed (signed spawn, staged publication, typed WAIT, retry cleanup, and syscall ABI).")
+
+# Child processes inherit ordinary file/wait/exit access, but not authority to
+# spawn or terminate descendants or retry another process's cleanup token.
+spawn_register_start = process.index("static int process_spawn_register_staged(")
+spawn_register_end = process.index("\nstatic int process_spawn_queue_exit(", spawn_register_start)
+spawn_register = process[spawn_register_start:spawn_register_end]
+for syscall_name in ("SPAWN", "TERMINATE", "SPAWN_CLEANUP_RETRY"):
+    require(spawn_register,
+            f"PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_{syscall_name})",
+            f"child authority attenuation for {syscall_name}")
+
+for signature, end_signature, syscall_name in (
+    ("int process_spawn_path(", "\nint process_wait_block_current(", "SPAWN"),
+    ("int process_terminate_child(", "\nint process_request_user_exit(", "TERMINATE"),
+    ("int process_wait_block_current(", "\nvoid process_cancel_child_wait(", "WAIT"),
+    ("int process_spawn_cleanup_retry(", "\nstatic int process_spawn_mark_cleanup_pending(", "SPAWN_CLEANUP_RETRY"),
+):
+    start = process.index(signature)
+    end = process.index(end_signature, start)
+    require(process[start:end],
+            f"PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_{syscall_name})",
+            f"direct {syscall_name} policy check")
+
+exit_start = process.index("int process_request_user_exit(")
+require(process[exit_start:],
+        "PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_EXIT)",
+        "direct EXIT policy check")
+require(process[process.index("int process_spawn_cleanup_retry("):
+               process.index("static int process_spawn_mark_cleanup_pending(")],
+        "process_current() != parent",
+        "cleanup retry caller ownership")
+
+wait_start = process.index("int process_wait_block_current(")
+wait_end = process.index("\nvoid process_cancel_child_wait(", wait_start)
+require(process[wait_start:wait_end],
+        "__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0",
+        "child wait excludes outstanding blocked-object ownership")
+ordered(kernel, (
+    "thread_manager_init()",
+    "process_loader_worker_init()",
+    "pros_init_start(&native_init_process",
+), "exit worker bootstrap")
+
+print("Native process lifecycle contract passed (signed spawn, staged publication, typed WAIT, cleanup, policy attenuation, and syscall ABI).")
