@@ -21,6 +21,8 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
+static _Atomic int fail_next_vnode_put;
+static _Atomic int fail_next_address_space_destroy;
 static struct pros_thread *host_current_thread;
 static _Atomic uint32_t child_wait_wake_calls;
 static struct pros_thread *child_wait_last_woken;
@@ -121,6 +123,9 @@ int vfs_vnode_put(struct pros_vfs_vnode *vnode)
     uint32_t count;
     if (!vnode || !vnode->initialized)
         return PROS_VFS_EINVAL;
+    if (atomic_exchange_explicit(&fail_next_vnode_put, 0,
+                                 memory_order_acq_rel))
+        return PROS_VFS_EIO;
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
     for (;;) {
         if (count == 0u)
@@ -182,6 +187,9 @@ int address_space_create(struct pros_address_space *space)
 int address_space_destroy(struct pros_address_space *space)
 {
     if (!space || !space->root)
+        return -1;
+    if (atomic_exchange_explicit(&fail_next_address_space_destroy, 0,
+                                 memory_order_acq_rel))
         return -1;
     space->root = 0;
     atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
@@ -662,8 +670,61 @@ int main(void)
         process_set_current(0);
     }
 
-    /* Published native root ownership survives exit until the child is reaped. */
+    /*
+     * Teardown is retryable across each destructive boundary. Fail one vnode
+     * put, then the address-space destroy, then the final registry unlink after
+     * resources are gone. Every retry must resume without a double put/free.
+     */
     rootfs_test_init();
+    {
+        struct pros_process staged_child;
+        uint32_t destroyed_before =
+            atomic_load_explicit(&destroy_calls, memory_order_acquire);
+        if (process_create(&parent_process, &staged_child, 2030u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            process_attach_published_root(&staged_child) != 0 ||
+            process_exit(&staged_child, 130) != 0)
+            return 1;
+
+        atomic_store_explicit(&fail_next_vnode_put, 1, memory_order_release);
+        observed = -1;
+        if (process_wait(&parent_process, 2030u, &observed) != -4 ||
+            observed != -1 ||
+            process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
+            !staged_child.root_mount || !staged_child.root_vnode ||
+            !staged_child.cwd_vnode || !staged_child.address_space.root ||
+            rootfs_test_root.refcount != 3u)
+            return 1;
+
+        atomic_store_explicit(&fail_next_address_space_destroy, 1,
+                              memory_order_release);
+        if (process_wait(&parent_process, 2030u, &observed) != -4 ||
+            observed != -1 ||
+            process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
+            staged_child.root_mount || staged_child.root_vnode ||
+            staged_child.cwd_vnode || !staged_child.address_space.root ||
+            rootfs_test_root.refcount != 1u)
+            return 1;
+
+        process_test_fail_next_unregister();
+        if (process_wait(&parent_process, 2030u, &observed) != -5 ||
+            observed != -1 ||
+            process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
+            staged_child.address_space.root ||
+            rootfs_test_root.refcount != 1u ||
+            atomic_load_explicit(&destroy_calls, memory_order_acquire) !=
+                destroyed_before + 1u)
+            return 1;
+
+        if (process_wait(&parent_process, 2030u, &observed) != 0 ||
+            observed != 130 || process_lookup_retain(2030u) != 0 ||
+            rootfs_test_root.refcount != 1u ||
+            atomic_load_explicit(&destroy_calls, memory_order_acquire) !=
+                destroyed_before + 1u)
+            return 1;
+    }
+
+    /* Published native root ownership survives exit until the child is reaped. */
     if (process_create(&parent_process, &root_owner, 2006u,
                        PROS_SECURITY_LIMITED) != 0 ||
         process_attach_published_root(&root_owner) != 0 ||
@@ -1172,12 +1233,11 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    /* The fixture has twenty successful process teardowns, including runtime
-     * WAIT/TERMINATE/EXIT cases and five execution-lifecycle ordering cases.
-     * The injected thread-reap failure is retried once, so reap is +1. */
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 20u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 21u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 20u) {
+    /* The additional staged-teardown fixture contributes one exit,
+     * four reap attempts, and one successful address-space destruction. */
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 21u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 25u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 21u) {
         fprintf(stderr,
                 "resource teardown accounting mismatch: terminate=%u reap=%u destroy=%u\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
