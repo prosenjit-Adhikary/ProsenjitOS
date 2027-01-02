@@ -80,6 +80,9 @@ def build(a):
         if payload_path in payload:
             raise ValueError("duplicate payload path: " + name)
         payload[payload_path] = Path(source).read_bytes()
+    for name, data in payload.items():
+        if len(data) > MAX_PACKAGE_FILE_BYTES:
+            raise ValueError("payload file exceeds 1 MiB package service limit: " + name)
     deps = []
     for item in a.depends:
         package, _, constraint = item.partition(":")
