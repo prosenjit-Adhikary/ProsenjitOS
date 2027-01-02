@@ -30,13 +30,21 @@
 #define ATA_SR_BSY  0x80u
 
 #define ATA_TIMEOUT 1000000u
+static volatile uint32_t *ata_io_lock_word(struct pros_ata_pio *ata)
+{
+    return ata && ata->channel_lock ? ata->channel_lock :
+           (ata ? &ata->io_lock : 0);
+}
 static int ata_io_try_lock(struct pros_ata_pio *ata)
 {
-    return __atomic_exchange_n(&ata->io_lock, 1u, __ATOMIC_ACQUIRE) == 0u;
+    volatile uint32_t *lock = ata_io_lock_word(ata);
+    return lock && __atomic_exchange_n(lock, 1u, __ATOMIC_ACQUIRE) == 0u;
 }
 static void ata_io_unlock(struct pros_ata_pio *ata)
 {
-    __atomic_store_n(&ata->io_lock, 0u, __ATOMIC_RELEASE);
+    volatile uint32_t *lock = ata_io_lock_word(ata);
+    if (lock)
+        __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
 }
 static int ata_lba48_identify_valid(const uint16_t identify[256])
 {
@@ -952,6 +960,252 @@ int pros_ata_pio_resolve_edd3_legacy(
     *io_base = resolved_io;
     *drive = resolved_drive;
     return PROS_ATA_OK;
+}
+
+
+#define ATA_PCI_DISCOVERY_MAX_CONTROLLERS PROS_PCI_MAX_DEVICES
+static volatile uint32_t ata_pci_channel_locks[ATA_PCI_DISCOVERY_MAX_CONTROLLERS][2];
+static struct pros_pci_device ata_pci_inventory[PROS_PCI_MAX_DEVICES];
+static volatile uint32_t ata_pci_discovery_busy;
+
+static int ata_pci_live_config_read(void *context, uint8_t bus, uint8_t slot,
+                                    uint8_t function, uint8_t offset,
+                                    uint32_t *value)
+{
+    (void)context;
+    return pci_config_read32(bus, slot, function, offset, value) == PROS_PCI_OK
+        ? PROS_ATA_OK : PROS_ATA_EIO;
+}
+
+static int ata_pci_live_bar_read(void *context,
+                                 const struct pros_pci_device *device,
+                                 uint8_t bar_index,
+                                 struct pros_pci_bar_assignment *assignment)
+{
+    (void)context;
+    return pci_read_bar_assignment(device, bar_index, assignment) == PROS_PCI_OK
+        ? PROS_ATA_OK : PROS_ATA_EIO;
+}
+
+static int ata_pci_live_probe(void *context, struct pros_ata_pio *ata,
+                              uint16_t command_port, uint16_t control_port,
+                              uint8_t drive)
+{
+    (void)context;
+    return pros_ata_pio_probe_at(ata, command_port, control_port, drive);
+}
+
+static int ata_pci_ranges_overlap(uint16_t a, uint16_t a_len,
+                                  uint16_t b, uint16_t b_len)
+{
+    uint32_t a_end = (uint32_t)a + a_len;
+    uint32_t b_end = (uint32_t)b + b_len;
+    return (uint32_t)a < b_end && (uint32_t)b < a_end;
+}
+
+struct ata_pci_channel_plan {
+    struct pros_pci_device device;
+    struct pros_pci_ide_interface interface_info;
+    struct pros_pci_ide_channel_resources channel[2];
+    uint8_t active[2];
+};
+
+int pros_ata_pio_discover_pci_with_ops(
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *config_context,
+    pros_ata_pci_bar_read_fn read_bar, void *bar_context,
+    pros_ata_pci_probe_fn probe, void *probe_context,
+    struct pros_ata_pio *devices, uint32_t capacity, uint32_t *count)
+{
+    static struct ata_pci_channel_plan plans[ATA_PCI_DISCOVERY_MAX_CONTROLLERS];
+    uint32_t controller_count = 0u, found = 0u, registered = 0u;
+    int rc = PROS_ATA_OK;
+
+    if (!count || !devices || capacity == 0u ||
+        inventory_count > PROS_PCI_MAX_DEVICES ||
+        (inventory_count && !inventory) || !read_config32 || !read_bar ||
+        !probe)
+        return PROS_ATA_EINVAL;
+    *count = 0u;
+    if (__atomic_exchange_n(&ata_pci_discovery_busy, 1u, __ATOMIC_ACQUIRE))
+        return PROS_ATA_EIO;
+
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        const struct pros_pci_device *candidate = &inventory[i];
+        struct ata_pci_channel_plan *plan;
+        uint32_t id_word = 0u, class_word = 0u;
+        if (candidate->class_code != PROS_PCI_IDE_CLASS ||
+            candidate->subclass != PROS_PCI_IDE_SUBCLASS)
+            continue;
+        if (controller_count >= ATA_PCI_DISCOVERY_MAX_CONTROLLERS) {
+            rc = PROS_ATA_EIO;
+            goto rollback;
+        }
+        for (uint32_t prior = 0u; prior < i; ++prior) {
+            if (inventory[prior].bus == candidate->bus &&
+                inventory[prior].slot == candidate->slot &&
+                inventory[prior].function == candidate->function) {
+                rc = PROS_ATA_EIO;
+                goto rollback;
+            }
+        }
+        if (candidate->slot >= 32u || candidate->function >= 8u ||
+            read_config32(config_context, candidate->bus, candidate->slot,
+                          candidate->function, 0x00u, &id_word) != PROS_ATA_OK ||
+            read_config32(config_context, candidate->bus, candidate->slot,
+                          candidate->function, 0x08u, &class_word) != PROS_ATA_OK ||
+            (uint16_t)id_word != candidate->vendor_id ||
+            (uint16_t)(id_word >> 16) != candidate->device_id ||
+            (uint8_t)(class_word >> 24) != candidate->class_code ||
+            (uint8_t)(class_word >> 16) != candidate->subclass ||
+            (uint8_t)(class_word >> 8) != candidate->prog_if) {
+            rc = PROS_ATA_EIO;
+            goto rollback;
+        }
+        plan = &plans[controller_count];
+        plan->device = *candidate;
+        plan->active[0] = plan->active[1] = 0u;
+        if (pci_ide_interface_decode(candidate, &plan->interface_info) !=
+                PROS_PCI_OK) {
+            rc = PROS_ATA_ENOTSUP;
+            goto rollback;
+        }
+        for (uint8_t channel = 0u; channel < 2u; ++channel) {
+            struct pros_pci_bar_assignment command_bar = {0};
+            struct pros_pci_bar_assignment control_bar = {0};
+            const struct pros_pci_bar_assignment *command_ptr = 0;
+            const struct pros_pci_bar_assignment *control_ptr = 0;
+            uint8_t native_mode = channel == 0u
+                ? plan->interface_info.primary_native_mode
+                : plan->interface_info.secondary_native_mode;
+            if (native_mode) {
+                uint8_t command_index = channel == 0u ? 0u : 2u;
+                uint8_t control_index = channel == 0u ? 1u : 3u;
+                if (read_bar(bar_context, candidate, command_index,
+                             &command_bar) != PROS_ATA_OK ||
+                    read_bar(bar_context, candidate, control_index,
+                             &control_bar) != PROS_ATA_OK ||
+                    command_bar.bus != candidate->bus ||
+                    command_bar.slot != candidate->slot ||
+                    command_bar.function != candidate->function ||
+                    command_bar.vendor_id != candidate->vendor_id ||
+                    command_bar.device_id != candidate->device_id ||
+                    control_bar.bus != candidate->bus ||
+                    control_bar.slot != candidate->slot ||
+                    control_bar.function != candidate->function ||
+                    control_bar.vendor_id != candidate->vendor_id ||
+                    control_bar.device_id != candidate->device_id) {
+                    rc = PROS_ATA_EIO;
+                    goto rollback;
+                }
+                command_ptr = &command_bar;
+                control_ptr = &control_bar;
+            }
+            if (pci_ide_channel_resources_decode(&plan->interface_info,
+                    channel == 0u ? 1u : 0u, command_ptr, control_ptr,
+                    &plan->channel[channel]) != PROS_PCI_OK) {
+                rc = PROS_ATA_ENOTSUP;
+                goto rollback;
+            }
+            plan->active[channel] = 1u;
+            for (uint32_t p = 0u; p <= controller_count; ++p) {
+                uint8_t limit = p == controller_count ? channel : 2u;
+                for (uint8_t c = 0u; c < limit; ++c) {
+                    if (!plans[p].active[c])
+                        continue;
+                    if (ata_pci_ranges_overlap(
+                            plan->channel[channel].command_port, 8u,
+                            plans[p].channel[c].command_port, 8u) ||
+                        ata_pci_ranges_overlap(
+                            plan->channel[channel].command_port, 8u,
+                            plans[p].channel[c].control_port, 4u) ||
+                        ata_pci_ranges_overlap(
+                            plan->channel[channel].control_port, 4u,
+                            plans[p].channel[c].command_port, 8u) ||
+                        ata_pci_ranges_overlap(
+                            plan->channel[channel].control_port, 4u,
+                            plans[p].channel[c].control_port, 4u)) {
+                        rc = PROS_ATA_EIO;
+                        goto rollback;
+                    }
+                }
+            }
+            __atomic_store_n(&ata_pci_channel_locks[controller_count][channel],
+                             0u, __ATOMIC_RELAXED);
+        }
+        ++controller_count;
+    }
+
+    for (uint32_t p = 0u; p < controller_count; ++p) {
+        for (uint8_t channel = 0u; channel < 2u; ++channel) {
+            const struct pros_pci_ide_channel_resources *resources;
+            if (!plans[p].active[channel])
+                continue;
+            resources = &plans[p].channel[channel];
+            for (uint8_t drive = 0u; drive < 2u; ++drive) {
+                struct pros_ata_pio candidate = {0};
+                if (probe_context == (void *)(uintptr_t)UINTPTR_MAX) {
+                    rc = PROS_ATA_EIO;
+                    goto rollback;
+                }
+                candidate.channel_lock =
+                    &ata_pci_channel_locks[p][channel];
+                rc = probe(probe_context, &candidate, resources->command_port,
+                           resources->control_port, drive);
+                if (rc == PROS_ATA_ENODEV)
+                    continue;
+                if (rc != PROS_ATA_OK)
+                    goto rollback;
+                if (found >= capacity) {
+                    rc = PROS_ATA_EIO;
+                    goto rollback;
+                }
+                candidate.transport_bus = plans[p].device.bus;
+                candidate.transport_slot = plans[p].device.slot;
+                candidate.transport_function = plans[p].device.function;
+                candidate.transport_channel = channel;
+                candidate.transport_device = drive;
+                devices[found] = candidate;
+                /* block_device_init() captured the temporary candidate address. */
+                devices[found].block.private_data = &devices[found];
+                if (block_device_register(&devices[found].block) !=
+                        PROS_BLOCK_OK) {
+                    rc = PROS_ATA_EIO;
+                    goto rollback;
+                }
+                ++registered;
+                ++found;
+            }
+        }
+    }
+    *count = found;
+    __atomic_store_n(&ata_pci_discovery_busy, 0u, __ATOMIC_RELEASE);
+    return PROS_ATA_OK;
+
+rollback:
+    while (registered != 0u) {
+        --registered;
+        (void)block_device_unregister(&devices[registered].block);
+    }
+    *count = 0u;
+    __atomic_store_n(&ata_pci_discovery_busy, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+
+int pros_ata_pio_discover_pci(struct pros_ata_pio *devices,
+                              uint32_t capacity, uint32_t *count)
+{
+    uint32_t inventory_count = 0u;
+    if (!count)
+        return PROS_ATA_EINVAL;
+    *count = 0u;
+    if (pci_scan(ata_pci_inventory, PROS_PCI_MAX_DEVICES,
+                 &inventory_count) != PROS_PCI_OK)
+        return PROS_ATA_EIO;
+    return pros_ata_pio_discover_pci_with_ops(
+        ata_pci_inventory, inventory_count,
+        ata_pci_live_config_read, 0, ata_pci_live_bar_read, 0,
+        ata_pci_live_probe, 0, devices, capacity, count);
 }
 
 int pros_ata_pio_probe_at(struct pros_ata_pio *ata,

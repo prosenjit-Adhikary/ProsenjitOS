@@ -19,9 +19,18 @@ PCI I/O decode. The ATA probe accepts an explicit command/control pair and
 serializes task-file access; the legacy wrapper remains restricted to the two
 architectural compatibility-mode port pairs.
 
-This is a resource/probe foundation only. Full PCI IDE inventory arbitration,
-master/slave discovery, stable transport identity, block-registry rollback,
-and unique EDD locator matching remain separate acceptance requirements.
+The bounded discovery core performs a read-only inventory preflight, revalidates
+live BDF/vendor/device/class/ProgIF identity, admits both channel resources, rejects
+overlapping or multiply claimed compatibility ports, then probes master/slave
+sequentially under a shared per-channel lock. A block device is registered only
+after IDENTIFY succeeds; any later discovery/registry failure unregisters every
+device published by that discovery pass. Each ATA device retains controller BDF,
+channel and unit identity independently of registry order.
+
+EDD3-to-device matching remains a separate boot-locator gate: callers must match
+the complete BDF/channel/unit against this independently discovered inventory and
+reject zero or multiple matches. This pass does not switch IDE modes, enable PCI
+I/O decode, size BARs, or probe arbitrary ports.
 
 ## Configuration-space transaction safety
 
