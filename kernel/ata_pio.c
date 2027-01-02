@@ -1242,6 +1242,102 @@ static int ata_pio_probe_at_internal(struct pros_ata_pio *ata,
         ? PROS_ATA_OK : PROS_ATA_EIO;
 }
 
+
+int pros_ata_pio_match_edd3_pci_device(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    struct pros_ata_pio *devices, uint32_t count,
+    struct pros_ata_pio **matched)
+{
+    struct pros_ata_pio *found = 0;
+    uint8_t bus, slot, function, channel, drive;
+    if (!matched)
+        return PROS_ATA_EINVAL;
+    *matched = 0;
+    if (!locator || !devices || count == 0u ||
+        count > PROS_PCI_MAX_DEVICES * 4u)
+        return PROS_ATA_EINVAL;
+    if (!ata_edd3_field_eq(locator->interface_type,
+                           sizeof(locator->interface_type), "ATA", 3u) ||
+        !ata_edd3_field_eq(locator->host_bus, sizeof(locator->host_bus),
+                           "PCI", 3u))
+        return PROS_ATA_ENOTSUP;
+    bus = locator->interface_path[0];
+    slot = locator->interface_path[1];
+    function = locator->interface_path[2];
+    channel = locator->interface_path[3];
+    drive = locator->device_path[0];
+    if (bus == 0xFFu || slot >= 32u || function >= 8u ||
+        channel > 1u || drive > 1u ||
+        !ata_edd3_bytes_zero(locator->interface_path + 4u, 4u) ||
+        !ata_edd3_bytes_zero(locator->device_path + 1u, 7u))
+        return PROS_ATA_EINVAL;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_ata_pio *candidate = &devices[i];
+        if (candidate->transport_bus != bus ||
+            candidate->transport_slot != slot ||
+            candidate->transport_function != function ||
+            candidate->transport_channel != channel ||
+            candidate->transport_device != drive)
+            continue;
+        if (found)
+            return PROS_ATA_EIO;
+        found = candidate;
+    }
+    if (!found)
+        return PROS_ATA_ENODEV;
+    *matched = found;
+    return PROS_ATA_OK;
+}
+
+static int ata_edd3_identity_selftest(void)
+{
+    struct pros_boot_v1_bios_edd_path_locator locator = {0};
+    struct pros_ata_pio devices[2] = {0};
+    struct pros_ata_pio *matched = 0;
+    locator.host_bus[0] = 'P';
+    locator.host_bus[1] = 'C';
+    locator.host_bus[2] = 'I';
+    locator.interface_type[0] = 'A';
+    locator.interface_type[1] = 'T';
+    locator.interface_type[2] = 'A';
+    locator.interface_path[0] = 2u;
+    locator.interface_path[1] = 3u;
+    locator.interface_path[2] = 1u;
+    locator.interface_path[3] = 1u;
+    locator.device_path[0] = 1u;
+    devices[0].transport_bus = 2u;
+    devices[0].transport_slot = 3u;
+    devices[0].transport_function = 1u;
+    devices[0].transport_channel = 1u;
+    devices[0].transport_device = 0u;
+    devices[1].transport_bus = 2u;
+    devices[1].transport_slot = 3u;
+    devices[1].transport_function = 1u;
+    devices[1].transport_channel = 1u;
+    devices[1].transport_device = 1u;
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 2u,
+                                          &matched) != PROS_ATA_OK ||
+        matched != &devices[1])
+        return PROS_ATA_EIO;
+    devices[0] = devices[1];
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 2u,
+                                          &matched) != PROS_ATA_EIO ||
+        matched != 0)
+        return PROS_ATA_EIO;
+    devices[0].transport_device = 0u;
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 1u,
+                                          &matched) != PROS_ATA_ENODEV ||
+        matched != 0)
+        return PROS_ATA_EIO;
+    locator.interface_path[4] = 1u;
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 2u,
+                                          &matched) != PROS_ATA_EINVAL ||
+        matched != 0)
+        return PROS_ATA_EIO;
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
                           uint16_t io_base, uint16_t ctrl_base,
                           uint8_t drive)
@@ -1318,6 +1414,8 @@ int pros_ata_pio_selftest(void)
         ata_final_completion_fault_selftest() != PROS_ATA_OK ||
         ata_chunk_boundary_selftest() != PROS_ATA_OK ||
         ata_status_poll_fault_sweep_selftest() != PROS_ATA_OK)
+        return PROS_ATA_EIO;
+    if (ata_edd3_identity_selftest() != PROS_ATA_OK)
         return PROS_ATA_EIO;
 
     /* FS-11: terminal per-sector status classification. */

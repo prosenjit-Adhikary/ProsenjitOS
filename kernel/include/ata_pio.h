@@ -90,6 +90,11 @@ int pros_ata_pio_discover_pci_with_ops(
 /* Production wrapper: bounded PCI scan, read-only BAR assignment and PIO IDENTIFY. */
 int pros_ata_pio_discover_pci(struct pros_ata_pio *devices,
                               uint32_t capacity, uint32_t *count);
+/* Match an EDD3 PCI locator to exactly one independently discovered ATA unit. */
+int pros_ata_pio_match_edd3_pci_device(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    struct pros_ata_pio *devices, uint32_t count,
+    struct pros_ata_pio **matched);
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive);
 /* Compatibility probe: primary-channel master. */
