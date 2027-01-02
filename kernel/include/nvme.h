@@ -6,6 +6,7 @@
 #define PROS_NVME_EUNSUPPORTED -2
 #define PROS_NVME_EOVERFLOW -3
 #define PROS_NVME_EIO -4
+#define PROS_NVME_EAGAIN -5
 #define PROS_NVME_MAX_PAGE_SIZE (1u << 27)
 struct pros_nvme_caps {
  uint16_t max_queue_entries;
@@ -26,6 +27,15 @@ struct pros_nvme_namespace {
  uint16_t metadata_size;
  uint8_t lba_format_index, metadata_extended, protection_information;
 };
+struct pros_nvme_command {
+ uint32_t command_dword0, namespace_id;
+ uint64_t reserved, metadata_pointer, data_pointer1, data_pointer2;
+ uint32_t command_dword10, command_dword11, command_dword12, command_dword13, command_dword14, command_dword15;
+};
+struct pros_nvme_completion {
+ uint32_t result, reserved;
+ uint16_t submission_queue_head, submission_queue_id, command_id, status;
+};
 struct pros_nvme_prp_plan {
  uint64_t first_page_offset;
  uint32_t data_page_count, prp_list_entries;
@@ -34,6 +44,8 @@ struct pros_nvme_prp_plan {
 int pros_nvme_decode_capabilities(uint64_t cap, struct pros_nvme_caps *out);
 int pros_nvme_validate_controller(const uint8_t identify[4096], const struct pros_nvme_caps *caps, struct pros_nvme_controller_info *out);
 int pros_nvme_validate_namespace(const uint8_t identify[4096], struct pros_nvme_namespace *out);
+int pros_nvme_build_identify_command(struct pros_nvme_command *command, uint16_t command_id, uint32_t namespace_id, uint8_t cns, uint64_t prp1, uint64_t prp2);
+int pros_nvme_completion_check(const struct pros_nvme_completion *completion, uint8_t expected_phase);
 int pros_nvme_plan_prps(uint64_t data_address, uint64_t byte_count, uint32_t controller_page_size, struct pros_nvme_prp_plan *out);
 int pros_nvme_doorbell_offset(uint32_t queue_id, uint8_t completion_queue, uint8_t stride_shift, uint64_t *offset);
 #endif
