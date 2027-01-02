@@ -2295,6 +2295,7 @@ static int process_spawn_queue_exit(struct pros_process *process,
     return 0;
 }
 
+#if !defined(PROSENJIT_HOST_TEST) || defined(PROS_PROCESS_TEST_HOOKS)
 static int process_exit_queue_pop(struct pros_process_exit_job *job)
 {
     uint64_t flags;
@@ -2321,6 +2322,7 @@ static int process_exit_queue_pop(struct pros_process_exit_job *job)
     pros_ticket_lock_release(&process_exit_queue_lock, flags);
     return 1;
 }
+#endif
 
 #if defined(PROS_PROCESS_TEST_HOOKS)
 void process_test_exit_worker_enable(void)
