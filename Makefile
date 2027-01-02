@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests pkg-host-tests
 
 all: iso
 
@@ -93,3 +93,7 @@ init-manifest-tool-test:
 # Focused native-root host regressions; the full build script also runs these suites.
 rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test
 	bash scripts/test_rootfs_architecture_contract.sh
+# Host validation of the freestanding native package core.
+pkg-host-tests:
+	bash scripts/test_pkg.sh
+	bash scripts/test_pkg_durability.sh

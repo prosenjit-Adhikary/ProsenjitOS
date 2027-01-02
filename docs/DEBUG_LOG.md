@@ -2606,3 +2606,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Security Architecture run [52945959354](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52945959354): **PASS** on the current implementation head.
 - Build/Boot run [52945959328](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52945959328): **PENDING** behind earlier Build/Boot run [52943798799](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52943798799). The earlier run's 2-vCPU repeat passed 50/50 and its 4-vCPU repeat was progressing without failures, but that earlier source head predates the new syscalls. It is not validation of this extension.
 - Remaining boundaries: UEFI/GRUB native ProsenjitFS root discovery, native AHCI/NVMe storage, owner-generated signed `/init.manifest`, persistent hardware-backed anti-rollback, multi-vCPU I/O against a persistent native RootFS, and physical FS-14 power-loss acceptance. STAT and RENAME syscalls are not exposed in this basic ABI extension. No FAT/exFAT root fallback or synthetic owner signing key is introduced.
+
+## 2027-01-01 — Serialize native package-service workspace access
+
+- Cross-checked the kernel service against the package-core API contract. The service owns one shared manager/workspace, while the existing filesystem transaction lock only protects the core's transactional write path; read-only inspect/verify/entry-resolution calls also use the shared workspace.
+- Added a distinct atomic, non-blocking service API-admission guard around every public inspect/install/remove/rollback/verify/resolve operation. Concurrent or re-entrant access returns the explicit service status `PROS_PKG_SERVICE_EBUSY`; the existing filesystem transaction lock and VFS synchronization behavior are unchanged.
+- Extended the test-boot real-RootFS service selftest to verify re-entrant rejection. This proves the busy gate's fail-fast behavior only; it is not a claim of a concurrent AP/multi-vCPU package workload test.
+- Changed: `kernel/package_manager.c`, `kernel/include/package_manager.h`, `docs/PACKAGE-MANAGER.md`, and this log. The code candidate is based on parent `67aed939f6b6d51ac411a7c5577dc4872cfbd576` on `feature/native-pkgmgr-vfs-bridge-20270101`.
+- **Verification:** exact-head host tests, Build/Boot, Security Architecture, and the RootFS test-boot acceptance must be re-run on the new commit. No new-head PASS is claimed in this entry.
+
+## 2027-01-01 — Exercise package-service admission under pthread contention
+
+- Factored the production non-blocking API-admission guard into `kernel/include/package_service_gate.h`; `kernel/package_manager.c` now uses that exact shared implementation for all service entry points.
+- Added `tests/pkg_service_gate_concurrency_test.c` and `scripts/test_pkg_gate_concurrency.sh`. Sixteen host threads perform 64,000 simultaneous try-admission attempts and assert that at most one caller is inside the critical section, with both successful and busy outcomes observed.
+- Wired the test into `scripts/test_pkg.sh` and the package workflow path/syntax checks.
+- Local strict GCC pthread stress: 10 consecutive executions passed; all reported `max_active=1`, with non-zero admitted and busy callers. This is gate-level host contention evidence, not a concurrent ProsenjitFS package transaction or real multi-vCPU runtime acceptance.
+- Exact integrated-kernel package host, Security, and Build/Boot workflows must run on the resulting commit before it is accepted.

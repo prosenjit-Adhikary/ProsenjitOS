@@ -62,7 +62,11 @@
 #include "fatfs_disk.h"
 #include "fatfs_provider.h"
 #include "vfs.h"
+#include "package_manager.h"
 #include "prosenjitfs.h"
+#ifdef PROSENJIT_TEST_BOOT
+#include "pkg_selftest.h"
+#endif
 #include "vfs_provider.h"
 #include "syscall.h"
 #include "security_hardening.h"
@@ -4779,6 +4783,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
+#ifdef PROSENJIT_TEST_BOOT
+    {
+        uint32_t pkg_fault_points = 0u;
+        int pkg_rc = pros_pkg_selftest(&pkg_fault_points);
+        if (pkg_rc != 0) {
+            serial_write("ProsenjitOS: package store self-test FAILED at line ");
+            serial_hex64((uint64_t)pkg_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile("cli; hlt");
+        }
+        serial_write("ProsenjitOS: package store self-test passed, power-loss points = ");
+        serial_hex64((uint64_t)pkg_fault_points);
+        serial_write("\n");
+    }
+#endif
     if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
         serial_write("ProsenjitOS: ERROR early PCI enumeration failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4964,6 +4983,38 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_hex64((uint64_t)(int64_t)attach_rc);
                 serial_write("\n");
                 native_storage_fail("initial process root/cwd attachment", attach_rc);
+            }
+            {
+                int package_rc = pros_pkg_service_init();
+                if (package_rc == PROS_PKG_SERVICE_OK) {
+#ifdef PROSENJIT_TEST_BOOT
+                    int service_test_rc = pros_pkg_service_selftest();
+                    if (service_test_rc != 0) {
+                        serial_write("ProsenjitOS: ERROR native package service RootFS self-test rc=");
+                        serial_hex64((uint64_t)(int64_t)service_test_rc);
+                        serial_write("\n");
+                        for (;;) __asm__ volatile ("cli; hlt");
+                    }
+                    serial_write("ProsenjitOS: native package service real-RootFS install/verify/upgrade/rollback/remove passed\n");
+#else
+                    serial_write("ProsenjitOS: native package VFS store ready; publisher trust is fail-closed until provisioned\n");
+#endif
+                } else {
+                    serial_write("ProsenjitOS: native package service disabled; stage=");
+                    serial_hex64(pros_pkg_service_failure_stage());
+                    serial_write("; raw rc=");
+                    serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_rc());
+                    serial_write("; service rc=");
+                    serial_hex64((uint64_t)(int64_t)package_rc);
+                    serial_write("; detail stage=");
+                    serial_hex64(pros_pkg_service_failure_detail_stage());
+                    serial_write("; detail rc=");
+                    serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_detail_rc());
+                    serial_write("\n");
+#ifdef PROSENJIT_TEST_BOOT
+                    native_storage_fail("native package service initialization", package_rc);
+#endif
+                }
             }
         }
 #ifdef PROSENJIT_TEST_BOOT
