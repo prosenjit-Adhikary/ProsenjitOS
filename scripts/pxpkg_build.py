@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 import struct
 
+MAX_PACKAGE_FILE_BYTES = 1024 * 1024
+
 
 def openssl(*args):
     return subprocess.run(["openssl", *args], check=True, stdout=subprocess.PIPE).stdout
