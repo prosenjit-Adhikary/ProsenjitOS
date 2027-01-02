@@ -47,6 +47,28 @@ int thread_block(void *wait_channel)
     return 0;
 }
 
+int thread_block_current(void)
+{
+    if (!host_current_thread ||
+        __atomic_load_n(&host_current_thread->state, __ATOMIC_ACQUIRE) !=
+            PROS_THREAD_RUNNING)
+        return -1;
+    __atomic_store_n(&host_current_thread->state, PROS_THREAD_BLOCKED,
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+
+int thread_unblock_current(void)
+{
+    if (!host_current_thread ||
+        __atomic_load_n(&host_current_thread->state, __ATOMIC_ACQUIRE) !=
+            PROS_THREAD_BLOCKED)
+        return -1;
+    __atomic_store_n(&host_current_thread->state, PROS_THREAD_RUNNING,
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+
 int thread_wake(struct pros_thread *thread)
 {
     if (!thread)
@@ -515,6 +537,121 @@ int main(void)
             return 1;
         if (process_wait(&parent_process, 2010u, &wait_exit) != 0 ||
             wait_exit != 75)
+            return 1;
+
+        host_current_thread = 0;
+        process_set_current(0);
+    }
+
+    /* Runtime TERMINATE and EXIT exercise the bounded worker queue, including
+     * duplicate admission and queue-full rollback without losing process state. */
+    {
+        struct pros_process child_terminate;
+        struct pros_process child_terminate_full;
+        struct pros_process child_user_exit;
+        struct pros_process child_user_exit_full;
+        struct pros_process *queued_process = 0;
+        struct pros_thread user_exit_thread = {0};
+        struct pros_thread failed_exit_thread = {0};
+        int32_t queued_code = 0;
+        uint32_t queued = 0u;
+
+        process_test_exit_worker_enable();
+        parent_process.syscall_policy |=
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_TERMINATE) |
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_EXIT);
+        process_set_current(&parent_process);
+
+        if (setup_child(&child_terminate, 2011u) != 0)
+            return 1;
+        atomic_store_explicit(&child_terminate.exec_state, PROS_EXEC_SPENT,
+                              memory_order_release);
+        if (process_terminate_child(&parent_process, 2011u, 76) != 0 ||
+            __atomic_load_n(&child_terminate.exit_work_queued,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            process_terminate_child(&parent_process, 2011u, 77) == 0 ||
+            process_test_exit_queue_pop(&queued_process, &queued_code) != 1 ||
+            queued_process != &child_terminate || queued_code != 76 ||
+            process_test_exit_queue_pop(&queued_process, &queued_code) != 0 ||
+            process_exit(&child_terminate, 76) != 0 ||
+            __atomic_load_n(&child_terminate.exit_work_queued,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            process_wait(&parent_process, 2011u, &observed) != 0 || observed != 76)
+            return 1;
+
+        if (setup_child(&child_terminate_full, 2012u) != 0)
+            return 1;
+        atomic_store_explicit(&child_terminate_full.exec_state, PROS_EXEC_SPENT,
+                              memory_order_release);
+        queued = 0u;
+        while (process_test_exit_queue_push(&parent_process,
+                                            (int32_t)(1000u + queued)) == 0)
+            ++queued;
+        if (queued == 0u ||
+            process_terminate_child(&parent_process, 2012u, 77) == 0 ||
+            __atomic_load_n(&child_terminate_full.exit_work_queued,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return 1;
+        for (uint32_t i = 0u; i < queued; ++i) {
+            if (process_test_exit_queue_pop(&queued_process, &queued_code) != 1 ||
+                queued_process != &parent_process ||
+                queued_code != (int32_t)(1000u + i))
+                return 1;
+        }
+        if (process_test_exit_queue_pop(&queued_process, &queued_code) != 0 ||
+            process_exit(&child_terminate_full, 77) != 0 ||
+            process_wait(&parent_process, 2012u, &observed) != 0 || observed != 77)
+            return 1;
+
+        if (setup_child(&child_user_exit, 2013u) != 0)
+            return 1;
+        atomic_store_explicit(&child_user_exit.exec_state, PROS_EXEC_SPENT,
+                              memory_order_release);
+        user_exit_thread.process = &child_user_exit;
+        atomic_store_explicit(&user_exit_thread.state, PROS_THREAD_RUNNING,
+                              memory_order_release);
+        host_current_thread = &user_exit_thread;
+        process_set_current(&child_user_exit);
+        if (process_request_user_exit(&child_user_exit, 78) != 0 ||
+            __atomic_load_n(&child_user_exit.exit_work_queued,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            atomic_load_explicit(&user_exit_thread.state, memory_order_acquire) !=
+                PROS_THREAD_BLOCKED ||
+            process_test_exit_queue_pop(&queued_process, &queued_code) != 1 ||
+            queued_process != &child_user_exit || queued_code != 78 ||
+            process_exit(&child_user_exit, queued_code) != 0 ||
+            process_wait(&parent_process, 2013u, &observed) != 0 || observed != 78)
+            return 1;
+
+        if (setup_child(&child_user_exit_full, 2014u) != 0)
+            return 1;
+        atomic_store_explicit(&child_user_exit_full.exec_state, PROS_EXEC_SPENT,
+                              memory_order_release);
+        failed_exit_thread.process = &child_user_exit_full;
+        atomic_store_explicit(&failed_exit_thread.state, PROS_THREAD_RUNNING,
+                              memory_order_release);
+        host_current_thread = &failed_exit_thread;
+        process_set_current(&child_user_exit_full);
+        queued = 0u;
+        while (process_test_exit_queue_push(&parent_process,
+                                            (int32_t)(2000u + queued)) == 0)
+            ++queued;
+        if (queued == 0u ||
+            process_request_user_exit(&child_user_exit_full, 79) == 0 ||
+            __atomic_load_n(&child_user_exit_full.exit_work_queued,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            atomic_load_explicit(&failed_exit_thread.state, memory_order_acquire) !=
+                PROS_THREAD_RUNNING)
+            return 1;
+        for (uint32_t i = 0u; i < queued; ++i) {
+            if (process_test_exit_queue_pop(&queued_process, &queued_code) != 1 ||
+                queued_process != &parent_process ||
+                queued_code != (int32_t)(2000u + i))
+                return 1;
+        }
+        if (process_test_exit_queue_pop(&queued_process, &queued_code) != 0 ||
+            process_exit(&child_user_exit_full, 79) != 0 ||
+            process_wait(&parent_process, 2014u, &observed) != 0 || observed != 79)
             return 1;
 
         host_current_thread = 0;
@@ -1031,12 +1168,12 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    /* The fixture has sixteen successful process teardowns, including the
-     * runtime WAIT case and five execution-lifecycle ordering/rollback cases.
+    /* The fixture has twenty successful process teardowns, including runtime
+     * WAIT/TERMINATE/EXIT cases and five execution-lifecycle ordering cases.
      * The injected thread-reap failure is retried once, so reap is +1. */
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 16u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 17u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 16u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 20u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 21u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 20u) {
         fprintf(stderr,
                 "resource teardown accounting mismatch: terminate=%u reap=%u destroy=%u\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
