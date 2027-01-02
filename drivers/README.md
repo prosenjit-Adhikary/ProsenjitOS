@@ -33,6 +33,9 @@ as native ProsenjitOS kernel drivers.
 
 - ATA PIO is the implemented block-device provider and is covered by the native
   BIOS persistence test.
+- AHCI now has a read-only PCI/HBA admission slice: exact 01/06/01 matching,
+  BAR5 validation, bounded global-register decoding and immediate MMIO unmap.
+  It does not yet issue SATA commands or register block devices.
 - The boot framebuffer backend is the native display path.
 - The legacy i8042/PS/2 first-port keyboard is registered through the native
   platform-bus INPUT driver. It reuses the Set-1 decoder, bounded input-event
@@ -78,8 +81,9 @@ This is a lifecycle-safe network backend primitive, not a physical NIC driver.
 
 ## Remaining hardware and platform work
 
-Live generic USB HID enumeration/transfer delivery, a production physical NIC, AHCI, NVMe,
-hardware audio, GPU acceleration, generic DMA/IOMMU mediation, dynamic driver
+Live generic USB HID enumeration/transfer delivery, a production physical NIC,
+AHCI SATA command/DMA integration, NVMe, hardware audio, GPU acceleration,
+generic DMA/IOMMU mediation, dynamic driver
 module loading/unloading and isolated user-mode drivers remain separate
 hardware/security workstreams. The offline compatibility bundle currently
 records an origin locator, version, hardware-ID match and verified content
