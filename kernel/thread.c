@@ -863,6 +863,10 @@ static int thread_process_runnable(const struct pros_thread *thread) {
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -946,7 +950,8 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry)
+                              uint64_t tid, uint64_t entry,
+                              int user_publication)
 {
     uint64_t attach_flags = 0u;
     int process_reference = 0;
@@ -969,7 +974,10 @@ static int thread_initialize(struct pros_thread *thread,
      * the commit gate below will reject publication if reaping won the race.
      */
     if (process) {
-        if (process_thread_attach_begin(process) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_begin_user(process)
+            : process_thread_attach_begin(process);
+        if (attach_rc != 0)
             return -1;
         process_reference = 1;
     }
@@ -1038,6 +1046,18 @@ static int thread_initialize(struct pros_thread *thread,
     thread->context.rip = entry;
     thread->context.rflags = 0x202;
     thread->next = 0;
+    if (user_publication) {
+        struct pros_interrupt_frame *frame =
+            &thread->user_interrupt_frame_storage;
+        *frame = (struct pros_interrupt_frame){0};
+        frame->rip = entry;
+        frame->cs = 0x1Bu;
+        frame->rflags = 0x202u;
+        frame->user_rsp = process->user_stack_top;
+        frame->user_ss = 0x23u;
+        thread->interrupt_frame = frame;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
     thread->prev = 0;
 
     /*
@@ -1046,7 +1066,10 @@ static int thread_initialize(struct pros_thread *thread,
      * allocating or freeing the guarded stack pages.
      */
     if (process) {
-        if (process_thread_attach_lock(process, &attach_flags) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_lock_user(process, &attach_flags)
+            : process_thread_attach_lock(process, &attach_flags);
+        if (attach_rc != 0)
             goto fail;
         attach_locked = 1;
     }
@@ -1107,18 +1130,20 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
-        process->user_entry == 0u || process->user_stack_top == 0u ||
+    int rc = -1;
+    if (!thread || !process ||
+        process_exec_user_claim(process) != 0)
+        return -1;
+    if (process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_entry, &entry_physical, &entry_flags) != 0 ||
         !(entry_flags & PROSENJIT_PAGE_USER) ||
         (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_stack_top - 1u, &stack_physical,
@@ -1128,29 +1153,21 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         !(stack_flags & PROSENJIT_PAGE_NX) ||
         address_space_validate_user_range(&process->address_space,
             process->user_stack_top - 1u, 1u, 1) != 0)
-        return -1;
+        goto spent;
 
     if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                          tid, process->user_entry) != 0)
+                          tid, process->user_entry, 1) != 0)
+        goto spent;
+    rc = 0;
+spent:
+    if (process_exec_user_finish(process) != 0)
         return -1;
-
-    struct pros_interrupt_frame *frame =
-        &thread->user_interrupt_frame_storage;
-    *frame = (struct pros_interrupt_frame){0};
-    frame->rip = process->user_entry;
-    frame->cs = 0x1Bu;
-    frame->rflags = 0x202u;
-    frame->user_rsp = process->user_stack_top;
-    frame->user_ss = 0x23u;
-    thread->interrupt_frame = frame;
-    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
-    return 0;
+    return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry, 0);
 }
 
 int thread_process_is_current(const struct pros_process *process) {
