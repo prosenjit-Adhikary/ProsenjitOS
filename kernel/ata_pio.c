@@ -348,9 +348,21 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
     if (!ata->lba48 && lba > 0x0FFFFFFFu)
         return PROS_ATA_ENOTSUP;
 
-    /* A prior command may still own the task file. Preserve the
-     * distinction between an absent device and a device that never became
-     * ready; the block API will map either failure to its I/O error. */
+    /*
+     * Device selection is channel-global. A preceding probe (including an
+     * absent slave) may have left the other unit selected, so select this
+     * request's target before reading STATUS. Otherwise an absent sibling's
+     * 0x00 status incorrectly makes a present device look absent.
+     */
+    if (ata->lba48) {
+        ata_out8(ata, ata->io_base + ATA_REG_HDDEVSEL,
+                 (uint8_t)(0x40u | (ata->drive ? 0x10u : 0u)));
+        ata_delay400ns(ata);
+    } else {
+        ata_select(ata, (uint32_t)lba);
+    }
+
+    /* Preserve absent-device, device-error, and timeout distinctions. */
     {
         int rc = ata_wait_not_busy(ata);
         if (rc != PROS_ATA_OK)
@@ -364,10 +376,6 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
     }
 
     if (ata->lba48) {
-        ata_out8(ata, ata->io_base + ATA_REG_HDDEVSEL,
-                 (uint8_t)(0x40u | (ata->drive ? 0x10u : 0u)));
-        ata_delay400ns(ata);
-
         ata_out8(ata, ata->io_base + ATA_REG_SECCOUNT0, (uint8_t)(count >> 8));
         ata_out8(ata, ata->io_base + ATA_REG_LBA0, (uint8_t)(lba >> 24));
         ata_out8(ata, ata->io_base + ATA_REG_LBA1, (uint8_t)(lba >> 32));
@@ -378,7 +386,6 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
         ata_out8(ata, ata->io_base + ATA_REG_LBA1, (uint8_t)(lba >> 8));
         ata_out8(ata, ata->io_base + ATA_REG_LBA2, (uint8_t)(lba >> 16));
     } else {
-        ata_select(ata, (uint32_t)lba);
         ata_out8(ata, ata->io_base + ATA_REG_SECCOUNT0,
                  (uint8_t)(count == 256u ? 0u : count));
         ata_out8(ata, ata->io_base + ATA_REG_LBA0, (uint8_t)lba);
