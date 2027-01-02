@@ -34,7 +34,7 @@ int pros_nvme_plan_prps(uint64_t addr,uint64_t bytes,uint32_t page,struct pros_n
  out->prp_list_entries=remain<=2u?0u:(uint32_t)(remain-1u);out->transfer_bytes=bytes;return PROS_NVME_OK;
 }
 int pros_nvme_doorbell_offset(uint32_t qid,uint8_t cq,uint8_t shift,uint64_t*out){
- uint64_t index,stride;if(!out||cq>1u||shift>7u)return PROS_NVME_EINVAL;
+ uint64_t index,stride;if(!out||cq>1u||shift>15u)return PROS_NVME_EINVAL;
  index=(uint64_t)qid*2u+(cq?1u:0u);stride=4ULL<<shift;
  if(index>(UINT64_MAX-0x1000u)/stride)return PROS_NVME_EOVERFLOW;
  *out=0x1000u+index*stride;return PROS_NVME_OK;
