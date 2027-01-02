@@ -127,6 +127,17 @@ require(thread, "wait_kind == PROS_THREAD_WAIT_CHILD", "child waiter cancellatio
 require(thread, "wait_kind == PROS_THREAD_WAIT_IPC", "IPC-only wake retry")
 require(thread, "ipc_channel_wake_one(", "IPC wake path")
 require(thread, "process_cancel_child_wait(prev)", "stale child waiter cancellation")
+cancel_wait_start = process.index("void process_cancel_child_wait(")
+cancel_wait_end = process.index("\nint process_terminate_child(", cancel_wait_start)
+cancel_wait = process[cancel_wait_start:cancel_wait_end]
+ordered(cancel_wait, (
+    "it->waiter_thread = 0",
+    "thread->wait_channel = 0",
+    "PROS_THREAD_WAIT_NONE",
+    "wait_wake_pending",
+), "cancelled child WAIT clears process wait target")
+require(test, "process_cancel_child_wait(&cancelled_waiter)",
+        "cancelled child WAIT host regression")
 require(thread, "thread_unblock_current(void)", "self-exit enqueue rollback")
 
 # Parent wait registration and child ZOMBIE publication are synchronized; an
