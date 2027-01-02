@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This document records the native ELF process-launch contract and distinguishes the kernel process syscalls already present from the still-incomplete production userspace launch path. The v1 pointer-free SPAWN request ABI and SPAWN/WAIT/TERMINATE/cleanup-retry/EXIT syscall handlers are implemented at the kernel boundary; they do not yet prove that a newly spawned ELF reaches a scheduler-created CPL3 entry frame or that a production userspace init/supervisor can use them end to end. It is based on the current process, thread, address-space, ELF/init, syscall, and security interfaces. Treat every item marked **required** as a remaining implementation or verification gate.
+This document freezes the proposed contract for launching a native ELF process without claiming that a public spawn/exec syscall or complete userspace launch path already exists. It is based on the current process, thread, address-space, ELF/init, syscall, and security interfaces. Treat every item marked **required** as a gate for implementation.
 
 Architecture boundary: native ELF applications use the Native Subsystem; Windows executables use the separate Windows Subsystem. Both may later integrate with the Shared Desktop Integration Layer. This contract does not put desktop/session logic in kernel-core.
 
@@ -12,7 +12,7 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 - `process_create()` initializes an address space, sets parent and security defaults, publishes the process as READY, and registers it. It does not itself load an ELF image or create a runnable thread.
 - `pros_init_load()` reads and admits `/init`, checks execution security, validates ELF, and calls `pros_elf_load()`. This is an init-image loading path, not a general public spawn/exec ABI.
 - `thread_init()` allocates a supervisor kernel stack from the kernel heap, records ownership on the thread, and builds a kernel bootstrap context. The cooperative and interrupt-frame schedulers validate the selected thread's owned stack and publish its top as TSS `RSP0`; failed address-space switches restore the previous `RSP0`, and reaping refuses to free a stack still published there. The `INT 0x80` gate uses IST=0, so CPL3 syscall entry lands on the selected thread's TSS `RSP0` stack. The interrupt-frame ABI includes the CPL3-only user RSP/SS tail (20 qwords total). `thread_schedule_interrupt()` copies user-originated frames into per-thread storage and validates selectors, user RSP and restricted RFLAGS before restoring them. CPL3 timer preemption remains disabled. `enter_user_mode()` in `boot/entry.asm` is a one-off boot handoff with interrupts disabled, not a general process launcher. **Still missing for native spawn:** construction of the first CPL3 frame for a newly created thread, a production launch/publication transaction, and an end-to-end scheduler-created user-thread launch test. The cooperative `thread_schedule()` path uses kernel-context switching and must never invoke a user entry as a kernel C function; new user threads must be routed exclusively through a validated CPL3 IRET frame. The thread object itself remains caller-owned and must outlive reaping; kernel bootstrap entry is not a user ELF entry mechanism.
-- The public syscall ABI in `include/abi/syscall.h` now assigns syscall numbers for PROCESS_SPAWN, PROCESS_WAIT, PROCESS_TERMINATE, PROCESS_SPAWN_CLEANUP_RETRY, and PROCESS_EXIT. `include/abi/process.h` defines the 48-byte pointer-free v1 SPAWN request. Kernel handlers and host/source regressions exist, but the general production launch path remains incomplete: no verified scheduler-created first CPL3 frame/initial-thread publication path or production user-mode init/supervisor has been demonstrated. Do not describe the syscall ABI's existence as proof of end-to-end process startup.
+- The public syscall ABI currently exposes version, test completion, handle close/duplicate, IPC send/receive, and handle transfer. It has no spawn/exec syscall.
 - The process/thread lifecycle has explicit cleanup constraints: a process cannot be finally unregistered while its address-space root remains, its object has extra references, or it owns live/current threads. Process exit publishes its exit code only after thread termination succeeds.
 
 These facts are prerequisites and constraints, not proof of a working native application launcher.
@@ -105,3 +105,12 @@ Do not run broad smoke-test matrices for every documentation change. Run only th
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
+
+## Implementation update: NATIVE_APP execution-manifest v2
+
+The runtime branch now uses the 192-byte execution-manifest v2 wire format: `PROSINIT` magic, explicit `NATIVE_APP` purpose, artifact identity, exact image length/SHA-256, ABI and release sequence, requested capability/syscall masks, and a 64-byte Ed25519 signature at offset 128. Its signature domain is `ProsenjitOS:execution-manifest:v2:NATIVE_APP`, distinct from `INIT_IMAGE`; the legacy 160-byte `PROSAPP` v1 format is rejected.
+
+A staged child remains hidden from ordinary PID lookup. The manifest authorization path can retain that exact registered staged object under the process registry lock, issue a one-shot token, and retain an immutable image snapshot. The ELF loader consumes the token once and maps only that verified snapshot; unconsumed tokens are cleared on every spawn exit path. A process selftest covers staged-object retention while PID lookup remains hidden.
+
+This does not provision publisher trust or artifact policy. The production NATIVE_APP keyring remains empty and fail-closed, so no production application is authorized to launch. The manifest tool's ephemeral keys are host-test fixtures only, not production trust anchors. A successful end-to-end CPL3 application launch remains a separate QEMU acceptance gate.
+
