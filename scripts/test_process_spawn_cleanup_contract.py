@@ -157,6 +157,20 @@ for fragment in (
 require(app_manifest, "application_trust_key_lookup", "separate application trust domain")
 
 
+# EXIT admission and staged spawn registration share the registry lock:
+# once exit_work_queued is published, an in-flight spawn must not publish a child.
+spawn_start = process.index("int process_spawn_path(")
+spawn_end = process.index("\nint process_wait_block_current(", spawn_start)
+require(process[spawn_start:spawn_end],
+        "__atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u",
+        "spawn rejects a parent with queued exit")
+
+stage_start = process.index("static int process_spawn_register_staged(")
+stage_end = process.index("\nstatic int process_spawn_queue_exit(", stage_start)
+require(process[stage_start:stage_end],
+        "__atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u",
+        "staged registration rejects a parent with queued exit")
+
 # Child processes inherit ordinary file/wait/exit access, but not authority to
 # spawn or terminate descendants or retry another process's cleanup token.
 spawn_register_start = process.index("static int process_spawn_register_staged(")

@@ -2242,6 +2242,7 @@ static int process_spawn_register_staged(
     if (slot->used && slot->pid == child->pid &&
         process_is_registered_locked(parent) && process_is_active(parent) &&
         __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u &&
         parent->root_mount && parent->root_mount->active == 1u &&
         parent->root_vnode && parent->cwd_vnode &&
         parent->root_vnode->mount == parent->root_mount &&
@@ -2536,6 +2537,7 @@ int process_spawn_path(struct pros_process *parent,
         uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(parent) && process_is_active(parent) &&
             __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u &&
             (parent->syscall_policy &
              PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) != 0u &&
             object_retain(&parent->object) == 0)
