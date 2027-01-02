@@ -587,7 +587,6 @@ int main(int argc, char **argv)
 
     if (pros_init_manifest_parse(manifest_data, manifest_length,
                                  &parsed_manifest) != PROS_INIT_MANIFEST_OK ||
-        parsed_manifest.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
         parsed_manifest.abi_major != PROS_INIT_ABI_MAJOR ||
         parsed_manifest.abi_minor > PROS_INIT_ABI_MINOR ||
         !pros_init_manifest_matches_image(&parsed_manifest, image,
