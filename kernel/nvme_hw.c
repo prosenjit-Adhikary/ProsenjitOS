@@ -158,7 +158,7 @@ static int nvme_submit(struct pros_nvme_controller *c,
     struct pros_nvme_command *sq;
     struct pros_nvme_completion *cq;
     uint16_t cid, next_tail;
-    uint64_t sq_offset, cq_offset;
+    uint8_t expected_phase;
     int rc;
     if (!c || !q || !command || c->failed || q->depth < 2u)
         return PROS_NVME_ESTATE;
@@ -167,6 +167,7 @@ static int nvme_submit(struct pros_nvme_controller *c,
     next_tail = (uint16_t)((q->sq_tail + 1u) % q->depth);
     if (next_tail == q->sq_head) return PROS_NVME_EAGAIN;
     cid = q->next_command_id++;
+    expected_phase = q->phase;
     sq[q->sq_tail] = *command;
     sq[q->sq_tail].command_dword0 =
         (sq[q->sq_tail].command_dword0 & 0x0000FFFFu) | ((uint32_t)cid << 16);
@@ -179,8 +180,6 @@ static int nvme_submit(struct pros_nvme_controller *c,
         c->failed = 1u;
         return PROS_NVME_EIO;
     }
-    (void)sq_offset;
-    (void)cq_offset;
     for (uint32_t poll = 0u; poll < PROS_NVME_CONTROLLER_POLL_BUDGET; ++poll) {
         struct pros_nvme_completion completion;
         if (nvme_sync_cpu(&q->completion,
@@ -207,7 +206,7 @@ static int nvme_submit(struct pros_nvme_controller *c,
             c->failed = 1u;
             return rc;
         }
-        return pros_nvme_completion_check(&completion, (uint8_t)(q->phase ^ (q->cq_head == 0u)));
+        return pros_nvme_completion_check(&completion, expected_phase);
     }
     /* The command may still own every DMA address it was given. Quarantine. */
     c->failed = 1u;
@@ -252,6 +251,10 @@ static int nvme_create_io_queues(struct pros_nvme_controller *c)
         return PROS_NVME_EIO;
     return PROS_NVME_OK;
 }
+static int nvme_block_read(struct pros_block_device *block, uint64_t lba, uint32_t count, void *buffer);
+static int nvme_block_write(struct pros_block_device *block, uint64_t lba, uint32_t count, const void *buffer);
+static int nvme_block_flush(struct pros_block_device *block);
+
 static int nvme_register_namespaces(struct pros_nvme_controller *c)
 {
     uint32_t cursor = 0u;
@@ -280,7 +283,7 @@ static int nvme_register_namespaces(struct pros_nvme_controller *c)
             slot->controller = c;
             slot->namespace_id = nsid;
             if (block_device_init(&slot->block, geometry.logical_block_size,
-                    geometry.size_lbas, 0, 0, slot) != PROS_BLOCK_OK)
+                    geometry.size_lbas, nvme_block_read, nvme_block_write, slot) != PROS_BLOCK_OK)
                 return PROS_NVME_EIO;
             /* Install callbacks after the namespace identity is stable. */
             slot->active = 1u;
@@ -291,12 +294,6 @@ static int nvme_register_namespaces(struct pros_nvme_controller *c)
     }
     return c->namespace_count ? PROS_NVME_OK : PROS_NVME_ENODEV;
 }
-static int nvme_block_read(struct pros_block_device *block, uint64_t lba,
-                           uint32_t count, void *buffer);
-static int nvme_block_write(struct pros_block_device *block, uint64_t lba,
-                            uint32_t count, const void *buffer);
-static int nvme_block_flush(struct pros_block_device *block);
-
 static int nvme_register_namespaces_with_callbacks(struct pros_nvme_controller *c)
 {
     for (uint32_t i = 0u; i < c->namespace_count; ++i) {
