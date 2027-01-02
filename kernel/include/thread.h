@@ -81,6 +81,8 @@ struct pros_thread {
     struct pros_user_segment_state user_segments;
     /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
     uint64_t cpu_affinity_mask;
+    /* Deferred process-wait wake when an exit races syscall-frame publication. */
+    _Atomic uint8_t wait_wake_pending;
 };
 
 _Static_assert(
@@ -126,6 +128,8 @@ struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
+/* Block the current thread without registering an IPC/object waiter. */
+int thread_block_current(void);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
 
