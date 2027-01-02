@@ -129,6 +129,7 @@ static struct pros_nvme_pci_probe nvme_pci_probes[PROS_NVME_MAX_CONTROLLERS];
 static uint32_t nvme_pci_probe_count;
 static struct pros_nvme_controller nvme_runtime[PROS_NVME_MAX_CONTROLLERS];
 static uint32_t nvme_runtime_count;
+static struct pros_block_device *native_nvme_root_device;
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
@@ -4954,6 +4955,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("; live controllers=");
     serial_hex64(nvme_runtime_count);
     serial_write("\n");
+    native_nvme_root_device = 0;
+    if (!boot_edd3_locator) {
+        for (uint32_t nvme_i = 0u; nvme_i < PROS_NVME_MAX_CONTROLLERS; ++nvme_i) {
+            struct pros_nvme_controller *controller = &nvme_runtime[nvme_i];
+            if (!controller->initialized)
+                continue;
+            for (uint32_t ns_i = 0u; ns_i < controller->namespace_count; ++ns_i) {
+                struct pros_nvme_namespace_device *ns = &controller->namespaces[ns_i];
+                struct pros_partition selected;
+                int root_rc;
+                if (!ns->active)
+                    continue;
+                root_rc = pros_storage_select_native_root(&ns->block, &selected);
+                if (root_rc == PROS_STORAGE_OK) {
+                    if (native_nvme_root_device) {
+                        serial_write("ProsenjitOS: ERROR multiple NVMe ProsenjitFS root candidates; refusing ambiguous root selection\n");
+                        for (;;) __asm__ volatile ("cli; hlt");
+                    }
+                    native_nvme_root_device = &ns->block;
+                } else if (root_rc != PROS_STORAGE_ENOTSUP &&
+                           root_rc != PROS_STORAGE_ENODEV &&
+                           root_rc != PROS_STORAGE_EINVAL) {
+                    serial_write("ProsenjitOS: ERROR NVMe root candidate validation failed rc=");
+                    serial_hex64((uint64_t)(int64_t)root_rc);
+                    serial_write("\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
+            }
+        }
+        if (native_nvme_root_device) {
+            native_storage_boot = 1u;
+            serial_write("ProsenjitOS: NVMe ProsenjitFS root candidate selected from active namespaces\n");
+        }
+    }
     if (native_storage_boot) {
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
