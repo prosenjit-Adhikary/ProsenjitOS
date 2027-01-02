@@ -113,7 +113,7 @@ nvme-unit-test:
 	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/nvme.c tests/nvme_core_test.c -Wl,--gc-sections -o $(BUILD_DIR)/nvme_core_test
 	$(BUILD_DIR)/nvme_core_test
 
-# Host-side NVMe controller register/queue geometry regression.
+# Host-side NVMe doorbell register offset regression.
 nvme-controller-unit-test:
 	mkdir -p $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/nvme.c kernel/nvme_hw.c tests/nvme_hw_test.c -Wl,--gc-sections -o $(BUILD_DIR)/nvme_hw_test
