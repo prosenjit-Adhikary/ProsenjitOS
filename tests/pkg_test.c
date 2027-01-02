@@ -54,6 +54,19 @@ static int t_read(void *c, const char *p, uint8_t *b, uint64_t cap, uint64_t *le
     *len = n->len;
     return PROS_PKG_FS_OK;
 }
+static int t_read_open(void *c,const char *p,struct pros_pkg_stream *s) {
+ struct node *n=find(p); (void)c; if(!n) return PROS_PKG_FS_NOENT;
+ if(n->dir||!s) return PROS_PKG_FS_ERROR; memset(s,0,sizeof(*s));
+ s->opaque[0]=(uint64_t)(uintptr_t)n; s->size=n->len; return PROS_PKG_FS_OK;
+}
+static int t_read_next(void *c,struct pros_pkg_stream *s,uint8_t *b,uint32_t cap,uint32_t *got) {
+ struct node *n=(struct node *)(uintptr_t)s->opaque[0]; uint64_t left; uint32_t take; (void)c;
+ if(!n||!b||!cap||!got||s->position>n->len) return PROS_PKG_FS_ERROR;
+ left=n->len-s->position; take=left<cap?(uint32_t)left:cap;
+ if(take) memcpy(b,n->data+s->position,take); *got=take; s->position+=take; return PROS_PKG_FS_OK;
+}
+static int t_read_close(void *c,struct pros_pkg_stream *s) { (void)c; if(!s)return PROS_PKG_FS_ERROR; memset(s,0,sizeof(*s)); return PROS_PKG_FS_OK; }
+
 static int t_write(void *c, const char *p, const uint8_t *d, uint64_t len, int x)
 {
     int fail = crash();
@@ -127,17 +140,15 @@ static struct blob load(const char *dir, const char *name)
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     f = fopen(path, "rb");
     CHECK(f);
-    b.d = malloc(1 << 20);
-    b.n = fread(b.d, 1, 1 << 20, f);
-    fclose(f);
+    CHECK(fseek(f,0,SEEK_END)==0); { long z=ftell(f); CHECK(z>=0&&fseek(f,0,SEEK_SET)==0); b.n=(uint64_t)z; }
+    b.d=malloc(b.n?(size_t)b.n:1u); CHECK(b.d!=NULL); CHECK(fread(b.d,1,(size_t)b.n,f)==b.n); fclose(f);
     return b;
 }
 
 static struct pros_pkg_workspace ws;
 static struct pros_pkg_key keys[2];
 static struct pros_pkg_policy policy = { keys, 2, 0 };
-static struct pros_pkg_fs fs = { 0, t_read, t_write, t_mkdir, t_remove,
-                                 t_sync, t_lock, t_unlock };
+static struct pros_pkg_fs fs = { .ctx=0,.read=t_read,.read_open=t_read_open,.read_next=t_read_next,.read_close=t_read_close,.write=t_write,.mkdir=t_mkdir,.remove=t_remove,.sync=t_sync,.lock=t_lock,.unlock=t_unlock };
 static struct pros_pkg_manager m = { &fs, &policy, &ws, "/r" };
 
 #define INSTALL(b, f) pros_pkg_install(&m, (b).d, (b).n, (f))
@@ -289,7 +300,7 @@ int main(int argc, char **argv)
     struct node *n;
     CHECK(argc == 2);
     d = argv[1];
-    ws.scratch_size = 1 << 20;
+    ws.scratch_size = PROS_PKG_IO_CHUNK;
     ws.scratch = malloc(ws.scratch_size);
     read_key(d, "a.pub", &keys[0]);
     read_key(d, "b.pub", &keys[1]);

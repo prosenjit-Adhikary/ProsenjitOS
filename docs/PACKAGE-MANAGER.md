@@ -68,10 +68,14 @@ The package core also has host regressions for full 32-byte digest storage paths
 - Extend crash coverage for all larger dirty-sector subsets and concurrent transactions. The current selected partial-sector model verifies either valid recovery or fail-closed rejection for its sampled patterns; it does not prove reconstruction from every torn metadata pattern or hardware/controller flush behavior.
 - Provision a separately owner-approved PACKAGE-purpose publisher key, with key custody and rotation/revocation policy, before enabling production installs. Keep the existing `INIT_IMAGE` key isolated.
 
-## Operational limits
+## Bounded I/O and current format boundary
 
-- The core bounds packages/files and installed package counts; the native service applies tighter image/file limits than the generic format.
-- The complete package image and package workspace are held in memory.
+- Installed payload verification uses stable open-file handles and incremental SHA-256 with a fixed 64 KiB buffer; RAM use does not scale with payload size.
+- The host builder hashes payloads in 1 MiB chunks and streams payload files directly to the tar writer; the 1 MiB per-file builder cap is removed.
+- The kernel 1 MiB per-file and 8 MiB package-image caps are removed. The install API still receives a contiguous mapped archive span; a streaming archive-input API remains a required follow-up.
+- `.pxapp` v1 USTAR has an octal member-size field ceiling just under 8 GiB. Larger members require a versioned large-file extension and matching kernel parser; this is a format limit, not a 100 MiB or RAM policy cap.
+- Manifest size, file count, dependency count and installed-package count remain explicit metadata/workspace bounds.
+
 - Database checksums detect corruption, not a privileged attacker who can rewrite the protected package root.
 - No repository download, automatic repository trust distribution, signed revocation feed or application-data removal is provided.
 - Removing an application does not imply that all user application data is deleted.
