@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests ahci-unit-test
 
 all: iso
 
@@ -93,3 +93,9 @@ init-manifest-tool-test:
 # Focused native-root host regressions; the full build script also runs these suites.
 rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test
 	bash scripts/test_rootfs_architecture_contract.sh
+ 
+# Host-side AHCI HBA register and PCI identity validation.
+ahci-unit-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/ahci.c tests/ahci_probe_test.c -Wl,--gc-sections -o $(BUILD_DIR)/ahci_probe_test
+	$(BUILD_DIR)/ahci_probe_test
