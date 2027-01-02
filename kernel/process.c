@@ -82,6 +82,8 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
+static void process_spawn_slot_release_reaped(
+    struct pros_process *process);
 /*
  * Synchronous creators own their reservation nodes on the stack. Nodes are
  * linked/unlinked only under process_registry_lock and remain alive until
@@ -219,6 +221,15 @@ static int process_register_locked(struct pros_process *process,
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
+
+    /* A PID reserved by a staged spawn slot belongs only to that slot's
+     * embedded process object; unrelated registration must not steal it. */
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (process_spawn_slots[i].used &&
+            process_spawn_slots[i].pid == process->pid &&
+            &process_spawn_slots[i].process != process)
+            return -1;
+    }
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -377,6 +388,14 @@ int process_manager_init(void)
     struct pros_process *old_current = process_current_local();
     process_list = 0;
     next_pid = 1u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
+        process_spawn_slots[i] = (struct pros_process_spawn_slot){0};
+    process_next_cleanup_token = 1u;
+    process_exit_queue_head = 0u;
+    process_exit_queue_tail = 0u;
+    process_exit_queue_count = 0u;
+    process_exit_worker_initialized = 0u;
+    process_exit_worker_tid = UINT64_MAX;
 #ifdef PROSENJIT_HOST_TEST
     host_current_process = 0;
 #else
@@ -1104,6 +1123,7 @@ static void process_exit_mark_retryable(struct pros_process *process)
 int process_exit(struct pros_process *process, int32_t exit_code)
 {
     uint64_t flags;
+    struct pros_thread *waiter_thread = 0;
     uint32_t current_cpu_refs = 0u;
     uint32_t reap_state;
     int quiesced = 0;
@@ -1225,9 +1245,17 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     process->exit_code = exit_code;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
+    waiter_thread = process->waiter_thread;
+    process->waiter_thread = 0;
+    __atomic_store_n(&process->spawn_staged, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_IDLE, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
+    /* A wake may be deferred until the scheduler publishes the fresh CPL3
+     * interrupt frame; thread_wake() records that edge for scheduler retry. */
+    if (waiter_thread)
+        (void)thread_wake(waiter_thread);
     (void)object_release(&process->object);
     return 0;
 
@@ -1259,12 +1287,14 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     child = process_lookup_locked(pid);
     if (!child || child == parent || child->parent != parent ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE ||
+        (child->waiter_thread && child->waiter_thread != thread_current()) ||
         object_retain(&child->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&parent->object);
         return -1;
     }
     child_exit_code = child->exit_code;
+    child->waiter_thread = 0;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     /*
@@ -1347,6 +1377,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     *exit_code = child_exit_code;
     /* The registry reference was dropped by unregister; this is the wait pin. */
     (void)object_release(&child->object);
+    process_spawn_slot_release_reaped(child);
     (void)object_release(&parent->object);
     return 0;
 }
