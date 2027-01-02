@@ -534,7 +534,6 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                             uint8_t opcode)
 {
     struct pros_nvme_controller *c;
-    uint8_t *bytes = (uint8_t *)buffer;
     uint32_t remaining = count;
     uint64_t current_lba = lba;
     uint64_t irq_flags;
@@ -547,7 +546,6 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
     irq_flags = pros_ticket_lock_acquire(&c->io_lock);
     while (remaining) {
         struct pros_dma_buffer data = {0}, prp = {0};
-        struct pros_nvme_prp_plan plan;
         struct pros_nvme_command command = {0};
         uint32_t blocks = remaining;
         uint64_t bytes_this, pages, prp2 = 0u, list_pages = 0u;
@@ -615,11 +613,7 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                 c->failed_prp = prp;
                 data = (struct pros_dma_buffer){0};
                 prp = (struct pros_dma_buffer){0};
-                if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
-                    nvme_release_all(c);
-                    pci_unmap_mmio_bar(&c->bar);
-                    c->initialized = 0u;
-                }
+                nvme_recover_failed_controller(c);
                 rc = PROS_BLOCK_EIO;
                 goto io_cleanup;
             }
