@@ -62,7 +62,7 @@ def validate_application_manifest(path, image):
         raise ValueError("application manifest does not bind the exact package executable bytes")
     if abi_major != 1 or abi_minor != 0 or release_sequence == 0:
         raise ValueError("application manifest has unsupported ABI or zero release sequence")
-    if not any(raw[44:60]) or not any(raw[92:108]) or raw[124:128] != b"\\0" * 4:
+    if not any(raw[44:60]) or not any(raw[92:108]) or raw[124:128] != b"\0" * 4:
         raise ValueError("application manifest has an invalid key/artifact identity or reserved bytes")
     return raw
 
