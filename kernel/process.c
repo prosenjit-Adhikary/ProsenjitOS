@@ -1475,6 +1475,10 @@ int process_set_state(struct pros_process *process, uint32_t state)
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_live(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED ||
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
          state != PROS_PROCESS_DEAD) ||
         (atomic_load_explicit(&process->quarantined, memory_order_acquire) != 0u &&
