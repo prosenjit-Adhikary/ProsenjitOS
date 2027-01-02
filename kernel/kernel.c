@@ -125,8 +125,6 @@ static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 /* PCI inventory is boot-lifetime state; retain discovered NVMe BDF snapshots. */
 static struct pros_pci_device nvme_pci_controllers[PROS_NVME_MAX_CONTROLLERS];
 static uint32_t nvme_pci_controller_count;
-static struct pros_nvme_pci_probe nvme_pci_probes[PROS_NVME_MAX_CONTROLLERS];
-static uint32_t nvme_pci_probe_count;
 static struct pros_nvme_controller nvme_runtime[PROS_NVME_MAX_CONTROLLERS];
 static uint32_t nvme_runtime_count;
 static struct pros_block_device *native_nvme_root_device;
@@ -4905,25 +4903,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: NVMe PCI controller discovery complete; candidates = ");
     serial_hex64(nvme_pci_controller_count);
     serial_write("\\n");
-    nvme_pci_probe_count = 0u;
     nvme_runtime_count = 0u;
     for (uint32_t nvme_i = 0u; nvme_i < nvme_pci_controller_count; ++nvme_i) {
-        struct pros_nvme_pci_probe probe;
-        int nvme_rc = pros_nvme_probe_pci(&nvme_pci_controllers[nvme_i],
-                                          &probe);
-        if (nvme_rc != PROS_NVME_OK) {
-            serial_write("ProsenjitOS: NVMe PCI controller probe rejected; BDF=");
-            serial_hex64(((uint64_t)nvme_pci_controllers[nvme_i].bus << 8) |
-                         ((uint64_t)nvme_pci_controllers[nvme_i].slot << 3) |
-                         nvme_pci_controllers[nvme_i].function);
-            serial_write(" rc=");
-            serial_hex64((uint64_t)(int64_t)nvme_rc);
-            serial_write("\n");
-            continue;
-        }
-        nvme_pci_probes[nvme_pci_probe_count++] = probe;
-        nvme_rc = pros_nvme_controller_start(&nvme_pci_controllers[nvme_i],
-                                              &nvme_runtime[nvme_i]);
+        int nvme_rc = pros_nvme_controller_start(&nvme_pci_controllers[nvme_i],
+                                                  &nvme_runtime[nvme_i]);
         if (nvme_rc == PROS_NVME_OK) {
             ++nvme_runtime_count;
             serial_write("ProsenjitOS: NVMe admin identify + I/O queues + namespace block registration passed; BDF=");
