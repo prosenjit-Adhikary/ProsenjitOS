@@ -62,8 +62,10 @@ int main(void)
     if (pros_pkg_tar_next_stream(&src, &off, &m, header) != -2) return 3;
     mem.zero_at = -1; src.length = 511; off = 0;
     if (pros_pkg_tar_next_stream(&src, &off, &m, header) >= 0) return 4;
-    src.length = sizeof(archive); archive[0] ^= 1; off = 0;
+    src.length = sizeof(archive); archive[515] = 0x5a; off = 0;
     if (pros_pkg_tar_next_stream(&src, &off, &m, header) >= 0) return 5;
+    archive[515] = 0; archive[0] ^= 1; off = 0;
+    if (pros_pkg_tar_next_stream(&src, &off, &m, header) >= 0) return 6;
     puts("package archive stream parser tests passed");
     return 0;
 }
