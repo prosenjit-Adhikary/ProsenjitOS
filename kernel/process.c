@@ -1563,12 +1563,11 @@ static int process_selftest_run(void)
     {
         struct pros_process reserved_storage;
         struct pros_process duplicate_pid_storage;
-        struct pros_process duplicate_storage;
         struct pros_process_create_reservation test_reservation = {
             .pid = 999u, .storage = &reserved_storage, .next = 0
         };
+        memset(&reserved_storage, 0x5Au, sizeof(reserved_storage));
         memset(&duplicate_pid_storage, 0xA5, sizeof(duplicate_pid_storage));
-        memset(&duplicate_storage, 0x5Au, sizeof(duplicate_storage));
         uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
         test_reservation.next = process_create_reservations;
         process_create_reservations = &test_reservation;
@@ -1583,8 +1582,8 @@ static int process_selftest_run(void)
             if (((const unsigned char *)&duplicate_pid_storage)[i] != 0xA5u)
                 sentinel_ok = 0;
         }
-        for (size_t i = 0u; i < sizeof(duplicate_storage); ++i) {
-            if (((const unsigned char *)&duplicate_storage)[i] != 0x5Au)
+        for (size_t i = 0u; i < sizeof(reserved_storage); ++i) {
+            if (((const unsigned char *)&reserved_storage)[i] != 0x5Au)
                 sentinel_ok = 0;
         }
         flags = pros_ticket_lock_acquire(&process_registry_lock);
