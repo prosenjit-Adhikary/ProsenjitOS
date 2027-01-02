@@ -9,6 +9,7 @@ syscall = Path("kernel/syscall.c").read_text(encoding="utf-8")
 syscall_abi = Path("include/abi/syscall.h").read_text(encoding="utf-8")
 process_header = Path("kernel/include/process.h").read_text(encoding="utf-8")
 kernel = Path("kernel/kernel.c").read_text(encoding="utf-8")
+test = Path("tests/process_reap_admission_test.c").read_text(encoding="utf-8")
 app_manifest = Path("kernel/init_manifest.c").read_text(encoding="utf-8")
 
 
