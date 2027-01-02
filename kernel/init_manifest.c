@@ -342,31 +342,24 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
 
 
 /*
- * Native application publisher trust is deliberately independent of the
- * /init trust store. Production builds have no provisioned application key
- * until an owner-reviewed trust-store change. Host manifest tests may opt in
- * to one deterministic public-only fixture; that macro is never used by the
- * kernel/ISO/native production compile commands.
+ * Native application publisher trust is separate from INIT_IMAGE trust.
+ * This is the sole owner-provisioned production application publisher key.
+ * key_id = SHA-256(raw Ed25519 public key)[0:16].
+ * Do not add test keys here and never reuse the /init trust anchor.
  */
-#ifndef PROS_APP_TRUST_KEY_COUNT
-#define PROS_APP_TRUST_KEY_COUNT 0u
-#endif
-#if PROS_APP_TRUST_KEY_COUNT > 0u
+#define PROS_APP_TRUST_KEY_COUNT 1u
 static const uint8_t application_trust_keys[][PROS_INIT_MANIFEST_KEY_ID_BYTES + 32u] = {
-#if defined(PROSENJIT_APP_MANIFEST_TEST_KEYS)
     {
-        0x65u,0xb6u,0x06u,0x73u,0xd6u,0xedu,0x88u,0x4bu,
-        0xf0u,0x1cu,0x2cu,0x22u,0x2du,0x82u,0xadu,0xa0u,
-        0x79u,0xb5u,0x56u,0x2eu,0x8fu,0xe6u,0x54u,0xf9u,
-        0x40u,0x78u,0xb1u,0x12u,0xe8u,0xa9u,0x8bu,0xa7u,
-        0x90u,0x1fu,0x85u,0x3au,0xe6u,0x95u,0xbeu,0xd7u,
-        0xe0u,0xe3u,0x91u,0x0bu,0xadu,0x04u,0x96u,0x64u
-    },
-#else
-    /* Production publisher keys are provisioned only by reviewed changes. */
-#endif
+        /* key ID: 949ecf909f6c486479ec9f3bc10658d2 */
+        0x94u,0x9eu,0xcfu,0x90u,0x9fu,0x6cu,0x48u,0x64u,
+        0x79u,0xecu,0x9fu,0x3bu,0xc1u,0x06u,0x58u,0xd2u,
+        /* owner-supplied Ed25519 public key (32 bytes) */
+        0x4du,0xe6u,0x6au,0x78u,0xf1u,0x0fu,0x70u,0xb3u,
+        0x9bu,0x9cu,0x82u,0x4au,0xddu,0xc1u,0x9au,0xe2u,
+        0x12u,0x67u,0x16u,0x03u,0x43u,0xe9u,0x18u,0xc7u,
+        0x6du,0x85u,0x66u,0xb1u,0x72u,0x29u,0xb5u,0xd5u
+    }
 };
-#endif
 
 static const uint8_t application_manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'A', 'P', 'P', 0u
