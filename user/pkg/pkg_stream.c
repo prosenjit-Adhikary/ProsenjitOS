@@ -45,7 +45,7 @@ int pros_pkg_tar_next_stream(const struct pros_pkg_source *s,
                              struct pros_pkg_tar_member *m,
                              uint8_t h[512])
 {
-    uint64_t size, mode, checksum, sum = 0, padded, remain;
+    uint64_t size, mode, checksum, sum = 0, padded, remain, padding;
     uint32_t n = 0;
     if (!s || !off || !m || !h || *off > s->length ||
         s->length - *off < 512u) return -1;
@@ -93,6 +93,12 @@ int pros_pkg_tar_next_stream(const struct pros_pkg_source *s,
     m->data_offset = *off + 512u;
     m->size = size;
     m->mode = (uint32_t)mode;
+    padding = padded - size;
+    if (padding) {
+        uint8_t pad[512];
+        if (pros_pkg_source_read_exact(s, m->data_offset + size, pad, padding) != 0 ||
+            !zero_bytes(pad, (uint32_t)padding)) return -1;
+    }
     *off += 512u + padded;
     return 1;
 }
@@ -104,7 +110,7 @@ int pros_pkg_source_hash_member(const struct pros_pkg_source *s,
 {
     struct pros_sha256_ctx hash;
     uint64_t done = 0;
-    if (!s || !scratch || !cap || !digest || off > s->length ||
+    if (!s || !s->read_at || !scratch || !cap || !digest || off > s->length ||
         len > s->length - off) return -1;
     pros_sha256_init(&hash);
     while (done < len) {
