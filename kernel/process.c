@@ -1081,6 +1081,10 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     if (!process_is_registered_locked(process) ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED ||
         (reap_state != PROS_PROCESS_REAP_IDLE &&
          reap_state != PROS_PROCESS_REAP_RETRYABLE) ||
         process_has_children(process) ||
