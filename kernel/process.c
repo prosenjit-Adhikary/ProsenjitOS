@@ -1543,6 +1543,46 @@ static int process_selftest_run(void)
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * Deterministically model the interval where a creator owns PID/storage
+     * but is still constructing the address space outside the registry lock.
+     * Competing creates must fail before process_init() can clear their memory.
+     */
+    {
+        struct pros_process reserved_storage;
+        struct pros_process duplicate_pid_storage;
+        struct pros_process duplicate_storage;
+        struct pros_process_create_reservation test_reservation = {
+            .pid = 999u, .storage = &reserved_storage, .next = 0
+        };
+        memset(&duplicate_pid_storage, 0xA5, sizeof(duplicate_pid_storage));
+        memset(&duplicate_storage, 0x5Au, sizeof(duplicate_storage));
+        uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+        test_reservation.next = process_create_reservations;
+        process_create_reservations = &test_reservation;
+        pros_ticket_lock_release(&process_registry_lock, flags);
+
+        int duplicate_pid_rc = process_create(0, &duplicate_pid_storage,
+                                              999u, PROS_SECURITY_LIMITED);
+        int duplicate_storage_rc = process_create(0, &reserved_storage,
+                                                  998u, PROS_SECURITY_LIMITED);
+        int sentinel_ok = 1;
+        for (size_t i = 0u; i < sizeof(duplicate_pid_storage); ++i) {
+            if (((const unsigned char *)&duplicate_pid_storage)[i] != 0xA5u)
+                sentinel_ok = 0;
+        }
+        for (size_t i = 0u; i < sizeof(duplicate_storage); ++i) {
+            if (((const unsigned char *)&duplicate_storage)[i] != 0x5Au)
+                sentinel_ok = 0;
+        }
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_reservation_remove_locked(&test_reservation);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        if (duplicate_pid_rc == 0 || duplicate_storage_rc == 0 || !sentinel_ok)
+            return -15;
+    }
+
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
