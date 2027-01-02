@@ -4993,6 +4993,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
         int native_rc;
+        uint8_t native_nvme_root_selected = 0u;
+        if (native_nvme_root_device) {
+            native_root_ata.block = *native_nvme_root_device;
+            native_nvme_root_selected = 1u;
+            serial_write("ProsenjitOS: native root source is NVMe namespace; ATA EDD3 path bypassed\n");
+        } else {
+            /* Preserve the existing EDD3-matched ATA path when NVMe is not selected. */
+
 #ifdef PROSENJIT_TEST_BOOT
         /* Destructive/read-write persistence diagnostics are QEMU-test only. */
         struct pros_partition native_partition;
@@ -5136,6 +5144,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed\n");
 #endif /* PROSENJIT_TEST_BOOT */
+        }
+
 
         /*
          * Keep the exact firmware-identified disk alive for the production
@@ -5143,7 +5153,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * this mount publishes the persistent ProsenjitFS root only after the
          * real-disk write/read/flush test has completed successfully.
          */
-        if (block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
+        if (!native_nvme_root_selected &&
+            block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
             native_storage_fail("native root block-device registration", -9);
         native_rc = pros_storage_mount_native_root(&native_root_ata.block);
         if (native_rc != PROS_STORAGE_OK)
