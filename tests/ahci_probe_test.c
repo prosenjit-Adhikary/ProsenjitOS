@@ -27,6 +27,31 @@ static void test_exact_pci_match(void)
     assert(!pros_ahci_is_controller(&d));
 }
 
+static void test_live_pci_identity_revalidation(void)
+{
+    struct pros_pci_device d = {
+        .bus = 0u, .slot = 1u, .function = 0u,
+        .class_code = 0x01u, .subclass = 0x06u, .prog_if = 0x01u,
+        .header_type = 0u
+    };
+    uint32_t class_word = 0x01060100u;
+    uint32_t header_word = 0u;
+
+    assert(pros_ahci_validate_live_identity(&d, class_word,
+                                             header_word) == PROS_AHCI_OK);
+    assert(pros_ahci_validate_live_identity(&d, 0x01040100u,
+                                             header_word) == PROS_AHCI_ENODEV);
+    assert(pros_ahci_validate_live_identity(&d, 0x01060000u,
+                                             header_word) == PROS_AHCI_ENODEV);
+    assert(pros_ahci_validate_live_identity(&d, 0x02000000u,
+                                             header_word) == PROS_AHCI_ENODEV);
+    assert(pros_ahci_validate_live_identity(&d, class_word,
+                                             0x00010000u) == PROS_AHCI_ENODEV);
+    d.prog_if = 0u;
+    assert(pros_ahci_validate_live_identity(&d, class_word,
+                                             header_word) == PROS_AHCI_ENODEV);
+}
+
 static void test_valid_hba_decode(void)
 {
     struct pros_ahci_hba_info info;
@@ -82,6 +107,7 @@ static void test_rejects_invalid_register_snapshots(void)
 int main(void)
 {
     test_exact_pci_match();
+    test_live_pci_identity_revalidation();
     test_valid_hba_decode();
     test_rejects_invalid_register_snapshots();
     puts("AHCI read-only HBA discovery tests passed");
