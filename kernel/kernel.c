@@ -39,6 +39,7 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "pci.h"
+#include "nvme.h"
 #include "usb_msc.h"
 #include "usb_dma.h"
 #include "dma.h"
@@ -121,6 +122,9 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+/* PCI inventory is boot-lifetime state; retain discovered NVMe BDF snapshots. */
+static struct pros_pci_device nvme_pci_controllers[PROS_NVME_MAX_CONTROLLERS];
+static uint32_t nvme_pci_controller_count;
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
@@ -4886,6 +4890,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
     serial_hex64(pci_count);
     serial_write("\n");
+    if (pros_nvme_discover(pci_inventory, pci_count,
+                           nvme_pci_controllers,
+                           PROS_NVME_MAX_CONTROLLERS,
+                           &nvme_pci_controller_count) != PROS_NVME_OK) {
+        serial_write("ProsenjitOS: ERROR NVMe PCI inventory admission failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: NVMe PCI controller discovery complete; candidates = ");
+    serial_hex64(nvme_pci_controller_count);
+    serial_write("\\n");
     if (native_storage_boot) {
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
