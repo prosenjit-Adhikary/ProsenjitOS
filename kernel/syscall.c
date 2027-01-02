@@ -384,9 +384,12 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
             if (process_close_handle(process, handle) != 0) {
-                syscall_serial_write("ProsenjitOS: CLOSE failed: invalid/stale handle=");
-                syscall_serial_hex64(handle);
-                syscall_serial_write("\n");
+                /*
+                 * EBADF is an ordinary syscall result: user space may
+                 * deliberately probe a closed/stale generation (including
+                 * the CPL3 ABI regression test). Do not turn attacker-
+                 * controlled handle values into kernel serial-log noise.
+                 */
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
