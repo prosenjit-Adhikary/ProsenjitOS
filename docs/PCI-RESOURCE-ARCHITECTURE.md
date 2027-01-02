@@ -7,22 +7,38 @@ PCI IDE programming-interface bits are decoded as capabilities only. The
 switchable bits never authorize the driver to change compatibility/native mode.
 Compatibility-mode task-file ports are shared legacy resources and must be
 claimed uniquely by the discovery layer before either master or slave is
-probed.
+probed. Both compatibility and native-mode probes require PCI Command I/O-space
+decoding to be already enabled. Discovery checks this during preflight and
+revalidates it before every channel/unit probe; it never silently enables I/O
+decoding.
 
 Native-mode task-file resources are admitted from read-only BAR assignment
 snapshots (BAR0/BAR1 for primary, BAR2/BAR3 for secondary). Both assignments
 must identify the same BDF and device, carry the expected BAR indices, and
 show identical PCI Command snapshots with I/O decode already enabled. The
-control-port window must also remain entirely within the 16-bit I/O space. The
+control-port window must remain entirely within the 16-bit I/O space. The
 decoder rejects MMIO/64-bit BARs, zero or out-of-range port bases, malformed
-alignment, unstable Command snapshots, and overlapping command/control windows. It does not size BARs, change controller mode, or enable
-PCI I/O decode. The ATA probe accepts an explicit command/control pair and
-serializes task-file access; the legacy wrapper remains restricted to the two
+alignment, unstable Command snapshots, and overlapping command/control
+windows. It does not size BARs, change controller mode, or enable PCI I/O
+decode. The ATA probe accepts an explicit command/control pair and serializes
+task-file access; the legacy wrapper remains restricted to the two
 architectural compatibility-mode port pairs.
 
-This is a resource/probe foundation only. Full PCI IDE inventory arbitration,
-master/slave discovery, stable transport identity, block-registry rollback,
-and unique EDD locator matching remain separate acceptance requirements.
+The bounded discovery core performs a read-only inventory preflight, revalidates
+live BDF/vendor/device/class/ProgIF identity, admits both channel resources, rejects
+overlapping or multiply claimed compatibility ports, then probes master/slave
+sequentially under a shared per-channel lock. A block device is registered only
+after IDENTIFY succeeds; any later discovery/registry failure unregisters every
+device published by that discovery pass. Each ATA device retains controller BDF,
+channel and unit identity independently of registry order.
+
+EDD3-to-device matching remains a separate boot-locator gate: callers must match
+the complete BDF/channel/unit against this independently discovered inventory and
+reject zero or multiple matches. Deterministic ATA discovery fixtures cover native
+BAR admission, disabled I/O decode, duplicate compatibility-port ownership,
+master/slave sequencing, shared channel-lock identity, EDD3 identity ambiguity,
+and registry-capacity rollback. This pass does not switch IDE modes, enable PCI
+I/O decode, size BARs, or probe arbitrary ports.
 
 ## Configuration-space transaction safety
 
@@ -40,6 +56,9 @@ A configuration write that reports an error is ambiguous: the device may still h
 
 Only a separately validated `struct pros_pci_bar` snapshot containing both base and extent may be passed to `pci_map_mmio_bar_resource()`. Mapping validates power-of-two size, base alignment and overflow, maps exactly that snapshot, and does not re-size the BAR. The removed unguarded `pci_map_mmio_bar()` compatibility helper must not be reintroduced; callers must supply a validated resource snapshot to `pci_map_mmio_bar_resource()`.
 
+## Storage-controller boundary
+
+AHCI and NVMe drivers must not infer a BAR extent from its assigned base or use an arbitrary fixed mapping window. A future controller bootstrap path must first establish an independently justified aperture and ownership/quiescence contract. Device DMA remains separately gated by bus-master state and the generic DMA contract.
 ## AHCI global-register bootstrap exception
 
 The AHCI 1.3 memory-register map defines the Generic Host Control registers at
