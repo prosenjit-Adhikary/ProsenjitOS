@@ -72,6 +72,7 @@ struct pros_nvme_namespace_device {
  uint32_t namespace_id;
  uint8_t active;
 };
+/* Zero-initialize before first start; failed/quarantined controllers cannot be restarted in place. */
 struct pros_nvme_controller {
  struct pros_pci_device pci;
  struct pros_pci_mmio_bar bar;
