@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests security-admission-reputation-test
 
 all: iso
 
@@ -90,6 +90,11 @@ init-manifest-kernel-test:
 init-manifest-tool-test:
 	python3 tests/test_create_init_manifest.py
 
+security-admission-reputation-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -Ikernel/include kernel/security_admission.c kernel/security_file.c tests/security_admission_reputation_test.c -o $(BUILD_DIR)/security_admission_reputation_test
+	$(BUILD_DIR)/security_admission_reputation_test
+
 # Focused native-root host regressions; the full build script also runs these suites.
-rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test
+rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test security-admission-reputation-test
 	bash scripts/test_rootfs_architecture_contract.sh
