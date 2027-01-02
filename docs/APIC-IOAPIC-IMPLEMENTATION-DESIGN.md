@@ -84,7 +84,7 @@ validates non-overlapping GSI ranges and exact ISO coverage, then masks every
 redirection entry and verifies the mask bit by readback. Mappings are retained
 only if the entire set succeeds; otherwise every acquired mapping is released
 and PIC/PIT remains the active interrupt path. A failed mask readback is
-reported and no route is unmasked.
+reported; no OS-owned route is unmasked or activated.
 
 This milestone deliberately does not allocate/activate external vectors,
 register handlers, program destination routes, issue LAPIC EOI for external
