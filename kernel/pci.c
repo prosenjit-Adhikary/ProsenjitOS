@@ -1732,6 +1732,139 @@ static int pci_bar_transaction_selftest(void)
         }
     }
 
+    /*
+     * AHCI is allowed to map only the standard 00h..2Bh global-register
+     * prefix. The assigned BAR remains an identity snapshot, not an extent.
+     */
+    {
+        struct pros_pci_device ahci = device;
+        struct pros_pci_bar_assignment assignment = {0};
+        struct pros_pci_mmio_bar ahci_mapped = {0};
+        struct pci_test_mmio_map ahci_mapper = {0xFEBF0400u, 0x2Cu, 0u};
+
+        ahci.class_code = 0x01u;
+        ahci.subclass = 0x06u;
+        ahci.prog_if = 0x01u;
+        ahci.header_type = 0u;
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A502u; /* Memory decode on, bus master off. */
+        model.registers[2] = 0x01060100u; /* Exact PCI AHCI class tuple. */
+        model.registers[9] = 0xFEBF0400u; /* BAR5, 0x400-aligned ABAR. */
+        rc = pci_read_bar_assignment(&ahci, 5u, &assignment);
+        if (rc != PROS_PCI_OK || assignment.base != ahci_mapper.expected_physical ||
+            assignment.bar_index != 5u || assignment.command != 0xA502u) {
+            result = -63;
+            goto out;
+        }
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_OK || ahci_mapper.calls != 1u ||
+            ahci_mapped.physical_address != assignment.base ||
+            ahci_mapped.virtual_address != 0xFFFF800000010000ULL ||
+            ahci_mapped.size != 0x2Cu) {
+            result = -64;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -65;
+                goto out;
+            }
+        }
+
+        /* Do not map when PCI memory decoding is disabled. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A500u;
+        model.registers[2] = 0x01060100u;
+        model.registers[9] = 0xFEBF0400u;
+        if (pci_read_bar_assignment(&ahci, 5u, &assignment) != PROS_PCI_OK) {
+            result = -66;
+            goto out;
+        }
+        ahci_mapper.calls = 0u;
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || ahci_mapper.calls != 0u ||
+            ahci_mapped.virtual_address != 0u || ahci_mapped.size != 0u) {
+            result = -67;
+            goto out;
+        }
+
+        /* Do not map when bus mastering is active. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A506u;
+        model.registers[2] = 0x01060100u;
+        model.registers[9] = 0xFEBF0400u;
+        if (pci_read_bar_assignment(&ahci, 5u, &assignment) != PROS_PCI_OK) {
+            result = -68;
+            goto out;
+        }
+        ahci_mapper.calls = 0u;
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || ahci_mapper.calls != 0u) {
+            result = -69;
+            goto out;
+        }
+
+        /* Reject a stale BAR assignment before mapping any MMIO. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A502u;
+        model.registers[2] = 0x01060100u;
+        model.registers[9] = 0xFEBF0400u;
+        if (pci_read_bar_assignment(&ahci, 5u, &assignment) != PROS_PCI_OK) {
+            result = -70;
+            goto out;
+        }
+        model.registers[9] = 0xFED00400u;
+        ahci_mapper.calls = 0u;
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || ahci_mapper.calls != 0u ||
+            ahci_mapped.virtual_address != 0u || ahci_mapped.size != 0u) {
+            result = -71;
+            goto out;
+        }
+
+        /* Exact class identity and the 0x400 ABAR alignment are mandatory. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A502u;
+        model.registers[2] = 0x01040100u; /* Not AHCI. */
+        model.registers[9] = 0xFEBF0400u;
+        if (pci_read_bar_assignment(&ahci, 5u, &assignment) != PROS_PCI_OK) {
+            result = -72;
+            goto out;
+        }
+        ahci_mapper.calls = 0u;
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || ahci_mapper.calls != 0u) {
+            result = -73;
+            goto out;
+        }
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[1] = 0xF900A502u;
+        model.registers[2] = 0x01060100u;
+        model.registers[9] = 0xFEBF0200u; /* Misaligned for AHCI ABAR. */
+        if (pci_read_bar_assignment(&ahci, 5u, &assignment) != PROS_PCI_OK) {
+            result = -74;
+            goto out;
+        }
+        ahci_mapper.calls = 0u;
+        pci_test_mmio_mapper = &ahci_mapper;
+        rc = pci_map_ahci_global_registers(&ahci, &assignment, &ahci_mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || ahci_mapper.calls != 0u) {
+            result = -75;
+            goto out;
+        }
+    }
+
     /* Baseline 32-bit BAR transaction: 12 serialized config-space operations. */
     pci_test_config_init(&model, 0u, 0u, 0u);
     rc = pci_get_bar_quiesced(&device, 0u, &proof, &bar);
