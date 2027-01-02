@@ -1172,7 +1172,6 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     }
 
     process->exit_code = exit_code;
-    process->exec_authorized = 0u;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
