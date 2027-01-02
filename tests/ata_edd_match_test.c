@@ -34,6 +34,10 @@ static int fake_read32(void *context, uint8_t bus, uint8_t slot,
         *value = fake->class_word;
         return PROS_PCI_OK;
     }
+    if (offset == 0x0Cu) {
+        *value = 0u; /* Type-0 PCI header. */
+        return PROS_PCI_OK;
+    }
     return PROS_PCI_EINVAL;
 }
 
@@ -123,7 +127,7 @@ int main(void)
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
-    CHECK(io_base == 0x1F0u && drive == 0u && fake.reads == 3u);
+    CHECK(io_base == 0x1F0u && drive == 0u && fake.reads == 6u);
 
     /* SeaBIOS uses space-padded fixed-width EDD3 identifiers. */
     locator.host_bus[3] = (uint8_t)' ';
@@ -135,7 +139,7 @@ int main(void)
     make_locator(&locator, 1u, 1u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
-    CHECK(io_base == 0x170u && drive == 1u && fake.reads == 3u);
+    CHECK(io_base == 0x170u && drive == 1u && fake.reads == 6u);
     locator.interface_path[7] = 1u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EINVAL);
@@ -191,6 +195,9 @@ int main(void)
 
     /* PCI config read failure and malformed path data preserve outputs. */
     fake.fail_offset = 0x08u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
+    fake.fail_offset = 0x0Cu;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
     fake.fail_offset = 0xFFFFFFFFu;
