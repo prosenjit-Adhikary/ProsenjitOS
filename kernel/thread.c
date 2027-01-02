@@ -1895,10 +1895,17 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel ||
-                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+            uint32_t wait_kind = __atomic_load_n(&prev->blocked_wait_kind,
+                                                  __ATOMIC_ACQUIRE);
+            if (wait_kind == PROS_THREAD_WAIT_CHILD)
+                process_cancel_child_wait(prev);
+            else if (wait_kind == PROS_THREAD_WAIT_IPC ||
+                     __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
+            __atomic_store_n(&prev->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&prev->wait_wake_pending, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame_kind, PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
             prev->state = PROS_THREAD_DEAD;
