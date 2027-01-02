@@ -336,7 +336,7 @@ int main(int argc, char **argv)
     }
     CHECK(pros_pkg_verify(&m, "com.test.nativeapp") == PROS_PKG_OK);
     wipe();
-    printf("atomic native-app snapshot ok\\n");
+    printf("atomic native-app snapshot ok\n");
 
 
 
