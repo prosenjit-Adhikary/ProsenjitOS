@@ -766,16 +766,19 @@ user_test_entry:
 
     ; Exercise mkdir/unlink/rmdir using a separate process-rooted directory.
     mov byte [r14 + 120], 10 ; stage 10: namespace create and type checks
+    mov byte [r14 + 120], 0xA1 ; first mkdir
     mov rax, 17
     lea rdi, [r14 + 1024]        ; rootfs-syscall-dir
     int 0x80
     test rax, rax
     jnz .rootfs_syscall_fail
+    mov byte [r14 + 120], 0xA2 ; duplicate mkdir
     mov rax, 17
     lea rdi, [r14 + 1024]
     int 0x80
     cmp rax, -17                 ; EEXIST
     jne .rootfs_syscall_fail
+    mov byte [r14 + 120], 0xA3 ; unlink directory must fail
     mov rax, 18
     lea rdi, [r14 + 1024]
     int 0x80
@@ -783,6 +786,7 @@ user_test_entry:
     jne .rootfs_syscall_fail
 
     ; Create a nested file from the process root and verify non-empty rmdir.
+    mov byte [r14 + 120], 0xA4 ; create nested file
     mov rax, 10
     lea rdi, [r14 + 1088]        ; rootfs-syscall-dir/child.txt
     mov rsi, 10                  ; WRITE | CREATE
@@ -792,6 +796,7 @@ user_test_entry:
     test ecx, ecx
     jnz .rootfs_syscall_fail
     mov r15, rax
+    mov byte [r14 + 120], 0xA5 ; write nested file
     mov rax, 12
     mov rdi, r15
     lea rsi, [r14 + 256]         ; "new"
@@ -799,11 +804,13 @@ user_test_entry:
     int 0x80
     cmp rax, 3
     jne .rootfs_syscall_fail
+    mov byte [r14 + 120], 0xA6 ; close nested file
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
     jnz .rootfs_syscall_fail
+    mov byte [r14 + 120], 0xA7 ; rmdir non-empty must fail
     mov rax, 19
     lea rdi, [r14 + 1024]
     int 0x80
