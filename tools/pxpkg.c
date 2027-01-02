@@ -124,8 +124,8 @@ int main(int argc, char **argv)
     static struct pros_pkg_workspace ws;
     static struct pros_pkg_key keys[32];
     struct pros_pkg_policy policy = { keys, 0, 0 };
-    struct pros_pkg_fs fs = { NULL, h_read, h_write, h_mkdir, h_remove,
-                              h_sync, h_lock, h_unlock };
+    struct pros_pkg_fs fs = { .ctx=NULL, .read=h_read, .write=h_write,
+        .mkdir=h_mkdir, .remove=h_remove, .sync=h_sync, .lock=h_lock, .unlock=h_unlock };
     struct pros_pkg_manager m = { &fs, &policy, &ws, NULL };
     uint32_t flags = 0;
     const char *cmd, *arg;

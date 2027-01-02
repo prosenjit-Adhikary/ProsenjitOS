@@ -276,7 +276,7 @@ static void sequence_overflow_test(const struct blob *v1pkg, const struct blob *
     wipe();
 }
 
-static struct blob v1, v2, v3, lib, app_dep, perm, unsigned_pkg, other_key, native_pkg, native_manifest, native_image;
+static struct blob v1, v2, v3, lib, app_dep, perm, unsigned_pkg, other_key, native_pkg, native_manifest, native_image, large_pkg;
 static int op_install1(void) { return INSTALL(v1, 0); }
 static int op_install2(void) { return INSTALL(v2, 0); }
 static int op_install3(void) { return INSTALL(v3, 0); }
@@ -311,6 +311,7 @@ int main(int argc, char **argv)
     native_pkg = load(d, "native.pxapp");
     native_manifest = load(d, "native.manifest");
     native_image = load(d, "app1");
+    large_pkg = load(d, "large.pxapp");
     /* Atomic verified native-app snapshot: image and sidecar are copied under one store lock. */
     wipe();
     CHECK(INSTALL(native_pkg, 0) == PROS_PKG_OK);
@@ -358,6 +359,18 @@ int main(int argc, char **argv)
         locked = 0;
     }
     CHECK(pros_pkg_verify(&m, "com.test.nativeapp") == PROS_PKG_OK);
+    wipe();
+    /* 100 MiB installed payload is hashed with a fixed 64 KiB buffer. */
+    CHECK(INSTALL(large_pkg,0)==PROS_PKG_OK);
+    CHECK(pros_pkg_verify(&m,"com.test.large")==PROS_PKG_OK);
+    {
+        struct node *large=NULL;
+        for(int i=0;i<NODES;++i) if(fsn[i].used && fsn[i].len==100u*1024u*1024u) large=&fsn[i];
+        CHECK(large!=NULL); large->data[large->len-1u]^=1u;
+        CHECK(pros_pkg_verify(&m,"com.test.large")==PROS_PKG_ECORRUPT);
+        large->data[large->len-1u]^=1u;
+        CHECK(pros_pkg_verify(&m,"com.test.large")==PROS_PKG_OK);
+    }
     wipe();
     printf("atomic native-app snapshot ok\n");
 
@@ -472,7 +485,7 @@ int main(int argc, char **argv)
     free(ws.scratch);
     free(v1.d); free(v2.d); free(v3.d); free(lib.d); free(app_dep.d);
     free(perm.d); free(unsigned_pkg.d); free(other_key.d);
-    free(native_pkg.d); free(native_manifest.d); free(native_image.d);
+    free(native_pkg.d); free(native_manifest.d); free(native_image.d); free(large_pkg.d);
     printf("ALL PASSED (%ld checks)\n", checks);
     return 0;
 }

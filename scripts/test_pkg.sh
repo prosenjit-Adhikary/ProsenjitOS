@@ -59,6 +59,17 @@ pathlib.Path(output_path).write_bytes(prefix + signature)
 PY
 $build --id com.test.nativeapp --version 1.0.0 --binary "$f/app1" --key "$f/a.pem" --application-manifest "$f/native.manifest" --output "$f/native.pxapp"
 
+# 100 MiB payload fixture proves that builder and installed-file verification
+# are streaming rather than constrained by the former 1 MiB scratch limit.
+python3 - "$f/large.bin" <<'PY'
+import sys
+chunk = bytes((i * 37 + 11) & 255 for i in range(1024 * 1024))
+with open(sys.argv[1], "wb") as out:
+    for _ in range(100):
+        out.write(chunk)
+PY
+$build --id com.test.large --version 1.0.0 --binary "$f/app1" --key "$f/a.pem" --file share/large.bin="$f/large.bin" --output "$f/large.pxapp"
+
 $build --id com.test.lib --version 1.2.0 --binary "$f/app1" --key "$f/a.pem" --output "$f/lib.pxapp"
 $build $app --version 1.0.0 --binary "$f/app2" --key "$f/a.pem" --depends com.test.lib:^1.0.0 --output "$f/dep.pxapp"
 

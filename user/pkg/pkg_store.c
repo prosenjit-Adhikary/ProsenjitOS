@@ -586,37 +586,17 @@ static int verify_slot(const struct pros_pkg_manager *m, const char *id,
     if (!slot_trusted(m, id, s)) return PROS_PKG_ETRUST;
     rc = manifest_load(m, id, s->manifest_sha256, mf);
     if (rc) return rc == PROS_PKG_EIO ? rc : PROS_PKG_ECORRUPT;
-    for (uint32_t i=0;i<mf->file_count;++i) {
-        uint8_t digest[32]; uint64_t total=0u;
-        path_version(&p,m,id,s->manifest_sha256,mf->files[i].path);
-        if(p.bad) return PROS_PKG_ECORRUPT;
-        if(m->fs->read_open && m->fs->read_next && m->fs->read_close) {
-            struct pros_pkg_stream st; struct pros_sha256_ctx hash; int r;
-            pkg_zero(&st,sizeof(st)); r=m->fs->read_open(m->fs->ctx,p.s,&st);
-            if(r!=PROS_PKG_FS_OK) return PROS_PKG_ECORRUPT;
-            if(st.size!=mf->files[i].size) { (void)m->fs->read_close(m->fs->ctx,&st); return PROS_PKG_ECORRUPT; }
-            pros_sha256_init(&hash);
-            while(total<st.size) {
-                uint32_t got=0u; uint64_t remain=st.size-total;
-                uint32_t cap=remain>m->ws->scratch_size?(uint32_t)m->ws->scratch_size:(uint32_t)remain;
-                if(!cap || m->fs->read_next(m->fs->ctx,&st,m->ws->scratch,cap,&got)!=PROS_PKG_FS_OK ||
-                   !got || got>cap || got>remain || pros_sha256_update(&hash,m->ws->scratch,got)!=0) {
-                    (void)m->fs->read_close(m->fs->ctx,&st); return PROS_PKG_EIO;
-                }
-                total+=got; st.position=total;
-            }
-            { uint32_t extra=0u; r=m->fs->read_next(m->fs->ctx,&st,m->ws->scratch,1u,&extra);
-              if(r!=PROS_PKG_FS_OK || extra) { (void)m->fs->read_close(m->fs->ctx,&st); return PROS_PKG_ECORRUPT; } }
-            r=m->fs->read_close(m->fs->ctx,&st); if(r!=PROS_PKG_FS_OK) return PROS_PKG_EIO;
-            pros_sha256_final(&hash,digest);
-        } else {
-            uint64_t len=0u;
-            if(mf->files[i].size>m->ws->scratch_size ||
-               m->fs->read(m->fs->ctx,p.s,m->ws->scratch,m->ws->scratch_size,&len)!=PROS_PKG_FS_OK ||
-               len!=mf->files[i].size) return PROS_PKG_ELIMIT;
-            pros_sha256(m->ws->scratch,len,digest);
-        }
-        if(!pkg_mem_equal(digest,mf->files[i].sha256,32u)) return PROS_PKG_ECORRUPT;
+    for (uint32_t i = 0; i < mf->file_count; ++i) {
+        uint8_t digest[32];
+        uint64_t len = 0;
+        if (mf->files[i].size > m->ws->scratch_size) return PROS_PKG_ELIMIT;
+        path_version(&p, m, id, s->manifest_sha256, mf->files[i].path);
+        if (p.bad || m->fs->read(m->fs->ctx, p.s, m->ws->scratch,
+                                 m->ws->scratch_size, &len) != PROS_PKG_FS_OK ||
+            len != mf->files[i].size)
+            return PROS_PKG_ECORRUPT;
+        pros_sha256(m->ws->scratch, len, digest);
+        if (!pkg_mem_equal(digest, mf->files[i].sha256, 32u)) return PROS_PKG_ECORRUPT;
     }
     return PROS_PKG_OK;
 }
@@ -705,7 +685,8 @@ int pros_pkg_read_native_app(const struct pros_pkg_manager *m, const char *id,
         app_manifest_file->size != PROS_PKG_NATIVE_APP_MANIFEST_BYTES) {
         return end(m, PROS_PKG_EFORMAT);
     }
-    if (entry_file->size == 0u || entry_file->size > image_capacity)
+    if (entry_file->size == 0u || entry_file->size > image_capacity ||
+        entry_file->size > m->ws->scratch_size)
         return end(m, PROS_PKG_ELIMIT);
 
     path_version(&entry_path, m, id, slot->manifest_sha256, mf->entry_point);

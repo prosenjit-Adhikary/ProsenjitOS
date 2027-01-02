@@ -2,6 +2,13 @@
 
 #include <stdint.h>
 
+struct sha256_ctx {
+    uint32_t h[8];
+    uint64_t bit_count;
+    uint8_t block[64];
+    uint32_t used;
+};
+
 static uint32_t rotr32(uint32_t x, uint32_t n) {
     return (x >> n) | (x << (32u - n));
 }
@@ -63,7 +70,7 @@ static const uint32_t k[64] = {
     0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
 };
 
-static void sha256_transform(struct pros_sha256_ctx *ctx, const uint8_t block[64]) {
+static void sha256_transform(struct sha256_ctx *ctx, const uint8_t block[64]) {
     uint32_t w[64];
     uint32_t a,b,c,d,e,f,g,h;
 
@@ -86,7 +93,7 @@ static void sha256_transform(struct pros_sha256_ctx *ctx, const uint8_t block[64
     ctx->h[4]+=e; ctx->h[5]+=f; ctx->h[6]+=g; ctx->h[7]+=h;
 }
 
-void pros_sha256_init(struct pros_sha256_ctx *ctx) {
+static void sha256_init(struct sha256_ctx *ctx) {
     ctx->h[0]=0x6a09e667u; ctx->h[1]=0xbb67ae85u;
     ctx->h[2]=0x3c6ef372u; ctx->h[3]=0xa54ff53au;
     ctx->h[4]=0x510e527fu; ctx->h[5]=0x9b05688cu;
@@ -95,8 +102,8 @@ void pros_sha256_init(struct pros_sha256_ctx *ctx) {
     ctx->used=0;
 }
 
-int pros_sha256_update(struct pros_sha256_ctx *ctx,const uint8_t *data,uint64_t length) {
-    if(!ctx || (!data && length) || length>(UINT64_MAX-ctx->bit_count)/8u) return -1;
+static void sha256_update(struct sha256_ctx *ctx,
+                          const uint8_t *data, uint64_t length) {
     while (length != 0) {
         uint32_t room = 64u - ctx->used;
         uint32_t take = (length < room) ? (uint32_t)length : room;
@@ -111,10 +118,9 @@ int pros_sha256_update(struct pros_sha256_ctx *ctx,const uint8_t *data,uint64_t 
             ctx->used=0;
         }
     }
-    return 0;
 }
 
-void pros_sha256_final(struct pros_sha256_ctx *ctx,
+static void sha256_final(struct sha256_ctx *ctx,
                          uint8_t digest[PROS_FILE_SHA256_BYTES]) {
     uint64_t bits = ctx->bit_count;
     ctx->block[ctx->used++] = 0x80u;
@@ -136,10 +142,11 @@ void pros_sha256_final(struct pros_sha256_ctx *ctx,
 
 void pros_sha256(const uint8_t *data, uint64_t length,
                  uint8_t digest[PROS_FILE_SHA256_BYTES]) {
-    struct pros_sha256_ctx ctx;
-    pros_sha256_init(&ctx);
-    if(length && data && pros_sha256_update(&ctx,data,length)!=0) { for(uint32_t i=0;i<32u;++i) digest[i]=0; return; }
-    pros_sha256_final(&ctx,digest);
+    struct sha256_ctx ctx;
+    sha256_init(&ctx);
+    if (length != 0 && data != 0)
+        sha256_update(&ctx, data, length);
+    sha256_final(&ctx, digest);
 }
 
 int pros_file_admit(const struct pros_file_security_metadata *metadata,

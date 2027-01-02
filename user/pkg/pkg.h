@@ -21,8 +21,6 @@
 #define PROS_PKG_KEYID_LEN   33u
 #define PROS_PKG_PATH_LEN   241u
 #define PROS_PKG_FSPATH_LEN 448u
-#define PROS_PKG_IO_CHUNK (64u * 1024u)
-#define PROS_PKG_STREAM_OPAQUE_WORDS 32u
 
 /* Flags for pros_pkg_install(). */
 #define PROS_PKG_ALLOW_NEW_PERMISSIONS 1u
@@ -50,15 +48,8 @@ enum pros_pkg_status {
 #define PROS_PKG_FS_ERROR (-1)
 
 /*
- * Stream handles pin one opened file identity. Short positive reads are valid;
- * zero bytes means EOF. Implementations never follow links.
- */
-struct pros_pkg_stream { uint64_t opaque[PROS_PKG_STREAM_OPAQUE_WORDS]; uint64_t size, position; };
-
-/*
  * Required semantics:
- *  read   - whole regular file; metadata/small-file path only.
- *  stream - bounded reads from a stable opened file handle.
+ *  read   - whole regular file; ERROR if larger than cap; never follow links.
  *  write  - create or truncate exactly this path; durable after sync().
  *           A crash may leave it partial, but must not damage other files.
  *  No rename is needed: ProsenjitFS cannot rename over an existing file.
@@ -69,9 +60,6 @@ struct pros_pkg_stream { uint64_t opaque[PROS_PKG_STREAM_OPAQUE_WORDS]; uint64_t
 struct pros_pkg_fs {
     void *ctx;
     int (*read)(void *ctx, const char *path, uint8_t *buf, uint64_t cap, uint64_t *len);
-    int (*read_open)(void *ctx,const char *path,struct pros_pkg_stream *stream);
-    int (*read_next)(void *ctx,struct pros_pkg_stream *stream,uint8_t *buf,uint32_t cap,uint32_t *got);
-    int (*read_close)(void *ctx,struct pros_pkg_stream *stream);
     int (*write)(void *ctx, const char *path, const uint8_t *data, uint64_t len, int executable);
     int (*mkdir)(void *ctx, const char *path);
     int (*remove)(void *ctx, const char *path);
@@ -137,7 +125,7 @@ struct pros_pkg_db {
 
 /*
  * Working memory (a few hundred KiB): allocate statically or on the heap,
- * not on a stack. "scratch" is a fixed-size I/O/hash buffer independent of payload size.
+ * not on a stack. "scratch" must hold the largest installed file.
  */
 struct pros_pkg_workspace {
     struct pros_pkg_db db, next;
