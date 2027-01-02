@@ -290,6 +290,20 @@ int pros_nvme_build_io_command(struct pros_nvme_command *cmd,
  }
  return PROS_NVME_OK;
 }
+int pros_nvme_register_window_size(uint8_t shift,uint64_t bar_size,uint64_t*out)
+{
+ uint64_t offset,end,aligned;
+ if(!out||bar_size==0u)return PROS_NVME_EINVAL;
+ *out=0u;
+ if(pros_nvme_doorbell_offset(1u,1u,shift,&offset)!=PROS_NVME_OK||
+    offset>UINT64_MAX-sizeof(uint32_t))return PROS_NVME_EOVERFLOW;
+ end=offset+sizeof(uint32_t);
+ if(end>bar_size||end>UINT64_MAX-4095u)return PROS_NVME_EOVERFLOW;
+ aligned=(end+4095u)&~4095ULL;
+ if(aligned>bar_size)return PROS_NVME_EOVERFLOW;
+ *out=aligned;
+ return PROS_NVME_OK;
+}
 int pros_nvme_doorbell_offset(uint32_t qid,uint8_t cq,uint8_t shift,uint64_t*out){
  uint64_t index,stride;if(!out||cq>1u||shift>15u)return PROS_NVME_EINVAL;
  index=(uint64_t)qid*2u+(cq?1u:0u);stride=4ULL<<shift;
