@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test ahci-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test usb-msc-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test ahci-unit-test
 
 all: iso
 
@@ -61,6 +61,13 @@ usb-descriptor-test:
 	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -Ikernel/include \
 		kernel/usb_desc.c tests/usb_desc_test.c -o $(BUILD_DIR)/usb_desc_test
 	$(BUILD_DIR)/usb_desc_test
+
+# Host-side USB Mass Storage Bulk-Only Transport recovery regression.
+usb-msc-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Iinclude \
+		kernel/usb_msc.c kernel/block.c tests/usb_msc_test.c -o $(BUILD_DIR)/usb_msc_test
+	$(BUILD_DIR)/usb_msc_test
 
 # Host pthread stress for the SMP-safe network-device registry and callbacks.
 netdev-concurrency-test:
