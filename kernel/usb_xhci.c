@@ -4121,7 +4121,6 @@ static int xhci_hid_interrupt_in_unlocked(
         __atomic_thread_fence(__ATOMIC_RELEASE);
         xhci_write32(bar, (uint32_t)doorbell_offset, slot->hid_in_dci);
     }
-    }
 
     for (poll = 0u; poll < completion_polls; ++poll) {
         uint64_t event_address;
