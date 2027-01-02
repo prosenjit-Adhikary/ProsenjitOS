@@ -8,10 +8,12 @@ read-only probe of the standard ABAR (BAR5). Admission requires a programmed,
 PCI memory decoding, and PCI bus mastering already disabled. The driver
 revalidates the BAR snapshot before mapping one 4-KiB page.
 
-The probe reads only CAP, GHC, PI, VS and CAP2. It validates AHCI enablement,
-the advertised port-count bound, implemented-port bitmap, command-slot count,
-and a nonzero AHCI major version. The mapping is always released before the
-result is published. A failed probe leaves no retained MMIO mapping.
+The probe reads only CAP, GHC, PI, VS and CAP2. It rejects an all-ones
+readback from every required register, including CAP2, before publishing the
+snapshot. It validates AHCI enablement, the advertised port-count bound,
+implemented-port bitmap, command-slot count, and a nonzero AHCI major version.
+The mapping is always released before the result is published. A failed probe
+leaves no retained MMIO mapping.
 
 ## Explicit non-goals of this slice
 
