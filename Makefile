@@ -116,5 +116,5 @@ nvme-unit-test:
 # Host-side NVMe doorbell register offset regression.
 nvme-controller-unit-test:
 	mkdir -p $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/nvme.c kernel/nvme_hw.c tests/nvme_hw_test.c -Wl,--gc-sections -o $(BUILD_DIR)/nvme_hw_test
+	$(CC) -DPROS_NVME_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/nvme.c kernel/nvme_hw.c tests/nvme_hw_test.c -Wl,--gc-sections -o $(BUILD_DIR)/nvme_hw_test
 	$(BUILD_DIR)/nvme_hw_test
