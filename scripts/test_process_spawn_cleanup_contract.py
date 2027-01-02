@@ -93,7 +93,7 @@ require(retry, "candidate->cleanup_token == token", "unforgeable retry-token mat
 # reservation, and a retry caller must never clear a slot after cleanup returns
 # because another spawn may already have reused that storage.
 release_start = process.index("static void process_spawn_slot_release_unregistered(")
-release_end = process.index("\\n}", release_start) + 2
+release_end = process.index("\n}", release_start) + 2
 release = process[release_start:release_end]
 ordered(release, (
     "pros_ticket_lock_acquire(&process_registry_lock)",
@@ -102,11 +102,11 @@ ordered(release, (
 ), "serialized spawn-slot release")
 cleanup_unregistered = process[cleanup_start:cleanup_end]
 require(cleanup_unregistered,
-        "if (!slot->initialized) {\\n            /* process_init failed before the slot acquired an object. */\\n            process_spawn_slot_release_unregistered(slot);",
+        "if (!slot->initialized) {\n            /* process_init failed before the slot acquired an object. */\n            process_spawn_slot_release_unregistered(slot);",
         "release reservation after process_init failure")
 retry_tail = process[retry_start:retry_end]
 require(retry_tail,
-        "/* Successful cleanup owns and releases the slot inside the helper or\\n     * process_wait(); do not touch this address again because another spawn\\n     * may already have reused the slot. */",
+        "/* Successful cleanup owns and releases the slot inside the helper or\n     * process_wait(); do not touch this address again because another spawn\n     * may already have reused the slot. */",
         "no post-cleanup slot reuse race")
 if "*slot = (struct pros_process_spawn_slot){0};" in retry_tail:
     raise SystemExit("cleanup retry must not clear a possibly reused slot")
