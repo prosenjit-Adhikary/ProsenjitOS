@@ -8,6 +8,11 @@
 #include "scheduler_cpu_admission.h"
 #include "rootfs.h"
 #include "vfs.h"
+#include "elf_loader.h"
+#include "heap.h"
+#include "application_manifest.h"
+#include "timer.h"
+#include "../include/abi/process.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
@@ -77,6 +82,8 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
+static void process_spawn_slot_release_reaped(
+    struct pros_process *process);
 /*
  * Synchronous creators own their reservation nodes on the stack. Nodes are
  * linked/unlinked only under process_registry_lock and remain alive until
@@ -91,6 +98,46 @@ static struct pros_process_create_reservation *process_create_reservations;
 static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
+
+#define PROS_PROCESS_SPAWN_SLOT_COUNT 8u
+#define PROS_PROCESS_EXIT_QUEUE_CAPACITY 16u
+#define PROS_PROCESS_CLEANUP_TOKEN_BASE 0x50524F5300000000ULL
+
+struct pros_process_spawn_slot {
+    struct pros_process process;
+    struct pros_thread thread;
+    uint64_t owner_pid;
+    uint64_t pid;
+    uint64_t cleanup_token;
+    uint8_t used;
+    uint8_t registered;
+    uint8_t initialized;
+    uint8_t thread_initialized;
+    uint8_t cleanup_pending;
+    uint8_t cleanup_busy;
+};
+
+struct pros_process_exit_job {
+    struct pros_process *process;
+    int32_t exit_code;
+};
+
+static struct pros_process_spawn_slot process_spawn_slots[
+    PROS_PROCESS_SPAWN_SLOT_COUNT];
+static uint64_t process_next_cleanup_token = 1u;
+static struct pros_process_exit_job process_exit_queue[
+    PROS_PROCESS_EXIT_QUEUE_CAPACITY];
+static uint32_t process_exit_queue_head;
+static uint32_t process_exit_queue_tail;
+static uint32_t process_exit_queue_count;
+/* Reserved overflow slot: the sole worker cannot lose a retry if producers refill the ring. */
+static struct pros_process_exit_job process_exit_retry_job;
+static struct pros_ticket_lock process_exit_queue_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
+#ifndef PROSENJIT_HOST_TEST
+static struct pros_thread process_exit_worker_thread;
+#endif
+static uint8_t process_exit_worker_initialized;
 
 static void process_create_reservation_remove_locked(
     struct pros_process_create_reservation *reservation)
@@ -141,6 +188,7 @@ static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
         if (it->pid == pid &&
+            __atomic_load_n(&it->spawn_staged, __ATOMIC_ACQUIRE) == 0u &&
             __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
@@ -176,6 +224,15 @@ static int process_register_locked(struct pros_process *process,
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
+
+    /* A PID reserved by a staged spawn slot belongs only to that slot's
+     * embedded process object; unrelated registration must not steal it. */
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (process_spawn_slots[i].used &&
+            process_spawn_slots[i].pid == process->pid &&
+            &process_spawn_slots[i].process != process)
+            return -1;
+    }
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -334,6 +391,14 @@ int process_manager_init(void)
     struct pros_process *old_current = process_current_local();
     process_list = 0;
     next_pid = 1u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
+        process_spawn_slots[i] = (struct pros_process_spawn_slot){0};
+    process_next_cleanup_token = 1u;
+    process_exit_queue_head = 0u;
+    process_exit_queue_tail = 0u;
+    process_exit_queue_count = 0u;
+    process_exit_retry_job = (struct pros_process_exit_job){0};
+    process_exit_worker_initialized = 0u;
 #ifdef PROSENJIT_HOST_TEST
     host_current_process = 0;
 #else
@@ -412,6 +477,160 @@ int process_unregister(struct pros_process *process)
     return process_unregister_internal(process, 0);
 }
 
+
+uint8_t process_exec_state(const struct pros_process *process)
+{
+    if (!process)
+        return PROS_EXEC_POISONED;
+    return __atomic_load_n(&process->exec_state, __ATOMIC_ACQUIRE);
+}
+
+int process_exec_load_begin(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        atomic_load_explicit(&process->quarantined, memory_order_acquire) == 0u &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        (state == PROS_PROCESS_READY || state == PROS_PROCESS_NEW) &&
+        process_exec_state(process) == PROS_EXEC_EMPTY &&
+        thread_process_has_live(process) == 0) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_LOADING,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_load_finish(struct pros_process *process, int success)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) &&
+        process_exec_state(process) == PROS_EXEC_LOADING) {
+        __atomic_store_n(&process->exec_state,
+                         success ? PROS_EXEC_AUTHORIZED : PROS_EXEC_EMPTY,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_load_poison(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) &&
+        process_exec_state(process) == PROS_EXEC_LOADING) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_unload_begin(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint8_t state = process_exec_state(process);
+    int registered = process_is_registered_locked(process);
+    if ((!registered || process_is_active(process)) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        thread_process_has_live(process) == 0 &&
+        (state == PROS_EXEC_EMPTY || state == PROS_EXEC_AUTHORIZED ||
+         state == PROS_EXEC_SPENT)) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_UNLOADING,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_unload_finish(struct pros_process *process, int success)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_exec_state(process) == PROS_EXEC_UNLOADING) {
+        __atomic_store_n(&process->exec_state,
+                         success ? PROS_EXEC_EMPTY : PROS_EXEC_POISONED,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_poison(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint8_t state = process_exec_state(process);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        state != PROS_EXEC_EMPTY) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_user_claim(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        (state == PROS_PROCESS_READY || state == PROS_PROCESS_NEW) &&
+        atomic_load_explicit(&process->quarantined, memory_order_acquire) == 0u &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        process_exec_state(process) == PROS_EXEC_AUTHORIZED &&
+        thread_process_has_live(process) == 0) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_PUBLISHING,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_exec_user_finish(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) &&
+        process_exec_state(process) == PROS_EXEC_PUBLISHING) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_SPENT,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
 int process_thread_attach_begin(struct pros_process *process)
 {
     int rc = -1;
@@ -421,6 +640,10 @@ int process_thread_attach_begin(struct pros_process *process)
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        process_exec_state(process) != PROS_EXEC_LOADING &&
+        process_exec_state(process) != PROS_EXEC_PUBLISHING &&
+        process_exec_state(process) != PROS_EXEC_UNLOADING &&
+        process_exec_state(process) != PROS_EXEC_POISONED &&
         object_retain(&process->object) == 0)
         rc = 0;
     pros_ticket_lock_release(&process_registry_lock, flags);
@@ -435,12 +658,49 @@ int process_thread_attach_lock(struct pros_process *process,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(process) || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
     *irq_flags_out = flags;
     return 0; /* Caller owns process_registry_lock until attach_unlock(). */
+}
+
+int process_thread_attach_begin_user(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        process_exec_state(process) == PROS_EXEC_PUBLISHING &&
+        object_retain(&process->object) == 0)
+        rc = 0;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+int process_thread_attach_lock_user(struct pros_process *process,
+                                    uint64_t *irq_flags_out)
+{
+    if (!process || !irq_flags_out || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) || !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) != PROS_EXEC_PUBLISHING) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    *irq_flags_out = flags;
+    return 0;
 }
 
 void process_thread_attach_unlock(uint64_t irq_flags)
@@ -607,6 +867,10 @@ int process_init(struct pros_process *process,
     atomic_init(&process->reaping, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
+    atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
+    atomic_init(&process->spawn_staged, 0u);
+    atomic_init(&process->exit_work_queued, 0u);
+    process->waiter_thread = 0;
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -765,6 +1029,11 @@ int process_create(struct pros_process *parent,
         if (it->pid == pid || it->storage == child)
             reservation_conflict = 1;
     }
+    for (uint32_t i = 0u; !reservation_conflict &&
+         i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (process_spawn_slots[i].used && process_spawn_slots[i].pid == pid)
+            reservation_conflict = 1;
+    }
     if (!reservation_conflict) {
         reservation.next = process_create_reservations;
         process_create_reservations = &reservation;
@@ -857,6 +1126,7 @@ static void process_exit_mark_retryable(struct pros_process *process)
 int process_exit(struct pros_process *process, int32_t exit_code)
 {
     uint64_t flags;
+    struct pros_thread *waiter_thread = 0;
     uint32_t current_cpu_refs = 0u;
     uint32_t reap_state;
     int quiesced = 0;
@@ -885,6 +1155,10 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     if (!process_is_registered_locked(process) ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED ||
         (reap_state != PROS_PROCESS_REAP_IDLE &&
          reap_state != PROS_PROCESS_REAP_RETRYABLE) ||
         process_has_children(process) ||
@@ -972,12 +1246,19 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     }
 
     process->exit_code = exit_code;
-    process->exec_authorized = 0u;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
+    waiter_thread = process->waiter_thread;
+    process->waiter_thread = 0;
+    __atomic_store_n(&process->spawn_staged, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_IDLE, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
+    /* A wake may be deferred until the scheduler publishes the fresh CPL3
+     * interrupt frame; thread_wake() records that edge for scheduler retry. */
+    if (waiter_thread)
+        (void)thread_wake(waiter_thread);
     (void)object_release(&process->object);
     return 0;
 
@@ -1009,12 +1290,14 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     child = process_lookup_locked(pid);
     if (!child || child == parent || child->parent != parent ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE ||
+        (child->waiter_thread && child->waiter_thread != thread_current()) ||
         object_retain(&child->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&parent->object);
         return -1;
     }
     child_exit_code = child->exit_code;
+    child->waiter_thread = 0;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     /*
@@ -1097,6 +1380,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     *exit_code = child_exit_code;
     /* The registry reference was dropped by unregister; this is the wait pin. */
     (void)object_release(&child->object);
+    process_spawn_slot_release_reaped(child);
     (void)object_release(&parent->object);
     return 0;
 }
@@ -1276,6 +1560,10 @@ int process_set_state(struct pros_process *process, uint32_t state)
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_live(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) == PROS_EXEC_LOADING ||
+        process_exec_state(process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(process) == PROS_EXEC_UNLOADING ||
+        process_exec_state(process) == PROS_EXEC_POISONED ||
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
          state != PROS_PROCESS_DEAD) ||
         (atomic_load_explicit(&process->quarantined, memory_order_acquire) != 0u &&
@@ -1714,4 +2002,878 @@ int process_selftest(void)
 #else
     return process_selftest_run();
 #endif
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Native process spawn, wait, termination and deferred exit worker.          */
+/* -------------------------------------------------------------------------- */
+
+static int process_spawn_string_length(const char *value, uint32_t *length_out)
+{
+    uint32_t length = 0u;
+    if (!value || !length_out)
+        return -1;
+    while (length <= PROSENJIT_PROCESS_SPAWN_MAX_STRING) {
+        if (value[length] == '\0') {
+            *length_out = length;
+            return 0;
+        }
+        ++length;
+    }
+    return -1;
+}
+
+static int process_spawn_validate_vectors(const char *const *argv,
+                                          uint32_t argc,
+                                          const char *const *envp,
+                                          uint32_t envc)
+{
+    uint64_t total = 0u;
+    uint32_t length = 0u;
+    if (argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
+        envc > PROSENJIT_PROCESS_SPAWN_MAX_ENVS ||
+        (argc != 0u && !argv) || (envc != 0u && !envp))
+        return -1;
+    for (uint32_t i = 0u; i < argc; ++i) {
+        if (process_spawn_string_length(argv[i], &length) != 0)
+            return -1;
+        total += (uint64_t)length + 1u;
+        if (total > PROSENJIT_PROCESS_SPAWN_REQUEST_MAX)
+            return -1;
+    }
+    for (uint32_t i = 0u; i < envc; ++i) {
+        if (process_spawn_string_length(envp[i], &length) != 0)
+            return -1;
+        total += (uint64_t)length + 1u;
+        if (total > PROSENJIT_PROCESS_SPAWN_REQUEST_MAX)
+            return -1;
+    }
+    return 0;
+}
+
+static int process_spawn_read_file(struct pros_process *process,
+                                   const char *path,
+                                   uint32_t flags,
+                                   uint64_t maximum,
+                                   uint8_t **bytes_out,
+                                   uint64_t *length_out)
+{
+    struct pros_vfs_file file = {0};
+    uint8_t *bytes = 0;
+    uint64_t length = 0u;
+    uint64_t done = 0u;
+    int rc;
+
+    if (!process || !path || path[0] == '\0' || !bytes_out ||
+        !length_out || maximum == 0u)
+        return PROS_VFS_EINVAL;
+    *bytes_out = 0;
+    *length_out = 0u;
+
+    rc = process_file_open(process, path, flags, &file);
+    if (rc != PROS_VFS_OK)
+        return rc < 0 ? rc : PROS_VFS_EIO;
+    if (!file.vnode || file.vnode->type != PROS_VFS_NODE_FILE ||
+        file.vnode->size == 0u || file.vnode->size > maximum) {
+        (void)vfs_file_close(&file);
+        return PROS_VFS_EINVAL;
+    }
+    length = file.vnode->size;
+    bytes = (uint8_t *)kmalloc(length);
+    if (!bytes) {
+        (void)vfs_file_close(&file);
+        return PROS_VFS_ENOMEM;
+    }
+
+    while (done < length) {
+        uint32_t want = (uint32_t)((length - done) > 4096u
+                                   ? 4096u : length - done);
+        uint32_t got = 0u;
+        rc = vfs_file_read(&file, bytes + done, want, &got);
+        if (rc != PROS_VFS_OK || got == 0u || got > want) {
+            (void)vfs_file_close(&file);
+            kfree(bytes);
+            return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+        }
+        done += got;
+    }
+    {
+        uint8_t extra = 0u;
+        uint32_t got = 0u;
+        rc = vfs_file_read(&file, &extra, 1u, &got);
+        if (rc != PROS_VFS_OK || got != 0u) {
+            (void)vfs_file_close(&file);
+            kfree(bytes);
+            return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+        }
+    }
+    rc = vfs_file_close(&file);
+    if (rc != PROS_VFS_OK) {
+        kfree(bytes);
+        return rc;
+    }
+    *bytes_out = bytes;
+    *length_out = length;
+    return PROS_VFS_OK;
+}
+
+static struct pros_process_spawn_slot *process_spawn_slot_reserve(
+    struct pros_process *parent)
+{
+    struct pros_process_spawn_slot *slot = 0;
+    uint64_t flags;
+    uint64_t pid;
+
+    if (!parent || !process_registry_cpu_allowed())
+        return 0;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_current_local() != parent ||
+        next_pid == 0u || next_pid == UINT64_MAX) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return 0;
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (!process_spawn_slots[i].used) {
+            slot = &process_spawn_slots[i];
+            break;
+        }
+    }
+    if (!slot) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return 0;
+    }
+
+    pid = next_pid;
+    for (;;) {
+        int collision = 0;
+        for (struct pros_process *it = process_list; it; it = it->next) {
+            if (it->pid == pid) {
+                collision = 1;
+                break;
+            }
+        }
+        for (struct pros_process_create_reservation *it =
+                 process_create_reservations; !collision && it; it = it->next) {
+            if (it->pid == pid)
+                collision = 1;
+        }
+        for (uint32_t i = 0u; !collision &&
+             i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+            if (process_spawn_slots[i].used &&
+                process_spawn_slots[i].pid == pid)
+                collision = 1;
+        }
+        if (!collision)
+            break;
+        if (pid == UINT64_MAX - 1u) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return 0;
+        }
+        ++pid;
+    }
+    if (pid == UINT64_MAX) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return 0;
+    }
+    *slot = (struct pros_process_spawn_slot){0};
+    slot->used = 1u;
+    slot->owner_pid = parent->pid;
+    slot->pid = pid;
+    next_pid = pid + 1u;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return slot;
+}
+
+static void process_spawn_slot_release_unregistered(
+    struct pros_process_spawn_slot *slot)
+{
+    uint64_t flags;
+    if (!slot)
+        return;
+    /* Slot allocation and release share the registry lock. */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    *slot = (struct pros_process_spawn_slot){0};
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
+static void process_spawn_slot_release_reaped(struct pros_process *process)
+{
+    if (!process)
+        return;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        struct pros_process_spawn_slot *slot = &process_spawn_slots[i];
+        if (slot->used && &slot->process == process &&
+            __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_DEAD) {
+            *slot = (struct pros_process_spawn_slot){0};
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
+static int process_spawn_register_staged(
+    struct pros_process_spawn_slot *slot, struct pros_process *parent)
+{
+    struct pros_process *child;
+    int rc = -1;
+    uint64_t flags;
+
+    if (!slot || !slot->used || !parent)
+        return -1;
+    child = &slot->process;
+    if (process_init(child, slot->pid, PROS_SECURITY_LIMITED) != 0)
+        return -1;
+    slot->initialized = 1u;
+    child->parent = parent;
+    child->parent_pid = parent->pid;
+    child->uid = parent->uid;
+    child->gid = parent->gid;
+    child->fs_identity_valid = parent->fs_identity_valid;
+    child->fs_uid = parent->fs_uid;
+    child->fs_gid = parent->fs_gid;
+    child->capability_policy =
+        parent->capability_policy & ~PROSENJIT_CAP_ADMIN;
+    /* Descendants cannot create or terminate further descendants in v1. */
+    child->syscall_policy = parent->syscall_policy &
+        ~(PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN) |
+          PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_TERMINATE) |
+          PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY));
+    __atomic_store_n(&child->spawn_staged, 1u, __ATOMIC_RELEASE);
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (slot->used && slot->pid == child->pid &&
+        process_is_registered_locked(parent) && process_is_active(parent) &&
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u &&
+        parent->root_mount && parent->root_mount->active == 1u &&
+        parent->root_vnode && parent->cwd_vnode &&
+        parent->root_vnode->mount == parent->root_mount &&
+        parent->cwd_vnode->mount == parent->root_mount &&
+        parent->root_vnode->type == PROS_VFS_NODE_DIRECTORY &&
+        parent->cwd_vnode->type == PROS_VFS_NODE_DIRECTORY &&
+        vfs_vnode_get(parent->root_vnode) == PROS_VFS_OK) {
+        if (vfs_vnode_get(parent->cwd_vnode) == PROS_VFS_OK) {
+            child->root_mount = parent->root_mount;
+            child->root_vnode = parent->root_vnode;
+            child->cwd_vnode = parent->cwd_vnode;
+            rc = process_register_locked(child, 0);
+            if (rc == 0)
+                slot->registered = 1u;
+        } else {
+            (void)vfs_vnode_put(parent->root_vnode);
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+static int process_spawn_queue_exit(struct pros_process *process,
+                                    int32_t exit_code)
+{
+    uint64_t flags;
+    if (!process || !process_exit_worker_initialized)
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+    if (process_exit_queue_count >= PROS_PROCESS_EXIT_QUEUE_CAPACITY) {
+        pros_ticket_lock_release(&process_exit_queue_lock, flags);
+        return -1;
+    }
+    process_exit_queue[process_exit_queue_tail].process = process;
+    process_exit_queue[process_exit_queue_tail].exit_code = exit_code;
+    process_exit_queue_tail =
+        (process_exit_queue_tail + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
+    ++process_exit_queue_count;
+    pros_ticket_lock_release(&process_exit_queue_lock, flags);
+#ifndef PROSENJIT_HOST_TEST
+    (void)pros_smp_ipi_kick_online_cpus();
+#endif
+    return 0;
+}
+
+#if !defined(PROSENJIT_HOST_TEST) || defined(PROS_PROCESS_TEST_HOOKS)
+static int process_exit_queue_pop(struct pros_process_exit_job *job)
+{
+    uint64_t flags;
+    if (!job)
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+    /* A failed requeue uses a reserved slot and is serviced before the ring. */
+    if (process_exit_retry_job.process) {
+        *job = process_exit_retry_job;
+        process_exit_retry_job = (struct pros_process_exit_job){0};
+        pros_ticket_lock_release(&process_exit_queue_lock, flags);
+        return 1;
+    }
+    if (process_exit_queue_count == 0u) {
+        pros_ticket_lock_release(&process_exit_queue_lock, flags);
+        return 0;
+    }
+    *job = process_exit_queue[process_exit_queue_head];
+    process_exit_queue[process_exit_queue_head] =
+        (struct pros_process_exit_job){0};
+    process_exit_queue_head =
+        (process_exit_queue_head + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
+    --process_exit_queue_count;
+    pros_ticket_lock_release(&process_exit_queue_lock, flags);
+    return 1;
+}
+#endif
+
+#if defined(PROS_PROCESS_TEST_HOOKS)
+void process_test_exit_worker_enable(void)
+{
+    process_exit_worker_initialized = 1u;
+}
+
+int process_test_exit_queue_push(struct pros_process *process, int32_t exit_code)
+{
+    return process_spawn_queue_exit(process, exit_code);
+}
+
+int process_test_exit_queue_pop(struct pros_process **process_out,
+                                int32_t *exit_code_out)
+{
+    struct pros_process_exit_job job = {0};
+    int rc;
+    if (!process_out || !exit_code_out)
+        return -1;
+    *process_out = 0;
+    *exit_code_out = 0;
+    rc = process_exit_queue_pop(&job);
+    if (rc > 0) {
+        *process_out = job.process;
+        *exit_code_out = job.exit_code;
+    }
+    return rc;
+}
+#endif
+
+#ifndef PROSENJIT_HOST_TEST
+static void process_exit_worker_entry(void)
+{
+    for (;;) {
+        struct pros_process_exit_job job = {0};
+        int have_job = process_exit_queue_pop(&job);
+        if (have_job <= 0) {
+            __asm__ volatile ("sti; hlt; cli" ::: "memory");
+            continue;
+        }
+        if (!job.process)
+            continue;
+        int rc = process_exit(job.process, job.exit_code);
+        if (rc != 0) {
+            /*
+             * A quiescence timeout is retryable. Keep the process registered
+             * and staged/runnable admission closed until a later timer wake
+             * retries the exact same teardown transaction.
+             */
+            uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+            int still_registered = process_is_registered_locked(job.process) &&
+                __atomic_load_n(&job.process->state, __ATOMIC_ACQUIRE) !=
+                    PROS_PROCESS_ZOMBIE &&
+                __atomic_load_n(&job.process->state, __ATOMIC_ACQUIRE) !=
+                    PROS_PROCESS_DEAD;
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            if (still_registered) {
+                if (process_spawn_queue_exit(job.process, job.exit_code) != 0) {
+                    /*
+                     * Producers may refill the ring after this worker pops a
+                     * job. Preserve the failed retry in the reserved slot;
+                     * process_exit_queue_pop() prioritizes it next iteration.
+                     * The single-worker invariant guarantees the slot is empty.
+                     */
+                    flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+                    process_exit_retry_job = job;
+                    pros_ticket_lock_release(&process_exit_queue_lock, flags);
+                }
+            }
+            __asm__ volatile ("sti; hlt; cli" ::: "memory");
+        }
+    }
+}
+
+#endif
+
+int process_loader_worker_init(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return -1;
+#else
+    if (process_exit_worker_initialized)
+        return 0;
+    if (!process_registry_cpu_allowed() ||
+        thread_init_kernel(&process_exit_worker_thread,
+                           0x50524F5300000001ULL,
+                           (uint64_t)(uintptr_t)process_exit_worker_entry) != 0)
+        return -1;
+    if (thread_set_state(&process_exit_worker_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&process_exit_worker_thread) != 0) {
+        (void)thread_reap_kernel(&process_exit_worker_thread);
+        return -1;
+    }
+    process_exit_worker_initialized = 1u;
+    return 0;
+#endif
+}
+
+static int process_spawn_cleanup_slot(struct pros_process_spawn_slot *slot)
+{
+    struct pros_process *child;
+    int rc;
+    if (!slot || !slot->used)
+        return -1;
+    child = &slot->process;
+
+    if (!slot->registered) {
+        if (!slot->initialized) {
+            /* process_init failed before the slot acquired an object. */
+            process_spawn_slot_release_unregistered(slot);
+            return 0;
+        }
+        rc = process_release_resources(child);
+        if (rc != 0)
+            return -1;
+        (void)object_release(&child->object);
+        process_spawn_slot_release_unregistered(slot);
+        return 0;
+    }
+
+    if (slot->thread_initialized || thread_process_has_live(child)) {
+        uint32_t state = process_state(child);
+        if (state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD) {
+            rc = process_exit(child, -1);
+            if (rc != 0)
+                return -1;
+        }
+        if (process_state(child) == PROS_PROCESS_ZOMBIE) {
+            int32_t ignored = 0;
+            rc = process_wait(slot->process.parent, slot->pid, &ignored);
+            return rc;
+        }
+        return -1;
+    }
+
+    rc = process_release_resources(child);
+    if (rc != 0)
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(child) ||
+        __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child->parent = 0;
+    child->parent_pid = 0u;
+    child->waiter_thread = 0;
+    __atomic_store_n(&child->spawn_staged, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    rc = process_unregister_internal(child, 0);
+    if (rc == 0)
+        process_spawn_slot_release_unregistered(slot);
+    return rc;
+}
+
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
+{
+    struct pros_process_spawn_slot *slot = 0;
+    uint64_t flags;
+    int rc;
+    if (!parent || token == 0u || process_current() != parent)
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY)) == 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        struct pros_process_spawn_slot *candidate = &process_spawn_slots[i];
+        if (candidate->used && candidate->owner_pid == parent->pid &&
+            candidate->cleanup_pending && !candidate->cleanup_busy &&
+            candidate->cleanup_token == token) {
+            candidate->cleanup_busy = 1u;
+            slot = candidate;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (!slot)
+        return -1;
+
+    rc = process_spawn_cleanup_slot(slot);
+    if (rc != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (slot->used)
+            slot->cleanup_busy = 0u;
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    /* Successful cleanup owns and releases the slot inside the helper or
+     * process_wait(); do not touch this address again because another spawn
+     * may already have reused the slot. */
+    return 0;
+}
+
+static int process_spawn_mark_cleanup_pending(
+    struct pros_process_spawn_slot *slot, uint64_t *token_out)
+{
+    uint64_t flags;
+    if (!slot || !token_out)
+        return -1;
+    *token_out = 0u;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!slot->used) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    if (process_next_cleanup_token == 0u ||
+        process_next_cleanup_token >= 0x100000000ULL) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    slot->cleanup_pending = 1u;
+    slot->cleanup_busy = 0u;
+    slot->cleanup_token = PROS_PROCESS_CLEANUP_TOKEN_BASE |
+                          process_next_cleanup_token++;
+    *token_out = slot->cleanup_token;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path,
+                       const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out, uint64_t *cleanup_token_out)
+{
+    struct pros_app_manifest manifest = {0};
+    struct pros_elf_load_result elf_result = {0};
+    struct pros_process_spawn_slot *slot = 0;
+    uint8_t *image = 0;
+    uint8_t *manifest_bytes = 0;
+    uint64_t image_length = 0u, manifest_length = 0u;
+    uint64_t quarantine_id = 0u;
+    uint32_t path_length = 0u;
+    int parent_pinned = 0;
+    int load_started = 0;
+    int rc = -1;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (!parent || !image_path || !manifest_path || !pid_out ||
+        !cleanup_token_out ||
+        process_spawn_string_length(image_path, &path_length) != 0 ||
+        path_length == 0u || path_length >= PROS_VFS_PATH_MAX ||
+        process_spawn_string_length(manifest_path, &path_length) != 0 ||
+        path_length == 0u || path_length >= PROS_VFS_PATH_MAX ||
+        process_spawn_validate_vectors(argv, argc, envp, envc) != 0 ||
+        process_current() != parent)
+        return -1;
+
+    {
+        uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(parent) && process_is_active(parent) &&
+            __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u &&
+            (parent->syscall_policy &
+             PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) != 0u &&
+            object_retain(&parent->object) == 0)
+            parent_pinned = 1;
+        pros_ticket_lock_release(&process_registry_lock, flags);
+    }
+    if (!parent_pinned)
+        return -1;
+
+    /* O_EXEC is enforced by the VFS before the executable bytes are copied. */
+    rc = process_spawn_read_file(parent, image_path,
+            PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+            PROS_APP_MANIFEST_MAX_IMAGE_BYTES, &image, &image_length);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    rc = process_spawn_read_file(parent, manifest_path, PROS_VFS_O_READ,
+            PROS_APP_MANIFEST_BYTES, &manifest_bytes, &manifest_length);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (manifest_length != PROS_APP_MANIFEST_BYTES ||
+        pros_app_manifest_parse(manifest_bytes, manifest_length,
+                                &manifest) != PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, image_length) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_elf_validate(image, image_length) != PROS_ELF_OK) {
+        rc = -2;
+        goto out;
+    }
+
+    slot = process_spawn_slot_reserve(parent);
+    if (!slot) {
+        rc = -3;
+        goto out;
+    }
+    rc = process_spawn_register_staged(slot, parent);
+    if (rc != 0)
+        goto cleanup;
+
+    if (process_exec_load_begin(&slot->process) != 0) {
+        rc = -4;
+        goto cleanup;
+    }
+    load_started = 1;
+    rc = pros_elf_load_with_args(&slot->process, image, image_length,
+                                 argv, argc, envp, envc, &elf_result);
+    if (rc == PROS_ELF_EROLLBACK) {
+        (void)process_exec_load_poison(&slot->process);
+        load_started = 0;
+        rc = -5;
+        goto cleanup;
+    }
+    if (process_exec_load_finish(&slot->process,
+                                 rc == PROS_ELF_OK) != 0) {
+        (void)process_exec_load_poison(&slot->process);
+        load_started = 0;
+        rc = -5;
+        goto cleanup;
+    }
+    load_started = 0;
+    if (rc != PROS_ELF_OK) {
+        rc = -6;
+        goto cleanup;
+    }
+    __atomic_store_n(&slot->process.state, PROS_PROCESS_READY,
+                     __ATOMIC_RELEASE);
+
+    rc = pros_app_manifest_admit(&manifest, image, image_length,
+                                 &slot->process, timer_ticks(),
+                                 &quarantine_id);
+    if (rc != PROS_APP_MANIFEST_OK) {
+        rc = -7;
+        goto cleanup;
+    }
+
+    if (thread_init_user(&slot->thread, &slot->process, slot->pid) != 0) {
+        slot->thread_initialized =
+            (uint8_t)(thread_process_has_live(&slot->process) != 0);
+        rc = -8;
+        goto cleanup;
+    }
+    slot->thread_initialized = 1u;
+
+    {
+        uint64_t publish_flags = 0u;
+        if (process_thread_publish_begin(&slot->process,
+                                         &publish_flags) != 0) {
+            rc = -9;
+            goto cleanup;
+        }
+        __atomic_store_n(&slot->process.spawn_staged, 0u, __ATOMIC_RELEASE);
+        if (thread_enqueue(&slot->thread) != 0) {
+            __atomic_store_n(&slot->process.spawn_staged, 1u,
+                             __ATOMIC_RELEASE);
+            process_thread_publish_end(publish_flags);
+            rc = -10;
+            goto cleanup;
+        }
+        process_thread_publish_end(publish_flags);
+    }
+
+    *pid_out = slot->pid;
+    rc = 0;
+    goto out;
+
+cleanup:
+    if (load_started) {
+        if (process_exec_load_finish(&slot->process, 0) != 0)
+            (void)process_exec_load_poison(&slot->process);
+    }
+    if (slot && slot->used) {
+        if (process_spawn_cleanup_slot(slot) != 0) {
+            uint64_t token = 0u;
+            if (process_spawn_mark_cleanup_pending(slot, &token) == 0)
+                *cleanup_token_out = token;
+            else
+                *cleanup_token_out = 0u;
+            if (rc == 0)
+                rc = -11;
+        }
+    }
+
+out:
+    if (image)
+        kfree(image);
+    if (manifest_bytes)
+        kfree(manifest_bytes);
+    if (parent_pinned)
+        (void)object_release(&parent->object);
+    (void)quarantine_id;
+    return rc;
+}
+
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out)
+{
+    struct pros_process *child = 0;
+    uint64_t flags;
+    if (blocked_out)
+        *blocked_out = 0u;
+    if (!parent || !thread || !exit_code || !blocked_out || pid == 0u ||
+        !process_registry_cpu_allowed() || process_current() != parent ||
+        thread_current() != thread || thread->process != parent)
+        return -1;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (parent->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT)) == 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child == parent || child->parent != parent ||
+        __atomic_load_n(&child->spawn_staged, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    if (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) ==
+        PROS_PROCESS_ZOMBIE) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return process_wait(parent, pid, exit_code);
+    }
+    if (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        child->waiter_thread || thread->state != PROS_THREAD_RUNNING ||
+        thread->wait_channel || thread->blocked_syscall != 0u ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child->waiter_thread = thread;
+    thread->blocked_syscall = PROSENJIT_SYS_PROCESS_WAIT;
+    if (thread_block(child) != 0) {
+        child->waiter_thread = 0;
+        thread->blocked_syscall = 0u;
+        atomic_store_explicit(&thread->blocked_wait_kind,
+                              PROS_THREAD_WAIT_NONE, memory_order_release);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    /* Distinguish this process pointer from an IPC channel wait target. */
+    atomic_store_explicit(&thread->blocked_wait_kind,
+                          PROS_THREAD_WAIT_CHILD, memory_order_release);
+    *blocked_out = 1u;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
+void process_cancel_child_wait(struct pros_thread *thread)
+{
+    if (!thread || !process_registry_cpu_allowed())
+        return;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it->waiter_thread == thread)
+            it->waiter_thread = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code)
+{
+    struct pros_process *child = 0;
+    uint64_t flags;
+    int rc;
+    if (!parent || pid == 0u || pid == parent->pid ||
+        !process_registry_cpu_allowed() || process_current() != parent ||
+        !process_exit_worker_initialized)
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (parent->syscall_policy &
+         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_TERMINATE)) == 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child->parent != parent ||
+        __atomic_load_n(&child->spawn_staged, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child->exit_work_queued, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(child) ||
+        process_exec_state(child) != PROS_EXEC_SPENT) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&child->exit_work_queued, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    rc = process_spawn_queue_exit(child, exit_code);
+    if (rc != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(child))
+            __atomic_store_n(&child->exit_work_queued, 0u, __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -2; /* Bounded exit queue is temporarily full. */
+    }
+    return 0;
+}
+
+int process_request_user_exit(struct pros_process *process, int32_t exit_code)
+{
+    struct pros_thread *thread;
+    uint64_t flags;
+    int rc;
+    if (!process || !process_exit_worker_initialized ||
+        process_current() != process)
+        return -1;
+    thread = thread_current();
+    if (!thread || thread->process != process ||
+        __atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != PROS_THREAD_RUNNING)
+        return -1;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) || !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_exec_state(process) != PROS_EXEC_SPENT ||
+        (process->syscall_policy & PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_EXIT)) == 0u ||
+        __atomic_load_n(&process->exit_work_queued, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(process)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&process->exit_work_queued, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    /*
+     * Block the caller before publishing the exit job. This prevents the
+     * worker from beginning teardown while this syscall's thread is RUNNING.
+     */
+    if (thread_block_current() != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(process))
+            __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    rc = process_spawn_queue_exit(process, exit_code);
+    if (rc != 0) {
+        int unblock_rc = thread_unblock_current();
+        if (unblock_rc != 0)
+            (void)thread_wake(thread);
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(process))
+            __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return unblock_rc == 0 ? -2 : -1;
+    }
+    return 0;
 }

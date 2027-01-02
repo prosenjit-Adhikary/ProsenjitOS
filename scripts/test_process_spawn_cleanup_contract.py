@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Static contract for staged native process spawn, wait and exit safety."""
+from pathlib import Path
+
+process = Path("kernel/process.c").read_text(encoding="utf-8")
+thread = Path("kernel/thread.c").read_text(encoding="utf-8")
+thread_header = Path("kernel/include/thread.h").read_text(encoding="utf-8")
+syscall = Path("kernel/syscall.c").read_text(encoding="utf-8")
+syscall_abi = Path("include/abi/syscall.h").read_text(encoding="utf-8")
+process_header = Path("kernel/include/process.h").read_text(encoding="utf-8")
+kernel = Path("kernel/kernel.c").read_text(encoding="utf-8")
+app_manifest = Path("kernel/init_manifest.c").read_text(encoding="utf-8")
+
+
+def require(source: str, fragment: str, label: str) -> None:
+    if fragment not in source:
+        raise SystemExit(f"missing {label} contract: {fragment}")
+
+
+def ordered(source: str, fragments: tuple[str, ...], label: str) -> None:
+    positions = [source.find(fragment) for fragment in fragments]
+    if any(position < 0 for position in positions) or positions != sorted(positions):
+        raise SystemExit(f"invalid {label} ordering: {fragments}")
+
+
+# Spawn reads only a process-rooted executable handle, copies the complete file
+# into kernel-owned storage, checks for truncation/trailing bytes, verifies the
+# detached NATIVE_APP manifest and ELF before reserving a child PID.
+read_file_start = process.index("static int process_spawn_read_file(")
+read_file_end = process.index("static struct pros_process_spawn_slot *process_spawn_slot_reserve", read_file_start)
+read_file = process[read_file_start:read_file_end]
+for fragment in (
+    "process_file_open(process, path, flags, &file)",
+    "file.vnode->type != PROS_VFS_NODE_FILE",
+    "file.vnode->size > maximum",
+    "vfs_file_read(&file, bytes + done, want, &got)",
+    "vfs_file_read(&file, &extra, 1u, &got)",
+    "got != 0u",
+    "vfs_file_close(&file)",
+):
+    require(read_file, fragment, "bounded process-rooted executable read")
+
+spawn_start = process.index("int process_spawn_path(")
+spawn_end = process.index("\nint process_wait_block_current(", spawn_start)
+spawn = process[spawn_start:spawn_end]
+ordered(spawn, (
+    "process_spawn_read_file(parent, image_path",
+    "process_spawn_read_file(parent, manifest_path",
+    "pros_app_manifest_parse(",
+    "pros_app_manifest_verify(",
+    "pros_elf_validate(",
+    "process_spawn_slot_reserve(parent)",
+    "process_spawn_register_staged(slot, parent)",
+    "process_exec_load_begin(&slot->process)",
+    "pros_elf_load_with_args(",
+    "process_exec_load_finish(&slot->process",
+    "pros_app_manifest_admit(",
+    "thread_init_user(",
+    "process_thread_publish_begin(",
+    "spawn_staged, 0u",
+    "thread_enqueue(&slot->thread)",
+), "signed staged child construction/publication")
+
+# Unpublished children are invisible to PID lookup until the publication gate
+# is committed. PID reservations also conflict with ordinary process_create.
+lookup_start = process.index("static struct pros_process *process_lookup_locked(")
+lookup_end = process.index("\n}", lookup_start) + 2
+lookup = process[lookup_start:lookup_end]
+require(lookup, "spawn_staged", "hidden staged PID")
+require(process, "process_spawn_slots[i].pid == pid", "reserved PID collision")
+
+# Failed construction must either release its private slot or retain an
+# explicit retry token. A successful no-thread unregister clears the slot.
+cleanup_start = process.index("static int process_spawn_cleanup_slot(")
+cleanup_end = process.index("\nint process_spawn_cleanup_retry(", cleanup_start)
+cleanup = process[cleanup_start:cleanup_end]
+# Check the no-thread registered-child branch independently from the
+# earlier never-registered branch, which legitimately frees its slot directly.
+last_resource_release = cleanup.rindex("rc = process_release_resources(child);")
+unregister_call = cleanup.index("rc = process_unregister_internal(child, 0);")
+registered_release_tail = cleanup[unregister_call:]
+if not (last_resource_release < unregister_call and
+        "if (rc == 0)" in registered_release_tail and
+        "process_spawn_slot_release_unregistered(slot)" in registered_release_tail):
+    raise SystemExit("registered spawn slot is not released after successful unregister")
+retry_start = process.index("int process_spawn_cleanup_retry(")
+retry_end = process.index("\nstatic int process_spawn_mark_cleanup_pending(", retry_start)
+retry = process[retry_start:retry_end]
+require(retry, "candidate->cleanup_busy = 1u", "exclusive cleanup retry")
+require(retry, "candidate->cleanup_token == token", "unforgeable retry-token match")
+
+# Slot ownership is serialized: failed pre-init construction must release its
+# reservation, and a retry caller must never clear a slot after cleanup returns
+# because another spawn may already have reused that storage.
+release_start = process.index("static void process_spawn_slot_release_unregistered(")
+release_end = process.index("\n}", release_start) + 2
+release = process[release_start:release_end]
+ordered(release, (
+    "pros_ticket_lock_acquire(&process_registry_lock)",
+    "*slot = (struct pros_process_spawn_slot){0}",
+    "pros_ticket_lock_release(&process_registry_lock, flags)",
+), "serialized spawn-slot release")
+cleanup_unregistered = process[cleanup_start:cleanup_end]
+require(cleanup_unregistered,
+        "if (!slot->initialized) {\n            /* process_init failed before the slot acquired an object. */\n            process_spawn_slot_release_unregistered(slot);",
+        "release reservation after process_init failure")
+retry_tail = process[retry_start:retry_end]
+require(retry_tail,
+        "/* Successful cleanup owns and releases the slot inside the helper or\n     * process_wait(); do not touch this address again because another spawn\n     * may already have reused the slot. */",
+        "no post-cleanup slot reuse race")
+if "*slot = (struct pros_process_spawn_slot){0};" in retry_tail:
+    raise SystemExit("cleanup retry must not clear a possibly reused slot")
+
+# Child WAIT uses a typed wait target. The scheduler must never cast a child
+# process pointer into an IPC channel.
+for fragment in (
+    "PROS_THREAD_WAIT_NONE = 0",
+    "PROS_THREAD_WAIT_IPC = 1",
+    "PROS_THREAD_WAIT_CHILD = 2",
+    "blocked_wait_kind",
+):
+    require(thread_header, fragment, "typed thread wait")
+require(process, "PROS_THREAD_WAIT_CHILD", "child waiter registration")
+require(thread, "wait_kind == PROS_THREAD_WAIT_CHILD", "child waiter cancellation")
+require(thread, "wait_kind == PROS_THREAD_WAIT_IPC", "IPC-only wake retry")
+require(thread, "ipc_channel_wake_one(", "IPC wake path")
+require(thread, "process_cancel_child_wait(prev)", "stale child waiter cancellation")
+require(thread, "thread_unblock_current(void)", "self-exit enqueue rollback")
+
+# Parent wait registration and child ZOMBIE publication are synchronized; an
+# early completion is deferred until a safe CPL3 frame exists.
+wait_start = process.index("int process_wait_block_current(")
+wait_end = process.index("\nvoid process_cancel_child_wait(", wait_start)
+wait = process[wait_start:wait_end]
+ordered(wait, (
+    "child->waiter_thread = thread",
+    "thread->blocked_syscall = PROSENJIT_SYS_PROCESS_WAIT",
+    "thread_block(child)",
+    "PROS_THREAD_WAIT_CHILD",
+), "child wait registration")
+require(process, "waiter_thread = 0", "waiter detachment on child exit/reap")
+require(thread, "wait_wake_pending", "deferred user-frame wake")
+
+# The single exit worker must preserve a failed requeue even if producers
+# refill the bounded ring; its reserved retry slot is drained first.
+queue_pop_start = process.index("static int process_exit_queue_pop(")
+queue_pop_end = process.index("\n}", queue_pop_start) + 2
+queue_pop = process[queue_pop_start:queue_pop_end]
+ordered(queue_pop, (
+    "if (process_exit_retry_job.process)",
+    "*job = process_exit_retry_job",
+    "process_exit_retry_job = (struct pros_process_exit_job){0}",
+    "if (process_exit_queue_count == 0u)",
+), "reserved process-exit retry slot priority")
+worker_start = process.index("static void process_exit_worker_entry(void)")
+worker_end = process.index("\n#endif", worker_start)
+worker = process[worker_start:worker_end]
+require(worker, "process_exit_retry_job = job", "process-exit retry survives a full queue")
+require(worker, "process_spawn_queue_exit(job.process, job.exit_code) != 0",
+        "bounded exit queue overflow branch")
+
+# A user's own exit parks before the worker can start teardown. The worker is
+# initialized on the production boot path before the signed /init is started.
+exit_start = process.index("int process_request_user_exit(")
+exit_body = process[exit_start:]
+ordered(exit_body, (
+    "thread_block_current()",
+    "process_spawn_queue_exit(process, exit_code)",
+    "thread_unblock_current()",
+), "user exit queue/block ordering")
+require(process_header, "process_loader_worker_init(void)", "exit worker API")
+require(kernel, "process_loader_worker_init()", "production exit worker bootstrap")
+ordered(kernel, (
+    "process_loader_worker_init()",
+    "pros_init_start(&native_init_process",
+), "worker before native /init")
+
+# The syscall ABI is append-only and every new process syscall has a kernel
+# dispatch case with a bounded, copied spawn request.
+for number, name in (
+    (20, "PROCESS_SPAWN"),
+    (21, "PROCESS_WAIT"),
+    (22, "PROCESS_TERMINATE"),
+    (23, "PROCESS_SPAWN_CLEANUP_RETRY"),
+    (24, "PROCESS_EXIT"),
+):
+    require(syscall_abi, f"PROSENJIT_SYS_{name} = {number}", "stable process syscall number")
+    require(syscall, f"case PROSENJIT_SYS_{name}:", "process syscall dispatch")
+for fragment in (
+    "address_space_validate_user_range",
+    "copy_from_user(&process->address_space, allocation, user_request",
+    "PROSENJIT_PROCESS_SPAWN_REQUEST_MAX",
+    "syscall_spawn_string_valid",
+    "process_spawn_path(process,",
+):
+    require(syscall, fragment, "bounded pointer-free spawn request")
+require(app_manifest, "application_trust_key_lookup", "separate application trust domain")
+
+
+# EXIT admission and staged spawn registration share the registry lock:
+# once exit_work_queued is published, an in-flight spawn must not publish a child.
+spawn_start = process.index("int process_spawn_path(")
+spawn_end = process.index("\nint process_wait_block_current(", spawn_start)
+require(process[spawn_start:spawn_end],
+        "__atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u",
+        "spawn rejects a parent with queued exit")
+
+stage_start = process.index("static int process_spawn_register_staged(")
+stage_end = process.index("\nstatic int process_spawn_queue_exit(", stage_start)
+require(process[stage_start:stage_end],
+        "__atomic_load_n(&parent->exit_work_queued, __ATOMIC_ACQUIRE) == 0u",
+        "staged registration rejects a parent with queued exit")
+
+# Child processes inherit ordinary file/wait/exit access, but not authority to
+# spawn or terminate descendants or retry another process's cleanup token.
+spawn_register_start = process.index("static int process_spawn_register_staged(")
+spawn_register_end = process.index("\nstatic int process_spawn_queue_exit(", spawn_register_start)
+spawn_register = process[spawn_register_start:spawn_register_end]
+for syscall_name in ("SPAWN", "TERMINATE", "SPAWN_CLEANUP_RETRY"):
+    require(spawn_register,
+            f"PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_{syscall_name})",
+            f"child authority attenuation for {syscall_name}")
+
+for signature, end_signature, syscall_name in (
+    ("int process_spawn_path(", "\nint process_wait_block_current(", "SPAWN"),
+    ("int process_terminate_child(", "\nint process_request_user_exit(", "TERMINATE"),
+    ("int process_wait_block_current(", "\nvoid process_cancel_child_wait(", "WAIT"),
+    ("int process_spawn_cleanup_retry(", "\nstatic int process_spawn_mark_cleanup_pending(", "SPAWN_CLEANUP_RETRY"),
+):
+    start = process.index(signature)
+    end = process.index(end_signature, start)
+    require(process[start:end],
+            f"PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_{syscall_name})",
+            f"direct {syscall_name} policy check")
+
+exit_start = process.index("int process_request_user_exit(")
+require(process[exit_start:],
+        "PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_EXIT)",
+        "direct EXIT policy check")
+require(process[process.index("int process_spawn_cleanup_retry("):
+               process.index("static int process_spawn_mark_cleanup_pending(")],
+        "process_current() != parent",
+        "cleanup retry caller ownership")
+
+wait_start = process.index("int process_wait_block_current(")
+wait_end = process.index("\nvoid process_cancel_child_wait(", wait_start)
+require(process[wait_start:wait_end],
+        "__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0",
+        "child wait excludes outstanding blocked-object ownership")
+ordered(kernel, (
+    "thread_manager_init()",
+    "process_loader_worker_init()",
+    "pros_init_start(&native_init_process",
+), "exit worker bootstrap")
+
+print("Native process lifecycle contract passed (signed spawn, staged publication, typed WAIT, cleanup, policy attenuation, and syscall ABI).")

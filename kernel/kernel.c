@@ -5801,6 +5801,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR could not create native init process\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        if (process_loader_worker_init() != 0) {
+            serial_write("ProsenjitOS: ERROR native process-exit worker initialization failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         init_rc = pros_init_start(&native_init_process,
                                   &native_init_result,
                                   &native_init_thread,

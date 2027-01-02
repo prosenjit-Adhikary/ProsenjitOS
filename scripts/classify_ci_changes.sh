@@ -428,7 +428,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # The native image formatter is built and consumed only by the native
   # disk-image path; it does not alter the ISO kernel/runtime contract.
   case "$path" in
-    tools/mkprosenjitfs.c)
+    tools/mkprosenjitfs.c|tools/install_prosenjit_init.c|scripts/test_install_prosenjit_init.sh|scripts/test_install_prosenjit_init_positive.sh)
       kernel_build=true
       native_build=true
       native_boot=true

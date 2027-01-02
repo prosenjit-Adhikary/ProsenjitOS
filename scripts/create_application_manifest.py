@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Create and locally verify a ProsenjitOS v1 native application manifest.
+
+Use a dedicated native-application publisher key. Never reuse the /init key.
+The generated public key is not automatically trusted by the kernel; provision
+it only through a reviewed application trust-store change.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+MAGIC = b"PROSAPP\0"
+PREFIX_BYTES = 96
+MANIFEST_BYTES = 160
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+DOMAIN = b"ProsenjitOS:application-manifest:v1\0"
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+def openssl(*args: str) -> None:
+    try:
+        subprocess.run(
+            ["openssl", *args],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError as exc:
+        raise ValueError("OpenSSL was not found") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError("OpenSSL failed" + (": " + detail if detail else "")) from exc
+
+
+def make_prefix(image: bytes, key_id: bytes, major: int,
+                minor: int, sequence: int) -> bytes:
+    if not image or len(image) > MAX_IMAGE_BYTES:
+        raise ValueError("application image must be 1 byte to 8 MiB")
+    if len(key_id) != 16 or not any(key_id):
+        raise ValueError("key ID must be 16 nonzero bytes")
+    if major != 1 or minor != 0:
+        raise ValueError("unsupported native application ABI; kernel supports ABI 1.0 only")
+    if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("release sequence must be nonzero uint64")
+
+    prefix = bytearray(PREFIX_BYTES)
+    prefix[:8] = MAGIC
+    struct.pack_into("<HHIHH", prefix, 8, 1, MANIFEST_BYTES,
+                     MANIFEST_BYTES, 1, 0)
+    struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
+    prefix[44:60] = key_id
+    prefix[60:92] = hashlib.sha256(image).digest()
+    return bytes(prefix)
+
+
+def publish_manifest(output: Path, manifest: bytes, force: bool) -> None:
+    """Publish atomically without clobbering another writer's output."""
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=output.name + ".", suffix=".tmp", dir=str(output.parent)
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(manifest)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if force:
+            os.replace(temporary, output)
+        else:
+            os.link(temporary, output)
+            temporary.unlink()
+        directory_fd = os.open(
+            str(output.parent),
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def create(args: argparse.Namespace) -> None:
+    image = Path(args.image).read_bytes()
+    key = Path(args.private_key)
+    if not key.is_file():
+        raise ValueError("private key file does not exist")
+    key_id = bytes.fromhex(args.key_id)
+    prefix = make_prefix(image, key_id, args.abi_major,
+                         args.abi_minor, args.release_sequence)
+
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists() and not args.force:
+        raise ValueError("output exists; use --force to replace")
+
+    with tempfile.TemporaryDirectory(prefix="pros-app-sign-") as directory:
+        work = Path(directory)
+        message_file = work / "message"
+        signature_file = work / "signature"
+        public_pem_file = work / "public.pem"
+        public_der_file = work / "public.der"
+        message_file.write_bytes(DOMAIN + prefix)
+
+        openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key),
+                "-in", str(message_file), "-out", str(signature_file))
+        signature = signature_file.read_bytes()
+        if len(signature) != 64:
+            raise ValueError("key did not produce a 64-byte Ed25519 signature")
+
+        openssl("pkey", "-in", str(key), "-pubout", "-out", str(public_pem_file))
+        openssl("pkey", "-in", str(key), "-pubout", "-outform", "DER",
+                "-out", str(public_der_file))
+        public_der = public_der_file.read_bytes()
+        if (len(public_der) != len(ED25519_SPKI_PREFIX) + 32 or
+                not public_der.startswith(ED25519_SPKI_PREFIX)):
+            raise ValueError("private key is not an Ed25519 key")
+        public_raw = public_der[len(ED25519_SPKI_PREFIX):]
+        expected_key_id = hashlib.sha256(public_raw).digest()[:16]
+        if key_id != expected_key_id:
+            raise ValueError(
+                "key ID must equal the first 16 bytes of SHA-256(public key): "
+                + expected_key_id.hex()
+            )
+
+        openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
+                str(public_pem_file), "-in", str(message_file),
+                "-sigfile", str(signature_file))
+
+        manifest = prefix + signature
+        if len(manifest) != MANIFEST_BYTES:
+            raise ValueError("internal manifest length invariant failed")
+        publish_manifest(output, manifest, args.force)
+
+    print("Created and locally verified 160-byte application.manifest: " + str(output))
+    print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
+    print("Key ID: " + key_id.hex())
+    print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
+    print("Provision this key only in the separate native application trust store.")
+    print("Keep the dedicated application private key offline; never reuse the /init key.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--private-key", required=True,
+                        help="offline dedicated native-application Ed25519 PEM key")
+    parser.add_argument("--key-id", required=True,
+                        help="32 hex characters (16 bytes)")
+    parser.add_argument("--release-sequence", required=True, type=int)
+    parser.add_argument("--abi-major", type=int, default=1)
+    parser.add_argument("--abi-minor", type=int, default=0)
+    parser.add_argument("--output", default="application.manifest")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    try:
+        create(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -17,6 +17,16 @@ enum pros_process_reap_state {
     PROS_PROCESS_REAP_RETRYABLE = 2,
 };
 
+enum pros_exec_state {
+    PROS_EXEC_EMPTY = 0,
+    PROS_EXEC_LOADING = 1,
+    PROS_EXEC_AUTHORIZED = 2,
+    PROS_EXEC_PUBLISHING = 3,
+    PROS_EXEC_SPENT = 4,
+    PROS_EXEC_UNLOADING = 5,
+    PROS_EXEC_POISONED = 6,
+};
+
 enum pros_process_state {
     PROS_PROCESS_NEW = 0,
     PROS_PROCESS_READY = 1,
@@ -51,9 +61,12 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    /* One-shot authority produced only by the signed init-image loader. */
-    uint8_t exec_authorized;
-    uint8_t security_reserved[5];
+    /* Atomic one-shot native execution lifecycle; EMPTY is zero-init. */
+    _Atomic uint8_t exec_state;
+    /* Non-visible while a new child is being fully constructed and admitted. */
+    _Atomic uint8_t spawn_staged;
+    _Atomic uint8_t exit_work_queued;
+    uint8_t security_reserved[3];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -64,6 +77,8 @@ struct pros_process {
     struct pros_handle_table handles;
     struct pros_process *parent;
     struct pros_process *next;
+    /* Exclusive direct-child waiter; protected by process_registry_lock. */
+    struct pros_thread *waiter_thread;
 };
 
 int process_init(struct pros_process *process,
@@ -78,6 +93,22 @@ int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
+#define PROS_PROCESS_WAIT_BLOCKED 1
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out);
+void process_cancel_child_wait(struct pros_thread *thread);
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path,
+                       const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out, uint64_t *cleanup_token_out);
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token);
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code);
+int process_loader_worker_init(void);
+int process_request_user_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
 
 int process_create(struct pros_process *parent,
@@ -149,12 +180,31 @@ struct pros_process *process_current(void);
 /* Pins the current process across a syscall or other multi-step operation. */
 struct pros_process *process_current_retain(void);
 /* Two-phase process-thread attachment; begin pins, commit lock gates publication. */
+/* Serialized native execution lifecycle transitions. */
+int process_exec_load_begin(struct pros_process *process);
+int process_exec_load_finish(struct pros_process *process, int success);
+int process_exec_load_poison(struct pros_process *process);
+int process_exec_unload_begin(struct pros_process *process);
+int process_exec_unload_finish(struct pros_process *process, int success);
+int process_exec_poison(struct pros_process *process);
+int process_exec_user_claim(struct pros_process *process);
+int process_exec_user_finish(struct pros_process *process);
+uint8_t process_exec_state(const struct pros_process *process);
+
 int process_thread_attach_begin(struct pros_process *process);
 int process_thread_attach_lock(struct pros_process *process,
                                uint64_t *irq_flags_out);
+/* Restricted admission path for the single first CPL3 thread. */
+int process_thread_attach_begin_user(struct pros_process *process);
+int process_thread_attach_lock_user(struct pros_process *process,
+                                    uint64_t *irq_flags_out);
 void process_thread_attach_unlock(uint64_t irq_flags);
 
 #if defined(PROS_PROCESS_TEST_HOOKS)
+void process_test_exit_worker_enable(void);
+int process_test_exit_queue_push(struct pros_process *process, int32_t exit_code);
+int process_test_exit_queue_pop(struct pros_process **process_out,
+                                int32_t *exit_code_out);
 uint64_t process_test_registry_lock(void);
 void process_test_registry_unlock(uint64_t irq_flags);
 uint32_t process_test_registry_lock_waiters(void);

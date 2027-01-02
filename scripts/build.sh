@@ -168,8 +168,9 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
 
-# Exercise canonical init manifests, exact image binding, and the kernel-owned keyring.
+# Exercise canonical init and application manifests with an isolated test-only publisher key.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -DPROS_APP_TRUST_KEY_COUNT=1u -DPROSENJIT_APP_MANIFEST_TEST_KEYS \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
     "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
@@ -184,6 +185,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
+python3 "$ROOT/tests/test_create_application_manifest.py"
+python3 "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
 python3 "$ROOT/tests/test_init_trust_anchor.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
@@ -345,6 +348,10 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     "$ROOT/tests/process_reap_admission_test.c" \
     -Wl,--gc-sections -o "$BUILD/process_reap_admission_test"
 "$BUILD/process_reap_admission_test"
+
+# Enforce the complete native process spawn/wait/terminate/exit source contract.
+python3 -m py_compile "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
+python3 "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
 
 # Validate IPC operation pins and independent waiter ownership.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
@@ -814,6 +821,24 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
     -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
 "$BUILD/mkprosenjitfs" "$NATIVE_DISK"
+
+# Build and exercise the offline signed-/init installer against the exact
+# kernel VFS, ProsenjitFS, immutable INIT_IMAGE trust store and Ed25519 verifier.
+gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
+    -ffunction-sections -fdata-sections -fno-builtin \
+    -I"$ROOT/kernel/include" -I"$ROOT/include" \
+    "$ROOT/tools/install_prosenjit_init.c" \
+    "$ROOT/kernel/vfs.c" "$ROOT/kernel/prosenjitfs.c" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
+    "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
+    "$ROOT/kernel/sha512.c" "$ROOT/kernel/ed25519_field.c" \
+    "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
+    -Wl,--gc-sections -Wl,-u,process_current \
+    -o "$BUILD/install_prosenjit_init"
+bash "$ROOT/scripts/test_install_prosenjit_init.sh" \
+    "$BUILD/install_prosenjit_init" "$NATIVE_DISK" "$BUILD"
+bash "$ROOT/scripts/test_install_prosenjit_init_positive.sh" \
+    "$ROOT/tools/install_prosenjit_init.c" "$NATIVE_DISK" "$BUILD"
 
 # Refuse special files and malformed regular files before any sector writes.
 # These tests use /dev/null and disposable files created inside BUILD only.
