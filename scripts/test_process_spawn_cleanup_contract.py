@@ -66,8 +66,9 @@ ordered(spawn, (
     "pros_app_authorization_clear(&app_authorization);",
     "process_spawn_cleanup_slot(slot)",
     "out:",
-    "pros_app_authorization_clear(&app_authorization);",
-), "authorization release before process teardown and final buffer release")
+), "authorization release before process teardown")
+if spawn.count("pros_app_authorization_clear(&app_authorization);") != 2:
+    raise SystemExit("spawn must clear application authorization on cleanup and final exit")
 if "pros_elf_load_with_args(" in spawn:
     raise SystemExit("spawn must not map the caller-owned mutable image buffer directly")
 
