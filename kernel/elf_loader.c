@@ -614,12 +614,20 @@ int pros_elf_load_with_args(struct pros_process *process,
     if (rc != PROS_ELF_OK) return rc;
     rc = build_initial_stack(process, argv, argc, envp, envc);
     if (rc != PROS_ELF_OK) {
-        rollback_user_pages(process, result->image_start, result->image_end);
+        int rollback_failed =
+            rollback_user_pages(process, result->image_start,
+                                result->image_end) != 0;
         uint64_t physical = 0;
-        if (address_space_unmap_user_page(&process->address_space,
-                                          PROSENJIT_USER_STACK_VA,
-                                          &physical) == 0)
-            physical_page_free(physical);
+        if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
+            if (address_space_unmap_user_page(&process->address_space,
+                                              PROSENJIT_USER_STACK_VA,
+                                              &physical) != 0)
+                rollback_failed = 1;
+            else
+                physical_page_free(physical);
+        }
+        if (rollback_failed)
+            return PROS_ELF_EROLLBACK;
         process->user_entry = 0;
         process->user_stack_top = 0;
         result->mapped_pages = 0;
