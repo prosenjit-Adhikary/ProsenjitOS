@@ -720,7 +720,7 @@ for name in steps:
     next_step = workflow.find("\\n      - name:", start + len(marker))
     block = workflow[start: next_step if next_step >= 0 else len(workflow)]
     condition = next((line for line in block.splitlines() if line.strip().startswith("if:")), "")
-    for pr_number in (1064, 1068, 1069):
+    for pr_number in (1064, 1068, 1069, 1075):
         if f"github.event.pull_request.number == {pr_number}" not in condition:
             raise SystemExit(f"PR #{pr_number} is not enrolled in mandatory SMP acceptance step: {name}")
 PY
