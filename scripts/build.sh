@@ -342,6 +342,10 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -Wl,--gc-sections -o "$BUILD/process_reap_admission_test"
 "$BUILD/process_reap_admission_test"
 
+# Enforce the complete native process spawn/wait/terminate/exit source contract.
+python3 -m py_compile "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
+python3 "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
+
 # Validate IPC operation pins and independent waiter ownership.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
