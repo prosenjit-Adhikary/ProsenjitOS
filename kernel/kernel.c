@@ -4952,7 +4952,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         } else {
             uint32_t discovered_count = 0u;
             struct pros_ata_pio *matched_device = 0;
-            if (boot_edd3_locator->host_bus[0] != 'P' ||
+            for (uint32_t pci_i = 0u; pci_i < pci_count; ++pci_i) {
+            const struct pros_pci_device *pci_d = &pci_inventory[pci_i];
+            uint32_t pci_cmd = 0u;
+            (void)pci_config_read32(pci_d->bus, pci_d->slot, pci_d->function,
+                                    0x04u, &pci_cmd);
+            serial_write("ProsenjitOS: ATA PCI candidate BDF/class/progif/vendor/device/cmd=");
+            serial_hex64(((uint64_t)pci_d->bus << 24) |
+                         ((uint64_t)pci_d->slot << 16) |
+                         ((uint64_t)pci_d->function << 8) | pci_d->class_code);
+            serial_write("/"); serial_hex64(((uint64_t)pci_d->subclass << 8) | pci_d->prog_if);
+            serial_write("/"); serial_hex64(((uint64_t)pci_d->vendor_id << 16) | pci_d->device_id);
+            serial_write("/"); serial_hex64(pci_cmd); serial_write("\n");
+        }
+        if (boot_edd3_locator->host_bus[0] != 'P' ||
                 boot_edd3_locator->host_bus[1] != 'C' ||
                 boot_edd3_locator->host_bus[2] != 'I' ||
                 boot_edd3_locator->interface_type[0] != 'A' ||
