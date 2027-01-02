@@ -6286,6 +6286,7 @@ int pros_xhci_dma_resources_selftest(void)
 {
     static uint64_t mmio[64] __attribute__((aligned(64)));
     struct pros_xhci_controller controller = {0};
+    struct pros_xhci_controller retry_controller = {0};
     struct pros_xhci_dma_resources resources = {0};
     struct pros_xhci_dma_resources retry_resources = {0};
     volatile uint8_t *bar = (volatile uint8_t *)mmio;
@@ -6534,8 +6535,13 @@ int pros_xhci_dma_resources_selftest(void)
         pros_xhci_dma_resources_alloc(&controller, &resources) !=
             PROS_USB_XHCI_EINVAL)
         return -29;
+    retry_controller = controller;
+    retry_controller.initialized = 1u;
+    retry_controller.ownership_claimed = 1u;
+    retry_controller.legacy_smi_disabled = 1u;
+    retry_controller.reset_complete = 1u;
     xhci_write32(bar, 0x44u, 0u);
-    if (pros_xhci_dma_resources_alloc(&controller, &retry_resources) !=
+    if (pros_xhci_dma_resources_alloc(&retry_controller, &retry_resources) !=
         PROS_USB_XHCI_EIO)
         return -4;
     return physical_memory_free_pages() == free_before ?
