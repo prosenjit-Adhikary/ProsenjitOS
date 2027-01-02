@@ -56,8 +56,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
     major = (version >> 16) & 0xFFFFu;
 
     if (ports == 0u || ports > PROS_AHCI_MAX_PORTS ||
-        slots == 0u || slots > 32u || major == 0u ||
-        implemented_ports == 0u)
+        slots == 0u || slots > 32u || major == 0u)
         return PROS_AHCI_EUNSUPPORTED;
 
     valid_port_mask = ports == 32u ? UINT32_MAX :
@@ -67,7 +66,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
 
     for (uint32_t bits = implemented_ports; bits != 0u; bits >>= 1)
         count += bits & 1u;
-    if (count == 0u || count > ports)
+    if (count > ports)
         return PROS_AHCI_EUNSUPPORTED;
 
     info->capabilities = capabilities;
