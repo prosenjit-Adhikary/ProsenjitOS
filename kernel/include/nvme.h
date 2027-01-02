@@ -13,6 +13,13 @@ struct pros_nvme_caps {
  uint8_t command_sets, arbitration_mechanisms, contiguous_queues_required;
  uint8_t subsystem_reset_supported, boot_partition_supported;
 };
+struct pros_nvme_controller_info {
+ uint16_t vendor_id, subsystem_vendor_id;
+ uint32_t version, namespace_count, optional_admin_commands, optional_nvm_commands, sgl_support;
+ uint64_t maximum_transfer_bytes; /* zero means no MDTS limit */
+ uint8_t mdts, sq_entry_min, sq_entry_max, cq_entry_min, cq_entry_max;
+ uint8_t volatile_write_cache;
+};
 struct pros_nvme_namespace {
  uint64_t size_lbas, capacity_lbas, utilization_lbas;
  uint32_t logical_block_size;
@@ -25,6 +32,7 @@ struct pros_nvme_prp_plan {
  uint64_t transfer_bytes;
 };
 int pros_nvme_decode_capabilities(uint64_t cap, struct pros_nvme_caps *out);
+int pros_nvme_validate_controller(const uint8_t identify[4096], const struct pros_nvme_caps *caps, struct pros_nvme_controller_info *out);
 int pros_nvme_validate_namespace(const uint8_t identify[4096], struct pros_nvme_namespace *out);
 int pros_nvme_plan_prps(uint64_t data_address, uint64_t byte_count, uint32_t controller_page_size, struct pros_nvme_prp_plan *out);
 int pros_nvme_doorbell_offset(uint32_t queue_id, uint8_t completion_queue, uint8_t stride_shift, uint64_t *offset);
