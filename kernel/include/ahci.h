@@ -41,6 +41,7 @@ int pros_ahci_is_controller(const struct pros_pci_device *device);
 /* Pure validation of the read-only HBA register snapshot. */
 int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
                          uint32_t implemented_ports, uint32_t version,
+                         uint32_t capabilities2,
                          struct pros_ahci_hba_info *info);
 
 /*
