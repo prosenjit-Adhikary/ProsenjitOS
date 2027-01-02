@@ -32,6 +32,7 @@ int pros_ahci_is_controller(const struct pros_pci_device *device)
 
 int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
                          uint32_t implemented_ports, uint32_t version,
+                         uint32_t capabilities2,
                          struct pros_ahci_hba_info *info)
 {
     uint32_t port_field;
@@ -46,7 +47,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
     *info = (struct pros_ahci_hba_info){0};
 
     if (capabilities == UINT32_MAX || ghc == UINT32_MAX ||
-        version == UINT32_MAX ||
+        version == UINT32_MAX || capabilities2 == UINT32_MAX ||
         (ghc & PROS_AHCI_GHC_AE) == 0u)
         return PROS_AHCI_EIO;
 
@@ -70,6 +71,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
         return PROS_AHCI_EUNSUPPORTED;
 
     info->capabilities = capabilities;
+    info->capabilities2 = capabilities2;
     info->version = version;
     info->implemented_ports = implemented_ports;
     info->port_count = (uint8_t)count;
@@ -140,12 +142,12 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
     paging_unmap_mmio_region(mapped, AHCI_ABAR_PROBE_BYTES);
     mapped = 0u;
 
-    rc = pros_ahci_decode_hba(capabilities, ghc, ports, version, &result);
+    rc = pros_ahci_decode_hba(capabilities, ghc, ports, version,
+                              capabilities2, &result);
     if (rc != PROS_AHCI_OK)
         return rc;
 
     result.abar_physical = bar.base;
-    result.capabilities2 = capabilities2;
     result.bus = device->bus;
     result.slot = device->slot;
     result.function = device->function;
