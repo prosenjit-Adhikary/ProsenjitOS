@@ -61,6 +61,27 @@ static int hid_usage_to_set1(uint8_t usage, uint16_t *keycode)
         case 0x50u: *keycode = 0x14Bu; break; /* Left */
         case 0x51u: *keycode = 0x150u; break; /* Down */
         case 0x52u: *keycode = 0x148u; break; /* Up */
+        case 0x46u: *keycode = 0x137u; break; /* Print Screen */
+        case 0x47u: *keycode = 0x046u; break; /* Scroll Lock */
+        case 0x53u: *keycode = 0x045u; break; /* Num Lock */
+        case 0x54u: *keycode = 0x135u; break; /* Keypad / */
+        case 0x55u: *keycode = 0x037u; break; /* Keypad * */
+        case 0x56u: *keycode = 0x04Au; break; /* Keypad - */
+        case 0x57u: *keycode = 0x04Eu; break; /* Keypad + */
+        case 0x58u: *keycode = 0x11Cu; break; /* Keypad Enter */
+        case 0x59u: *keycode = 0x04Fu; break; /* Keypad 1 */
+        case 0x5Au: *keycode = 0x050u; break; /* Keypad 2 */
+        case 0x5Bu: *keycode = 0x051u; break; /* Keypad 3 */
+        case 0x5Cu: *keycode = 0x04Bu; break; /* Keypad 4 */
+        case 0x5Du: *keycode = 0x04Cu; break; /* Keypad 5 */
+        case 0x5Eu: *keycode = 0x04Du; break; /* Keypad 6 */
+        case 0x5Fu: *keycode = 0x047u; break; /* Keypad 7 */
+        case 0x60u: *keycode = 0x048u; break; /* Keypad 8 */
+        case 0x61u: *keycode = 0x049u; break; /* Keypad 9 */
+        case 0x62u: *keycode = 0x052u; break; /* Keypad 0 */
+        case 0x63u: *keycode = 0x053u; break; /* Keypad . */
+        case 0x64u: *keycode = 0x056u; break; /* Non-US backslash */
+        case 0x65u: *keycode = 0x15Du; break; /* Application */
         case 0xE0u: *keycode = 0x01Du; break; /* Left Ctrl */
         case 0xE1u: *keycode = 0x02Au; break; /* Left Shift */
         case 0xE2u: *keycode = 0x038u; break; /* Left Alt */
@@ -191,9 +212,7 @@ int pros_usb_hid_decode_boot_mouse(
 
     if (!decoder || !report || report_length < 3u)
         return PROS_USB_HID_EINVAL;
-    if ((report[0] & 0xF8u) != 0u)
-        return PROS_USB_HID_EUNSUPPORTED;
-
+    /* Bits 3-7 are reserved/device-specific in the boot protocol; ignore them. */
     buttons = (uint8_t)(report[0] & 0x07u);
     dx = (int8_t)report[1];
     dy = (int8_t)report[2];
@@ -286,5 +305,39 @@ int pros_usb_hid_selftest(void)
         count != 1u || events[0].flags != PROS_INPUT_FLAG_RELATIVE)
         return -8;
 
+
+    /* Boot mouse button byte bits 3-7 are reserved; ignore them. */
+    mouse = (struct pros_usb_hid_decoder){0};
+    if (pros_usb_hid_decode_boot_mouse(&mouse,
+            (const uint8_t[]){0x09u, 2u, 3u}, 3u, 32u) != PROS_USB_HID_OK ||
+        pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                               &count) != PROS_INPUT_OK ||
+        count != 1u || events[0].value0 != 2 || events[0].value1 != 3 ||
+        events[0].flags != (PROS_INPUT_FLAG_RELATIVE |
+                            PROS_INPUT_FLAG_BUTTON1))
+        return -9;
+    /* Keypad and system keys use the same keycodes as the PS/2 path. */
+    {
+        static const struct { uint8_t usage; uint16_t key; } map[] = {
+            {0x46u,0x137u},{0x47u,0x046u},{0x53u,0x045u},{0x54u,0x135u},
+            {0x55u,0x037u},{0x56u,0x04Au},{0x57u,0x04Eu},{0x58u,0x11Cu},
+            {0x59u,0x04Fu},{0x5Au,0x050u},{0x5Bu,0x051u},{0x5Cu,0x04Bu},
+            {0x5Du,0x04Cu},{0x5Eu,0x04Du},{0x5Fu,0x047u},{0x60u,0x048u},
+            {0x61u,0x049u},{0x62u,0x052u},{0x63u,0x053u},{0x64u,0x056u},
+            {0x65u,0x15Du}
+        };
+        for (uint32_t i = 0u; i < sizeof(map) / sizeof(map[0]); ++i) {
+            uint8_t r[8] = {0};
+            pros_input_init();
+            keyboard = (struct pros_usb_hid_decoder){0};
+            r[2] = map[i].usage;
+            if (pros_usb_hid_decode_boot_keyboard(&keyboard, r, sizeof(r),
+                    40u) != PROS_USB_HID_OK ||
+                pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                                       &count) != PROS_INPUT_OK ||
+                count != 1u || events[0].value0 != (int32_t)map[i].key)
+                return -10;
+        }
+    }
     return PROS_USB_HID_OK;
 }

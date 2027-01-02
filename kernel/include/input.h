@@ -28,6 +28,9 @@ int pros_input_submit_pointer(int16_t delta_x, int16_t delta_y,
 int pros_input_submit_batch(const struct pros_input_event *events,
                             uint32_t count);
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp);
+/* Feed one byte read from port 0x60 with the 0x64 status that announced it. */
+int pros_input_ps2_controller_byte(uint8_t status, uint8_t value,
+                                   uint64_t timestamp);
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
 int pros_input_reserve_events(struct pros_input_event *events,

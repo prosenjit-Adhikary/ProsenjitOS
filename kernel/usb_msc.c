@@ -124,6 +124,11 @@ static int issue(struct pros_usb_msc *m,const uint8_t *cdb,uint8_t cdb_len,uint8
         }
     }
     actual=0u;rc=bulk_in_retry(m,m->endpoint_in,csw,sizeof(csw),&actual);
+    if(rc==PROS_USB_MSC_XFER_STALL){
+        /* BOT 6.7.2: clear the halt and re-read the CSW once before reset. */
+        if(transport_clear_halt_retry(m,m->endpoint_in)!=0)return recover_bot(m);
+        actual=0u;rc=bulk_in_retry(m,m->endpoint_in,csw,sizeof(csw),&actual);
+    }
     if(rc!=0||actual!=sizeof(csw))return recover_bot(m);
     if(le32(csw)!=CSW_SIG||le32(csw+4u)!=tag)return recover_bot(m);
     residue=le32(csw+8u);if(residue>data_len||csw[12]>2u)return recover_bot(m);
@@ -331,7 +336,7 @@ struct pros_block_device *pros_usb_msc_block_device(struct pros_usb_msc *m){retu
 
 struct usb_msc_fake {
     uint8_t storage[16u*512u],stage,data_in,status,fail_next,bad_csw,short_data;
-    uint8_t write_protected,sense_key,sense_asc,sense_ascq,cdb[16],cdb_len,stall_data,stall_out_data,fail_clear_halt,fail_reset,bad_out_residue,busy_cbw,busy_data_out,busy_data_in,busy_csw,busy_clear_halt,busy_reset;
+    uint8_t write_protected,sense_key,sense_asc,sense_ascq,cdb[16],cdb_len,stall_data,stall_out_data,fail_clear_halt,fail_reset,bad_out_residue,busy_cbw,busy_data_out,busy_data_in,busy_csw,busy_clear_halt,busy_reset,stall_csw;
     uint32_t tag,data_len,resets,csw_residue,clear_halts,stall_out_actual;
 };
 static uint64_t fake_lba(const struct usb_msc_fake *f){return (f->cdb[0]==0x88u||f->cdb[0]==0x8Au)?be64(f->cdb+2u):be32(f->cdb+2u);}
@@ -389,6 +394,8 @@ static int fake_in(void *ctx,uint8_t ep,void *buf,uint32_t len,uint32_t *actual)
     }
     if(f->stage==2u&&len==CSW_LEN){
          if (f->busy_csw) { f->busy_csw=0u; return PROS_USB_MSC_EBUSY; }
+        /* STALL on the status stage: the CSW stays queued for the re-read. */
+        if (f->stall_csw) { --f->stall_csw; return PROS_USB_MSC_XFER_STALL; }
         zero_bytes(b,CSW_LEN);put_le32(b,CSW_SIG);put_le32(b+4u,f->tag+(f->bad_csw?1u:0u));
         put_le32(b+8u,f->csw_residue);b[12]=f->status;f->bad_csw=0u;f->csw_residue=0u;f->stage=0u;*actual=CSW_LEN;return 0;
     }return -1;
@@ -504,6 +511,15 @@ int pros_usb_msc_selftest(void){
       fake.fail_clear_halt=0u;
       if(block_device_read(&m.block,2u,1u,out)!=PROS_BLOCK_OK)return -19;
       for(uint32_t i=0;i<512u;++i)if(out[i]!=in[i])return -20; }
+    /* BOT: one CSW STALL is cleared and the status re-read, without reset. */
+    { uint32_t resets=fake.resets,clears=fake.clear_halts;fake.stall_csw=1u;
+      if(block_device_read(&m.block,2u,1u,out)!=PROS_BLOCK_OK||
+         fake.resets!=resets||fake.clear_halts!=clears+1u||m.faulted)return -36; }
+    /* A second STALL escalates to exactly one reset recovery. */
+    { uint32_t resets=fake.resets,clears=fake.clear_halts;fake.stall_csw=2u;
+      if(block_device_read(&m.block,2u,1u,out)!=PROS_BLOCK_EIO||
+         fake.resets!=resets+1u||fake.clear_halts!=clears+1u||m.faulted||
+         block_device_read(&m.block,2u,1u,out)!=PROS_BLOCK_OK)return -37; }
     if(block_device_flush(&m.block)!=PROS_BLOCK_OK)return -4;
     fake.fail_next=1u;fake.stall_data=1u;if(block_device_read(&m.block,2u,1u,out)!=PROS_BLOCK_EIO||m.last_sense_key!=3u||m.last_asc!=0x11u)return -5;
     for(uint32_t i=0u;i<512u;++i)out[i]=0x5Au;
