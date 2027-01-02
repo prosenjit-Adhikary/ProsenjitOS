@@ -2,6 +2,9 @@
 #define PROSENJIT_NVME_H
 #include <stdint.h>
 #include "pci.h"
+#include "dma.h"
+#include "block.h"
+#include "ticket_lock.h"
 #define PROS_NVME_OK 0
 #define PROS_NVME_EINVAL -1
 #define PROS_NVME_EUNSUPPORTED -2
@@ -51,6 +54,38 @@ struct pros_nvme_prp_plan {
  uint64_t first_page_offset;
  uint32_t data_page_count, prp_list_entries;
  uint64_t transfer_bytes;
+};
+#define PROS_NVME_QUEUE_DEPTH 64u
+#define PROS_NVME_MAX_NAMESPACES 16u
+#define PROS_NVME_IO_CHUNK_BYTES (1024u * 1024u)
+#define PROS_NVME_CONTROLLER_POLL_BUDGET 10000000u
+struct pros_nvme_queue {
+ struct pros_dma_buffer submission,completion;
+ uint16_t depth,sq_tail,sq_head,cq_head,next_command_id;
+ uint8_t phase;
+ uint32_t queue_id;
+};
+struct pros_nvme_controller;
+struct pros_nvme_namespace_device {
+ struct pros_nvme_controller *controller;
+ struct pros_block_device block;
+ uint32_t namespace_id;
+ uint8_t active;
+};
+struct pros_nvme_controller {
+ struct pros_pci_device pci;
+ struct pros_pci_mmio_bar bar;
+ struct pros_nvme_caps caps;
+ struct pros_nvme_controller_info identify;
+ struct pros_nvme_queue admin,io;
+ struct pros_dma_device dma_device;
+ struct pros_dma_buffer identify_controller,identify_namespace,identify_list;
+ struct pros_dma_buffer failed_data,failed_prp;
+ struct pros_nvme_namespace_device namespaces[PROS_NVME_MAX_NAMESPACES];
+ struct pros_ticket_lock io_lock;
+ uint32_t namespace_count;
+ uint32_t max_transfer_bytes;
+ uint8_t initialized,failed,registered;
 };
 #define PROS_NVME_PCI_CLASS 0x01u
 #define PROS_NVME_PCI_SUBCLASS 0x08u
