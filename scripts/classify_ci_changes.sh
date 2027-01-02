@@ -538,7 +538,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # NVMe protocol-core and controller code is a storage boundary. Run
   # both boot-protocol builds and the native storage diagnostics.
   case "$path" in
-    kernel/nvme.c|kernel/include/nvme.h|tests/nvme_core_test.c|docs/NVME-DRIVER-IMPLEMENTATION.md|kernel/kernel.c)
+    kernel/nvme.c|kernel/nvme_hw.c|kernel/include/nvme.h|tests/nvme_core_test.c|tests/nvme_hw_test.c|docs/NVME-DRIVER-IMPLEMENTATION.md|kernel/kernel.c)
       doc_check=true
       kernel_build=true
       iso_build=true
