@@ -114,4 +114,34 @@ grep -Fq "Owner-signed /init and /init.manifest installed and byte-verified." \
 grep -Fq "ProsenjitFS /init executable mode: 0755 verified." \
   "$WORK/idempotent.log"
 
+# A signed image larger than the fixed PFS partition must be rejected
+# during the read-only capacity preflight, before the disk image is changed.
+dd if=/dev/zero of="$WORK/oversized-init.elf" bs=1M count=1 status=none
+python3 "$ROOT/scripts/create_init_manifest.py" \
+  --image "$WORK/oversized-init.elf" \
+  --private-key "$WORK/test-only-private.pem" \
+  --key-id "$KEY_ID" \
+  --release-sequence 2 \
+  --output "$WORK/oversized-init.manifest"
+
+cp -- "$SOURCE_DISK" "$WORK/oversized-init.img"
+oversized_before="$(sha256sum "$WORK/oversized-init.img" | awk '{print $1}')"
+if "$WORK/test-install-prosenjit-init" "$WORK/oversized-init.img" \
+     "$WORK/oversized-init.elf" "$WORK/oversized-init.manifest" \
+     >"$WORK/oversized.stdout" 2>"$WORK/oversized.stderr"; then
+  echo "Installer accepted an INIT_IMAGE that cannot fit the native PFS partition" >&2
+  exit 1
+fi
+grep -Fq "insufficient free ProsenjitFS blocks" "$WORK/oversized.stderr" || {
+  cat "$WORK/oversized.stderr" >&2
+  echo "Oversized INIT_IMAGE was not rejected by the expected capacity preflight" >&2
+  exit 1
+}
+oversized_after="$(sha256sum "$WORK/oversized-init.img" | awk '{print $1}')"
+[[ "$oversized_before" == "$oversized_after" ]] || {
+  echo "Capacity rejection modified the native disk image" >&2
+  exit 1
+}
+
+echo "Signed INIT_IMAGE install capacity preflight test passed."
 echo "Signed INIT_IMAGE install positive host integration test passed."
