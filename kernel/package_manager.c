@@ -371,7 +371,7 @@ int pros_pkg_service_install_image(const uint8_t *image,uint64_t length) {
 int pros_pkg_service_inspect_image(const uint8_t *image,uint64_t length) {
     int rc;
     if(!pkg_service_ready()) return PROS_PKG_SERVICE_ESTATE;
-    if(!image || !length || length>PROS_PKG_SERVICE_IMAGE_MAX) return PROS_PKG_EINVAL;
+    if(!image || !length) return PROS_PKG_EINVAL;
     rc=pkg_service_api_enter();
     if(rc!=PROS_PKG_SERVICE_OK) return rc;
     if(!package_service.policy.key_count) rc=PROS_PKG_ETRUST;
