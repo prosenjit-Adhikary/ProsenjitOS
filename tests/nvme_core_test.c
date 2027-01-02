@@ -9,7 +9,7 @@ int main(void){
  uint64_t cap=63u|(1ULL<<16)|(3ULL<<17)|(10ULL<<24)|(2ULL<<32)|(1ULL<<36)|(1ULL<<37);
  T(pros_nvme_decode_capabilities(cap,&c)==0);T(c.max_queue_entries==63u&&c.timeout_500ms==10u);
  T(c.doorbell_stride_shift==2u&&c.min_page_shift==12u&&c.max_page_shift==12u);
- T(c.contiguous_queues_required&&c.subsystem_reset_supported);
+ T(c.contiguous_queues_required&&c.subsystem_reset_supported&&c.arbitration_mechanisms==3u);\n T(pros_nvme_decode_capabilities(cap|(1ULL<<19),&c)==PROS_NVME_OK&&c.arbitration_mechanisms==3u);
  memset(&cmd,0xA5,sizeof(cmd));
  T(pros_nvme_build_identify_command(&cmd,7u,0u,1u,0x1000u,0u)==PROS_NVME_OK);
  T(cmd.command_dword0==(0x06u|(7u<<16))&&cmd.namespace_id==0u&&cmd.command_dword10==1u&&cmd.data_pointer1==0x1000u);
