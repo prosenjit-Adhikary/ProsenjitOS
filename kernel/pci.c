@@ -1050,6 +1050,9 @@ int pci_map_nvme_register_page(
         device->class_code != 0x01u || device->subclass != 0x08u ||
         device->prog_if != 0x02u || (device->header_type & 0x7Fu) != 0u)
         return PROS_PCI_EUNSUPPORTED;
+    rc = pci_validate_device(device);
+    if (rc != PROS_PCI_OK)
+        return rc;
     if (assignment->bus != device->bus ||
         assignment->slot != device->slot ||
         assignment->function != device->function ||
