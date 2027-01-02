@@ -316,6 +316,12 @@ int pros_elf_load_init_authorized(
         if (process_exec_load_poison(process) != 0)
             rc = PROS_ELF_EPERM;
     } else if (process_exec_load_finish(process, rc == PROS_ELF_OK) != 0) {
+        /*
+         * A failed terminal transition must never leave a successfully mapped
+         * image in LOADING (or make it eligible for user publication). If the
+         * transaction still owns LOADING, quarantine it as POISONED.
+         */
+        (void)process_exec_load_poison(process);
         rc = PROS_ELF_EPERM;
     }
     (void)object_release(&process->object);
