@@ -796,7 +796,7 @@ user_test_entry:
     test ecx, ecx
     jnz .rootfs_syscall_fail
     mov r15, rax
-    mov byte [r14 + 120], 0xA5 ; write nested file
+    mov byte [r14 + 120], 0xA8 ; write nested file (keep 0xA5 as success sentinel)
     mov rax, 12
     mov rdi, r15
     lea rsi, [r14 + 256]         ; "new"
