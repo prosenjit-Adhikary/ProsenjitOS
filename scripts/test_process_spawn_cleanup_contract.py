@@ -196,6 +196,50 @@ for fragment in (
     require(syscall, fragment, "bounded pointer-free spawn request")
 require(app_manifest, "application_trust_key_lookup", "separate application trust domain")
 
+# WAIT/reap performs a complete read-only admission pass before resource teardown.
+# The thread reaper validates stack slots/mappings/pages, active TSS RSP0, current
+# RSP, CPU activity and queue state before releasing any stack.
+wait_reap_start = process.index("int process_wait(")
+wait_reap_end = process.index("\n/*\n * Resolve a process-relative", wait_reap_start)
+wait_reap = process[wait_reap_start:wait_reap_end]
+ordered(wait_reap, (
+    "process_reap_claim(parent, child)",
+    "handle_table_validate(&child->handles",
+    "address_space_can_destroy(&child->address_space)",
+    "thread_process_reapable(child)",
+    "thread_reap_process(child)",
+    "process_release_resources(child)",
+    "PROS_PROCESS_DEAD",
+    "process_unregister_internal(child, 1)",
+), "WAIT preflight-before-teardown ordering")
+
+thread_reap_start = thread.index("int thread_reap_process(")
+thread_reap_end = thread.index("\nint thread_reap_kernel(", thread_reap_start)
+thread_reap = thread[thread_reap_start:thread_reap_end]
+ordered(thread_reap, (
+    "thread_process_reapable(process)",
+    "thread_registry_lock_acquire()",
+    "thread_runq_lock_acquire()",
+    "thread_stack_active_on_any_cpu(thread)",
+    "active_tss_stack == stack_top",
+    "(rsp >= stack_base && rsp < stack_top)",
+    "!thread_kernel_stack_valid(thread)",
+    "thread_kernel_stack_release(thread)",
+), "complete thread-stack preflight before release")
+
+object_source = Path("kernel/object.c").read_text(encoding="utf-8")
+close_all_start = object_source.index("int handle_table_close_all(")
+close_all_end = object_source.index("\nuint64_t handle_duplicate(", close_all_start)
+close_all = object_source[close_all_start:close_all_end]
+ordered(close_all, (
+    "handle_table_validate_locked(table, PROSENJIT_CAP_RIGHTS_ALL)",
+    "released[count++] = entry->object",
+    "table_unlock(table, flags);\n    int rc = 0;",
+    "object_release(released[i])",
+), "handle close-all validation and unlocked release")
+require(process, "return address_space_destroy(&process->address_space);",
+        "address-space destruction after handle and vnode release")
+
 
 # EXIT admission and staged spawn registration share the registry lock:
 # once exit_work_queued is published, an in-flight spawn must not publish a child.
