@@ -5094,7 +5094,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * this mount publishes the persistent ProsenjitFS root only after the
          * real-disk write/read/flush test has completed successfully.
          */
-        if (block_device_register(&native_root_ata_registered ? PROS_BLOCK_OK : block_device_register(&native_root_ata->block)) != PROS_BLOCK_OK)
+        if (!native_root_ata_registered &&
+            block_device_register(&native_root_ata->block) != PROS_BLOCK_OK)
             native_storage_fail("native root block-device registration", -9);
         native_rc = pros_storage_mount_native_root(&native_root_ata->block);
         if (native_rc != PROS_STORAGE_OK)
