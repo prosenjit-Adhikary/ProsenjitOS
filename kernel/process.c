@@ -1578,10 +1578,11 @@ static int process_selftest_run(void)
                                               999u, PROS_SECURITY_LIMITED);
         int duplicate_storage_rc = process_create(0, &reserved_storage,
                                                   998u, PROS_SECURITY_LIMITED);
-        int duplicate_register_rc =
+        int duplicate_register_init_rc =
             process_init(&duplicate_register_storage, 999u,
                          PROS_SECURITY_LIMITED);
-        if (duplicate_register_rc == 0) {
+        int duplicate_register_rc = -1;
+        if (duplicate_register_init_rc == 0) {
             duplicate_register_rc = process_register(&duplicate_register_storage);
             if (duplicate_register_rc != 0)
                 (void)process_release_resources(&duplicate_register_storage);
@@ -1601,7 +1602,8 @@ static int process_selftest_run(void)
         process_create_reservation_remove_locked(&test_reservation);
         pros_ticket_lock_release(&process_registry_lock, flags);
         if (duplicate_pid_rc == 0 || duplicate_storage_rc == 0 ||
-            duplicate_register_rc == 0 || !sentinel_ok)
+            duplicate_register_init_rc != 0 || duplicate_register_rc == 0 ||
+            !sentinel_ok)
             return -15;
     }
 
