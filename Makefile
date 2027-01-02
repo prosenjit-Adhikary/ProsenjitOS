@@ -110,5 +110,5 @@ ahci-unit-test:
 # Host-side NVMe capability, namespace geometry, PRP sizing and doorbell tests.
 nvme-unit-test:
 	mkdir -p $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -Ikernel/include kernel/nvme.c tests/nvme_core_test.c -o $(BUILD_DIR)/nvme_core_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Ikernel/include kernel/nvme.c tests/nvme_core_test.c -Wl,--gc-sections -o $(BUILD_DIR)/nvme_core_test
 	$(BUILD_DIR)/nvme_core_test
