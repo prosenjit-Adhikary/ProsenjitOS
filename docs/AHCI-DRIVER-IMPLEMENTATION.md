@@ -5,8 +5,11 @@
 The native AHCI path starts with exact PCI class matching (01/06/01) and a
 read-only probe of the standard ABAR (BAR5). Admission requires a programmed,
 32-bit, non-prefetchable memory BAR with the AHCI alignment, firmware-enabled
-PCI memory decoding, and PCI bus mastering already disabled. The driver
-revalidates the BAR snapshot before mapping one 4-KiB page.
+PCI memory decoding, and PCI bus mastering already disabled. The read-only
+precondition checker reports memory-decode-disabled and active-bus-master as
+different rejection reasons; it never silently enables memory decode or
+clears bus mastering. The driver revalidates the BAR snapshot before mapping
+one 4-KiB page.
 
 The probe reads only CAP, GHC, PI, VS and CAP2. It rejects all-ones readback
 from every required register, including CAP2, rejects GHC.HR while an HBA reset
@@ -15,7 +18,9 @@ port bitmap, command-slot count, and a nonzero AHCI major version. Live PCI
 class/subclass/ProgIF and header type, BDF, device identity, BAR assignment and
 PCI Command state must match before mapping and again after the MMIO reads. The
 mapping is always released before the result is published. A failed probe
-leaves no retained MMIO mapping.
+leaves no retained MMIO mapping. Boot logs distinguish a firmware-disabled
+memory decode from an already-enabled DMA bus master; both remain fail-closed
+until a separate, controller-specific ownership/quiescence transition exists.
 
 ## Explicit non-goals of this slice
 

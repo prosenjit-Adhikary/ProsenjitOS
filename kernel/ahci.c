@@ -30,6 +30,15 @@ int pros_ahci_is_controller(const struct pros_pci_device *device)
            (device->header_type & 0x7Fu) == 0u;
 }
 
+int pros_ahci_validate_pci_command(uint16_t command)
+{
+    if ((command & AHCI_PCI_COMMAND_MEMORY) == 0u)
+        return PROS_AHCI_EMEMORY_DISABLED;
+    if ((command & AHCI_PCI_COMMAND_MASTER) != 0u)
+        return PROS_AHCI_EDMA_ACTIVE;
+    return PROS_AHCI_OK;
+}
+
 int pros_ahci_validate_live_identity(const struct pros_pci_device *device,
                                      uint32_t live_class_word,
                                      uint32_t live_header_word)
@@ -179,9 +188,9 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
         return PROS_AHCI_EIO;
 
     /* Never take over a controller whose DMA may already be active. */
-    if ((bar.command & AHCI_PCI_COMMAND_MEMORY) == 0u ||
-        (bar.command & AHCI_PCI_COMMAND_MASTER) != 0u)
-        return PROS_AHCI_ESTATE;
+    rc = pros_ahci_validate_pci_command(bar.command);
+    if (rc != PROS_AHCI_OK)
+        return rc;
 
     rc = pci_read_bar_assignment(device, PROS_AHCI_ABAR_INDEX, &verify);
     if (rc != PROS_PCI_OK || !ahci_assignment_matches_device(device, &verify) ||

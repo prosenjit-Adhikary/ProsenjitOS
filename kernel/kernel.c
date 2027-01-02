@@ -3353,8 +3353,14 @@ static void kernel_probe_ahci_inventory(
             serial_write("ProsenjitOS: AHCI HBA read-only admission rejected; BDF=");
             serial_hex64(((uint64_t)device->bus << 16) |
                          ((uint64_t)device->slot << 8) | device->function);
-            serial_write("; rc=");
-            serial_hex64((uint64_t)(int64_t)(int32_t)rc);
+            if ((int32_t)rc == PROS_AHCI_EMEMORY_DISABLED)
+                serial_write("; reason=PCI memory decoding is disabled; refusing to modify PCI state");
+            else if ((int32_t)rc == PROS_AHCI_EDMA_ACTIVE)
+                serial_write("; reason=PCI bus mastering is already enabled; refusing controller takeover");
+            else {
+                serial_write("; rc=");
+                serial_hex64((uint64_t)(int64_t)(int32_t)rc);
+            }
             serial_write("\n");
             continue;
         }
