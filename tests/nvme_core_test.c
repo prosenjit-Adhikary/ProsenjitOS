@@ -1,0 +1,28 @@
+#include "nvme.h"
+#include <stdio.h>
+#include <string.h>
+static void p16(uint8_t*p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
+static void p64(uint8_t*p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8u*i));}
+#define T(x) do{if(!(x)){fprintf(stderr,"NVMe test failed line %d: %s\n",__LINE__,#x);return 1;}}while(0)
+int main(void){
+ struct pros_nvme_caps c;struct pros_nvme_namespace n;struct pros_nvme_prp_plan p;uint8_t id[4096];uint64_t off;
+ uint64_t cap=63u|(1ULL<<16)|(3ULL<<17)|(10ULL<<24)|(2ULL<<32)|(1ULL<<36)|(1ULL<<37);
+ T(pros_nvme_decode_capabilities(cap,&c)==0);T(c.max_queue_entries==63u&&c.timeout_500ms==10u);
+ T(c.doorbell_stride_shift==2u&&c.min_page_shift==12u&&c.max_page_shift==12u);
+ T(c.contiguous_queues_required&&c.subsystem_reset_supported);
+ T(pros_nvme_decode_capabilities(5ULL<<48,&c)==PROS_NVME_EUNSUPPORTED);
+ memset(id,0,sizeof(id));p64(id,1000000);p64(id+8,900000);p64(id+16,500000);id[25]=0;id[26]=0;p16(id+128,0);id[130]=9;
+ T(pros_nvme_validate_namespace(id,&n)==0);T(n.size_lbas==1000000&&n.logical_block_size==512u);
+ p64(id+8,1000001);T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EIO);
+ memset(id,0,sizeof(id));p64(id,1);p64(id+8,1);p16(id+128,8);id[130]=9;
+ T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EUNSUPPORTED);
+ T(pros_nvme_plan_prps(0x1FF0,8192,4096,&p)==0);T(p.first_page_offset==4080&&p.data_page_count==3&&p.prp_list_entries==2);
+ T(pros_nvme_plan_prps(0x2000,4096,4096,&p)==0&&p.data_page_count==1);
+ T(pros_nvme_plan_prps(0x2000,0,4096,&p)==PROS_NVME_EINVAL);
+ T(pros_nvme_plan_prps(0x2000,1,3000,&p)==PROS_NVME_EINVAL);
+ T(pros_nvme_plan_prps(UINT64_MAX-3,8,4096,&p)==PROS_NVME_EINVAL);
+ T(pros_nvme_doorbell_offset(0,0,0,&off)==0&&off==0x1000);
+ T(pros_nvme_doorbell_offset(1,1,2,&off)==0&&off==0x1030);
+ T(pros_nvme_doorbell_offset(1,2,2,&off)==PROS_NVME_EINVAL);
+ puts("ProsenjitOS NVMe core tests passed");return 0;
+}
