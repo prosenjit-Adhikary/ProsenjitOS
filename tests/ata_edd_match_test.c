@@ -73,6 +73,62 @@ static void make_device(struct pros_pci_device *device, uint8_t prog_if)
     fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #expr); return 1; \
 } } while (0)
 
+
+static uint32_t make_uefi_atapi_path(uint8_t *path, uint8_t channel,
+                                     uint8_t unit)
+{
+    static const uint8_t acpi_root[] = {
+        0x02u, 0x01u, 0x0Cu, 0x00u, /* ACPI root-bridge node */
+        0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u
+    };
+    static const uint8_t pci[] = {
+        0x01u, 0x01u, 0x06u, 0x00u, 1u, 3u
+    };
+    uint8_t atapi[] = {
+        0x03u, 0x01u, 0x08u, 0x00u, channel, unit, 0u, 0u
+    };
+    static const uint8_t end[] = {0x7Fu, 0xFFu, 0x04u, 0x00u};
+    uint32_t offset = 0u;
+
+    memcpy(path + offset, acpi_root, sizeof(acpi_root));
+    offset += sizeof(acpi_root);
+    memcpy(path + offset, pci, sizeof(pci));
+    offset += sizeof(pci);
+    memcpy(path + offset, atapi, sizeof(atapi));
+    offset += sizeof(atapi);
+    memcpy(path + offset, end, sizeof(end));
+    offset += sizeof(end);
+    return offset;
+}
+
+static uint32_t make_uefi_sata_path(uint8_t *path)
+{
+    static const uint8_t acpi_root[] = {
+        0x02u, 0x01u, 0x0Cu, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u
+    };
+    static const uint8_t pci[] = {
+        0x01u, 0x01u, 0x06u, 0x00u, 1u, 3u
+    };
+    static const uint8_t sata[] = {
+        0x03u, 0x12u, 0x0Au, 0x00u,
+        0u, 0u, 0xFFu, 0xFFu, 0u, 0u
+    };
+    static const uint8_t end[] = {0x7Fu, 0xFFu, 0x04u, 0x00u};
+    uint32_t offset = 0u;
+    memcpy(path + offset, acpi_root, sizeof(acpi_root));
+    offset += sizeof(acpi_root);
+    memcpy(path + offset, pci, sizeof(pci));
+    offset += sizeof(pci);
+    memcpy(path + offset, sata, sizeof(sata));
+    offset += sizeof(sata);
+    memcpy(path + offset, end, sizeof(end));
+    offset += sizeof(end);
+    return offset;
+}
+
 int main(void)
 {
     struct pros_boot_v1_bios_edd_path_locator locator;
@@ -85,6 +141,90 @@ int main(void)
     };
     uint16_t io_base = 0xAAAAu;
     uint8_t drive = 0xAAu;
+    uint8_t uefi_path[64];
+    uint32_t uefi_path_size;
+
+    /*
+     * UEFI Device Path ATAPI node: only a unique direct PCI compatibility-IDE
+     * controller and LUN 0 may resolve to the native ATA task-file backend.
+     */
+    make_device(&devices[0], 0x8Au);
+    fake.class_word = 0x01018A00u;
+    fake.reads = 0u;
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x1F0u && drive == 0u && fake.reads == 2u);
+
+    fake.reads = 0u;
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 1u, 1u);
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x170u && drive == 1u && fake.reads == 2u);
+
+    io_base = 0xAAAAu; drive = 0xAAu;
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size - 1u, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_EINVAL);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+
+    /* An unsupported multi-instance path and malformed node sizes reject. */
+    uefi_path[uefi_path_size - 4u + 1u] = 0x01u;
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    uefi_path[12u + 2u] = 3u;
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_EINVAL);
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    uefi_path[12u + 6u + 6u] = 1u; /* Nonzero ATAPI LUN. */
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 2u, 0u);
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
+    uefi_path_size = make_uefi_sata_path(uefi_path);
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
+
+    /* A missing or ambiguous controller, stale inventory, native mode or
+     * failed config read never changes the caller's output fields. */
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    uefi_path[12u + 5u] = 4u; /* PCI device number not present in inventory. */
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENODEV);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+    uefi_path_size = make_uefi_atapi_path(uefi_path, 0u, 0u);
+    devices[1] = devices[0];
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 2u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_EIO);
+    devices[0].prog_if = 0x89u;
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_EIO);
+    devices[0].prog_if = 0x8Bu;
+    fake.class_word = 0x01018B00u; /* Primary channel in native mode. */
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_ENOTSUP);
+    devices[0].prog_if = 0x8Au;
+    fake.class_word = 0x01018A00u;
+    fake.fail_offset = 0x08u;
+    CHECK(pros_ata_pio_resolve_uefi_atapi_path(
+        uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
+        &io_base, &drive) == PROS_ATA_EIO);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+    fake.fail_offset = 0xFFFFFFFFu;
 
     /* ISA EDD3 reports the actual legacy task-file base, not a guessed
      * PCI channel. Both conventional channels must resolve without PCI reads. */
@@ -113,6 +253,8 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_EINVAL);
 
+    /* UEFI resolver checks above intentionally performed their own PCI reads. */
+    fake.reads = 0u;
     make_device(&devices[0], 0x8Au); /* Compat channels + bus-master capability. */
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
@@ -183,6 +325,6 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
 
-    puts("EDD3 ISA/PCI ATA legacy resolver tests passed");
+    puts("EDD3 and UEFI legacy-IDE path resolver tests passed");
     return 0;
 }

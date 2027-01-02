@@ -954,6 +954,146 @@ int pros_ata_pio_resolve_edd3_legacy(
     return PROS_ATA_OK;
 }
 
+
+/*
+ * Resolve a standard UEFI device path for the narrow legacy-IDE transport
+ * supported by the native ATA PIO driver. The supported shape is one direct
+ * PCI node followed by one ATAPI node (LUN 0) and End Entire. More complex PCI
+ * bridge paths are deliberately rejected until bus-chain identity is modeled.
+ * The PCI node has no bus field, so the final device/function pair must match
+ * exactly one entry in the complete PCI inventory; ambiguity is never guessed.
+ */
+int pros_ata_pio_resolve_uefi_atapi_path(
+    const void *device_path, uint32_t device_path_size,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *read_context,
+    uint16_t *io_base, uint8_t *drive)
+{
+    const uint8_t *bytes = (const uint8_t *)device_path;
+    const struct pros_pci_device *matched = 0;
+    uint32_t offset = 0u;
+    uint32_t id_word = 0u, class_word = 0u;
+    uint8_t pci_device = 0u, pci_function = 0u;
+    uint8_t channel = 0u, unit = 0u;
+    uint8_t live_class, live_subclass, live_prog_if;
+    uint16_t resolved_io;
+    int have_pci = 0, have_atapi = 0, found_end = 0;
+
+    if (!bytes || !io_base || !drive ||
+        device_path_size < 18u || device_path_size > 1024u ||
+        inventory_count > PROS_PCI_MAX_DEVICES)
+        return PROS_ATA_EINVAL;
+    if (!inventory || inventory_count == 0u || !read_config32)
+        return PROS_ATA_EINVAL;
+
+    while (offset < device_path_size) {
+        const uint8_t *node = bytes + offset;
+        uint32_t remaining = device_path_size - offset;
+        uint16_t node_length;
+
+        if (remaining < 4u)
+            return PROS_ATA_EINVAL;
+        node_length = (uint16_t)node[2] |
+                      (uint16_t)((uint16_t)node[3] << 8);
+        if (node_length < 4u || node_length > remaining)
+            return PROS_ATA_EINVAL;
+
+        if (node[0] == 0x7Fu) {
+            /* Multiple device-path instances are ambiguous for root choice. */
+            if (node[1] != 0xFFu || node_length != 4u ||
+                offset + node_length != device_path_size)
+                return node[1] == 0x01u ? PROS_ATA_ENOTSUP :
+                                          PROS_ATA_EINVAL;
+            found_end = 1;
+            offset += node_length;
+            break;
+        }
+
+        if (node[0] == 0x01u && node[1] == 0x01u) {
+            /* PCI hardware node: Header + Function + Device, exactly 6 bytes. */
+            if (node_length != 6u || have_pci || have_atapi)
+                return PROS_ATA_ENOTSUP;
+            pci_function = node[4];
+            pci_device = node[5];
+            if (pci_function > 7u || pci_device > 31u)
+                return PROS_ATA_EINVAL;
+            have_pci = 1;
+        } else if (node[0] == 0x03u && node[1] == 0x01u) {
+            /* UEFI ATAPI node: primary/secondary, master/slave, and LUN. */
+            if (node_length != 8u || !have_pci || have_atapi)
+                return PROS_ATA_EINVAL;
+            channel = node[4];
+            unit = node[5];
+            if (channel > 1u || unit > 1u ||
+                node[6] != 0u || node[7] != 0u)
+                return PROS_ATA_ENOTSUP;
+            have_atapi = 1;
+        } else if (node[0] == 0x03u && node[1] == 0x12u) {
+            /* SATA nodes identify an AHCI HBA port, not an IDE task-file. */
+            return PROS_ATA_ENOTSUP;
+        } else if (have_atapi && node[0] == 0x01u &&
+                   node[1] == 0x01u) {
+            return PROS_ATA_EINVAL;
+        }
+
+        offset += node_length;
+    }
+
+    if (!found_end || offset != device_path_size ||
+        !have_pci || !have_atapi)
+        return PROS_ATA_EINVAL;
+
+    /* The Device Path PCI node omits the bus number. Do not guess it: only
+     * accept a unique device/function match across the complete live scan. */
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        const struct pros_pci_device *candidate = &inventory[i];
+        if (candidate->slot != pci_device ||
+            candidate->function != pci_function)
+            continue;
+        if (matched)
+            return PROS_ATA_EIO;
+        matched = candidate;
+    }
+    if (!matched)
+        return PROS_ATA_ENODEV;
+    if (matched->slot >= 32u || matched->function >= 8u ||
+        matched->class_code != 0x01u || matched->subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+
+    /* Revalidate both identity and programming interface against live config
+     * space. Inventory is only a lookup index, not a trusted device snapshot. */
+    if (read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x00u, &id_word) != PROS_ATA_OK ||
+        read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x08u, &class_word) != PROS_ATA_OK)
+        return PROS_ATA_EIO;
+    if ((uint16_t)id_word == 0xFFFFu ||
+        (uint16_t)id_word != matched->vendor_id ||
+        (uint16_t)(id_word >> 16) != matched->device_id)
+        return PROS_ATA_ENODEV;
+
+    live_class = (uint8_t)(class_word >> 24);
+    live_subclass = (uint8_t)(class_word >> 16);
+    live_prog_if = (uint8_t)(class_word >> 8);
+    if (live_class != 0x01u || live_subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+    if (live_class != matched->class_code ||
+        live_subclass != matched->subclass ||
+        live_prog_if != matched->prog_if)
+        return PROS_ATA_EIO;
+
+    /* Native-mode channels need BAR-based I/O and are not redirected to the
+     * conventional ports. This resolver only admits compatibility channels. */
+    if ((live_prog_if & 0x70u) != 0u ||
+        (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
+        return PROS_ATA_ENOTSUP;
+
+    resolved_io = channel == 0u ? ATA_PRIMARY_BASE : 0x170u;
+    *io_base = resolved_io;
+    *drive = unit;
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive)
 {
