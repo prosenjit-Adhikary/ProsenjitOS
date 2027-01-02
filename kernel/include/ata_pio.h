@@ -71,6 +71,9 @@ int pros_ata_pio_resolve_edd3_legacy(
 /* Probe an explicitly assigned, validated IDE channel and device. */
 int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
                           uint16_t ctrl_base, uint8_t drive);
+int pros_ata_pio_probe_at_shared(struct pros_ata_pio *ata, uint16_t io_base,
+                                 uint16_t ctrl_base, uint8_t drive,
+                                 volatile uint32_t *channel_lock);
 typedef int (*pros_ata_pci_bar_read_fn)(
     void *context, const struct pros_pci_device *device, uint8_t bar_index,
     struct pros_pci_bar_assignment *assignment);

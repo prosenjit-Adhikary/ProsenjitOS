@@ -993,7 +993,8 @@ static int ata_pci_live_probe(void *context, struct pros_ata_pio *ata,
                               uint8_t drive)
 {
     (void)context;
-    return pros_ata_pio_probe_at(ata, command_port, control_port, drive);
+    return pros_ata_pio_probe_at_shared(ata, command_port, control_port,
+                                        drive, ata->channel_lock);
 }
 
 static int ata_pci_ranges_overlap(uint16_t a, uint16_t a_len,
@@ -1051,7 +1052,9 @@ int pros_ata_pio_discover_pci_with_ops(
                 goto rollback;
             }
         }
-        if (candidate->slot >= 32u || candidate->function >= 8u ||
+        if (candidate->vendor_id == 0u || candidate->vendor_id == 0xFFFFu ||
+            (candidate->header_type & 0x7Fu) != 0u ||
+            candidate->slot >= 32u || candidate->function >= 8u ||
             read_config32(config_context, candidate->bus, candidate->slot,
                           candidate->function, 0x00u, &id_word) != PROS_ATA_OK ||
             read_config32(config_context, candidate->bus, candidate->slot,
@@ -1205,9 +1208,10 @@ int pros_ata_pio_discover_pci(struct pros_ata_pio *devices,
         ata_pci_live_probe, 0, devices, capacity, count);
 }
 
-int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
-                          uint16_t io_base, uint16_t ctrl_base,
-                          uint8_t drive)
+static int ata_pio_probe_at_internal(struct pros_ata_pio *ata,
+                                         uint16_t io_base,
+                                         uint16_t ctrl_base, uint8_t drive,
+                                         volatile uint32_t *channel_lock)
 {
     int rc;
     if (!ata || io_base == 0u || ctrl_base == 0u || drive > 1u ||
@@ -1215,7 +1219,8 @@ int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
         (io_base < ctrl_base + 4u && ctrl_base < io_base + 8u))
         return PROS_ATA_EINVAL;
 
-    /* The channel lock serializes master/slave task-file access. */
+    /* A direct probe owns a private lock; discovery supplies a shared one. */
+    ata->channel_lock = channel_lock;
     ata->io_ops = 0;
     ata->io_context = 0;
     ata->io_base = io_base;
@@ -1235,6 +1240,24 @@ int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
         return rc;
     return block_device_set_flush(&ata->block, ata_flush) == PROS_BLOCK_OK
         ? PROS_ATA_OK : PROS_ATA_EIO;
+}
+
+int pros_ata_pio_probe_at(struct pros_ata_pio *ata,
+                          uint16_t io_base, uint16_t ctrl_base,
+                          uint8_t drive)
+{
+    return ata_pio_probe_at_internal(ata, io_base, ctrl_base, drive, 0);
+}
+
+int pros_ata_pio_probe_at_shared(struct pros_ata_pio *ata,
+                                 uint16_t io_base, uint16_t ctrl_base,
+                                 uint8_t drive,
+                                 volatile uint32_t *channel_lock)
+{
+    if (!channel_lock)
+        return PROS_ATA_EINVAL;
+    return ata_pio_probe_at_internal(ata, io_base, ctrl_base, drive,
+                                     channel_lock);
 }
 
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
