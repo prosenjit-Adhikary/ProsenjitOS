@@ -440,7 +440,7 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     proof.ownership_claimed = 1u; proof.bus_master_disabled = 1u; proof.device_halted = 1u;
     rc = pci_get_bar_quiesced(device, 0u, &proof, &bar);
     if (rc != PROS_PCI_OK || bar.is_io || bar.base != expected_bar ||
-        bar.size < 0x2000u || bar.size > (256u * 1024u * 1024u) ||
+        bar.size < 0x1010u ||
         bar.base > UINT64_MAX - bar.size)
         return PROS_NVME_EIO;
     rc = pci_map_mmio_bar_resource(device, &bar, &mapped);
