@@ -700,7 +700,6 @@ io_cleanup:
         remaining -= blocks;
         current_lba += blocks;
         continue;
-io_done:
         break;
     }
     pros_ticket_lock_release(&c->io_lock, irq_flags);
