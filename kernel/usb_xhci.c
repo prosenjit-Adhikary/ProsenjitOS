@@ -3178,6 +3178,31 @@ int pros_xhci_configure_msc_interface(
     return rc;
 }
 
+static int xhci_bind_device_slot_owner(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    struct pros_xhci_device_slot *slot;
+
+    if (!controller || !resources || completion_polls == 0u ||
+        interrupter >= controller->capabilities.max_interrupters)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+    if (!slot->initialized || !slot->addressed)
+        return PROS_USB_XHCI_EINVAL;
+    if ((slot->controller && slot->controller != controller) ||
+        (slot->resources && slot->resources != resources))
+        return PROS_USB_XHCI_EIO;
+
+    /* HID-only devices need the same persistent owner links as MSC devices. */
+    slot->controller = controller;
+    slot->resources = resources;
+    slot->interrupter = interrupter;
+    slot->completion_polls = completion_polls;
+    return PROS_USB_XHCI_OK;
+}
+
 static int pros_xhci_configure_hid_interface_unlocked(
     struct pros_xhci_controller *controller,
     struct pros_xhci_dma_resources *resources,
@@ -3252,6 +3277,11 @@ static int pros_xhci_configure_hid_interface_unlocked(
         return rc;
     rc = xhci_ep0_control_transfer_unlocked(controller, resources,
         interrupter, set_idle, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    rc = xhci_bind_device_slot_owner(controller, resources,
+                                     interrupter, completion_polls);
     if (rc != PROS_USB_XHCI_OK)
         return rc;
 
@@ -4751,14 +4781,14 @@ int pros_xhci_init_mass_storage(struct pros_xhci_controller *controller,
         interrupter >= controller->capabilities.max_interrupters)
         return PROS_USB_XHCI_EINVAL;
     slot = &resources->device_slot;
+    rc = xhci_bind_device_slot_owner(controller, resources,
+                                     interrupter, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
     rc = pros_usb_dma_alloc(65536u, PROSENJIT_PAGE_SIZE,
                             &slot->bulk_bounce);
     if (rc != PROS_USB_DMA_OK)
         return PROS_USB_XHCI_EIO;
-    slot->controller = controller;
-    slot->resources = resources;
-    slot->interrupter = interrupter;
-    slot->completion_polls = completion_polls;
     transport.context = slot;
     transport.bulk_out = xhci_msc_bulk_out;
     transport.bulk_in = xhci_msc_bulk_in;
@@ -5017,6 +5047,18 @@ static int xhci_detach_gate_selftest(void)
 
 int pros_xhci_controller_owner_selftest(void)
 {
+    struct pros_xhci_dma_resources hid_only_resources = {0};
+    struct pros_xhci_controller hid_only_controller = {0};
+    hid_only_resources.device_slot.initialized = 1u;
+    hid_only_resources.device_slot.addressed = 1u;
+    hid_only_controller.capabilities.max_interrupters = 1u;
+    if (xhci_bind_device_slot_owner(&hid_only_controller,
+            &hid_only_resources, 0u, 1u) != PROS_USB_XHCI_OK ||
+        hid_only_resources.device_slot.controller != &hid_only_controller ||
+        hid_only_resources.device_slot.resources != &hid_only_resources ||
+        hid_only_resources.device_slot.interrupter != 0u ||
+        hid_only_resources.device_slot.completion_polls != 1u)
+        return -6;
     if (xhci_detach_gate_selftest() != 0)
         return -2;
     struct pros_xhci_dma_resources resources = {0};
