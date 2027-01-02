@@ -4902,7 +4902,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: NVMe PCI controller discovery complete; candidates = ");
     serial_hex64(nvme_pci_controller_count);
-    serial_write("\\n");
+    serial_write("\n");
     nvme_runtime_count = 0u;
     for (uint32_t nvme_i = 0u; nvme_i < nvme_pci_controller_count; ++nvme_i) {
         int nvme_rc = pros_nvme_controller_start(&nvme_pci_controllers[nvme_i],
