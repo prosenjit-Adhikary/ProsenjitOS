@@ -442,21 +442,24 @@ struct pros_process *process_lookup_retain(uint64_t pid)
 
 int process_authorization_retain(struct pros_process *process)
 {
-    struct pros_process *retained;
-    if (!process)
+    if (!process || !process_registry_cpu_allowed())
         return -1;
-    retained = process_lookup_retain(process->pid);
-    if (retained != process) {
-        if (retained)
-            (void)object_release(&retained->object);
+
+    /*
+     * A manifest token is issued before a staged child becomes visible to
+     * ordinary PID lookup. Retain the exact registered object under the
+     * registry lock; never resolve an authorization target by caller PID.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int staged = __atomic_load_n(&process->spawn_staged, __ATOMIC_ACQUIRE) != 0u;
+    int eligible = process_is_registered_locked(process) &&
+        (process_is_active(process) || staged) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+    if (!eligible || object_retain(&process->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    if (retained->state == PROS_PROCESS_DEAD ||
-        retained->state == PROS_PROCESS_ZOMBIE ||
-        retained->reaping != 0u) {
-        (void)object_release(&retained->object);
-        return -1;
-    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
 }
 
@@ -1923,6 +1926,29 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
+
+    /*
+     * A staged NEW child is intentionally hidden from PID lookup but must be
+     * retainable by the kernel-only manifest authorization path.
+     */
+    __atomic_store_n(&child.spawn_staged, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
+    if (process_lookup(child.pid) != 0 ||
+        process_lookup_retain(child.pid) != 0 ||
+        process_authorization_retain(&child) != 0) {
+        __atomic_store_n(&child.spawn_staged, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        return -51;
+    }
+    if (__atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        object_release(&child.object) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        __atomic_store_n(&child.spawn_staged, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        return -52;
+    }
+    __atomic_store_n(&child.spawn_staged, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
         child.parent != &parent || child.parent_pid != parent.pid ||
         process_lookup(child.pid) != &child ||
@@ -2555,6 +2581,7 @@ int process_spawn_path(struct pros_process *parent,
                        uint64_t *pid_out, uint64_t *cleanup_token_out)
 {
     struct pros_app_manifest manifest = {0};
+    struct pros_app_authorization app_authorization = {0};
     struct pros_elf_load_result elf_result = {0};
     struct pros_process_spawn_slot *slot = 0;
     uint8_t *image = 0;
@@ -2628,8 +2655,15 @@ int process_spawn_path(struct pros_process *parent,
         goto cleanup;
     }
     load_started = 1;
-    rc = pros_elf_load_with_args(&slot->process, image, image_length,
-                                 argv, argc, envp, envc, &elf_result);
+    rc = pros_app_manifest_authorize(&manifest, &slot->process,
+        image, image_length, &app_authorization);
+    if (rc != PROS_APP_MANIFEST_OK) {
+        rc = -5;
+        goto cleanup;
+    }
+    rc = pros_elf_load_app_authorized_with_args(&slot->process,
+        image, image_length, &app_authorization,
+        argv, argc, envp, envc, &elf_result);
     if (rc == PROS_ELF_EROLLBACK) {
         (void)process_exec_load_poison(&slot->process);
         load_started = 0;
@@ -2707,6 +2741,7 @@ cleanup:
     }
 
 out:
+    pros_app_authorization_clear(&app_authorization);
     if (image)
         kfree(image);
     if (manifest_bytes)
