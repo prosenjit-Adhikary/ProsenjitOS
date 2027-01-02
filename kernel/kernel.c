@@ -39,6 +39,7 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "pci.h"
+#include "nvme.h"
 #include "usb_msc.h"
 #include "usb_dma.h"
 #include "dma.h"
@@ -121,6 +122,12 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+/* PCI inventory is boot-lifetime state; retain discovered NVMe BDF snapshots. */
+static struct pros_pci_device nvme_pci_controllers[PROS_NVME_MAX_CONTROLLERS];
+static uint32_t nvme_pci_controller_count;
+static struct pros_nvme_controller nvme_runtime[PROS_NVME_MAX_CONTROLLERS];
+static uint32_t nvme_runtime_count;
+static struct pros_block_device *native_nvme_root_device;
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
@@ -4886,17 +4893,106 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
     serial_hex64(pci_count);
     serial_write("\n");
+    if (pros_nvme_discover(pci_inventory, pci_count,
+                           nvme_pci_controllers,
+                           PROS_NVME_MAX_CONTROLLERS,
+                           &nvme_pci_controller_count) != PROS_NVME_OK) {
+        serial_write("ProsenjitOS: ERROR NVMe PCI inventory admission failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: NVMe PCI controller discovery complete; candidates = ");
+    serial_hex64(nvme_pci_controller_count);
+    serial_write("\n");
+    nvme_runtime_count = 0u;
+    for (uint32_t nvme_i = 0u; nvme_i < nvme_pci_controller_count; ++nvme_i) {
+        int nvme_rc = pros_nvme_controller_start(&nvme_pci_controllers[nvme_i],
+                                                  &nvme_runtime[nvme_i]);
+        if (nvme_rc == PROS_NVME_OK) {
+            ++nvme_runtime_count;
+            serial_write("ProsenjitOS: NVMe admin identify + I/O queues + namespace block registration passed; BDF=");
+            serial_hex64(((uint64_t)nvme_pci_controllers[nvme_i].bus << 8) |
+                         ((uint64_t)nvme_pci_controllers[nvme_i].slot << 3) |
+                         nvme_pci_controllers[nvme_i].function);
+            serial_write(" namespaces=");
+            serial_hex64(nvme_runtime[nvme_i].namespace_count);
+            serial_write("\n");
+#ifdef PROSENJIT_TEST_BOOT
+            if (pros_nvme_storage_selftest(&nvme_runtime[nvme_i]) != PROS_NVME_OK) {
+                serial_write("ProsenjitOS: ERROR NVMe namespace write/read/flush/restore acceptance failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: NVMe namespace write/read/flush/restore acceptance passed\n");
+#endif
+        } else {
+            serial_write("ProsenjitOS: NVMe controller initialization failed; BDF=");
+            serial_hex64(((uint64_t)nvme_pci_controllers[nvme_i].bus << 8) |
+                         ((uint64_t)nvme_pci_controllers[nvme_i].slot << 3) |
+                         nvme_pci_controllers[nvme_i].function);
+            serial_write(" rc=");
+            serial_hex64((uint64_t)(int64_t)nvme_rc);
+            serial_write("\n");
+        }
+    }
+    serial_write("ProsenjitOS: NVMe PCI candidates=");
+    serial_hex64(nvme_pci_controller_count);
+    serial_write("; live controllers=");
+    serial_hex64(nvme_runtime_count);
+    serial_write("\n");
+    native_nvme_root_device = 0;
+    if (!boot_edd3_locator) {
+        for (uint32_t nvme_i = 0u; nvme_i < PROS_NVME_MAX_CONTROLLERS; ++nvme_i) {
+            struct pros_nvme_controller *controller = &nvme_runtime[nvme_i];
+            if (!controller->initialized)
+                continue;
+            for (uint32_t ns_i = 0u; ns_i < controller->namespace_count; ++ns_i) {
+                struct pros_nvme_namespace_device *ns = &controller->namespaces[ns_i];
+                struct pros_partition selected;
+                int root_rc;
+                if (!ns->active)
+                    continue;
+                root_rc = pros_storage_select_native_root(&ns->block, &selected);
+                if (root_rc == PROS_STORAGE_OK) {
+                    if (native_nvme_root_device) {
+                        serial_write("ProsenjitOS: ERROR multiple NVMe ProsenjitFS root candidates; refusing ambiguous root selection\n");
+                        for (;;) __asm__ volatile ("cli; hlt");
+                    }
+                    native_nvme_root_device = &ns->block;
+                } else if (root_rc != PROS_STORAGE_ENOTSUP &&
+                           root_rc != PROS_STORAGE_ENODEV &&
+                           root_rc != PROS_STORAGE_EINVAL) {
+                    serial_write("ProsenjitOS: ERROR NVMe root candidate validation failed rc=");
+                    serial_hex64((uint64_t)(int64_t)root_rc);
+                    serial_write("\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
+            }
+        }
+        if (native_nvme_root_device) {
+            native_storage_boot = 1u;
+            serial_write("ProsenjitOS: NVMe ProsenjitFS root candidate selected from active namespaces\n");
+        }
+    }
     if (native_storage_boot) {
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
         int native_rc;
 #ifdef PROSENJIT_TEST_BOOT
+        struct pros_vfs_file native_file;
+        uint32_t done = 0u;
+#endif
+        uint8_t native_nvme_root_selected = 0u;
+        if (native_nvme_root_device) {
+            native_root_ata.block = *native_nvme_root_device;
+            native_nvme_root_selected = 1u;
+            serial_write("ProsenjitOS: native root source is NVMe namespace; ATA EDD3 path bypassed\n");
+        } else {
+            /* Preserve the existing EDD3-matched ATA path when NVMe is not selected. */
+
+#ifdef PROSENJIT_TEST_BOOT
         /* Destructive/read-write persistence diagnostics are QEMU-test only. */
         struct pros_partition native_partition;
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
-        struct pros_vfs_file native_file;
-        uint32_t done = 0u;
         uint64_t translated_lba = 0u;
         uint32_t trace_count = 0u;
         uint8_t sector[512];
@@ -5033,6 +5129,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed\n");
 #endif /* PROSENJIT_TEST_BOOT */
+        }
+
 
         /*
          * Keep the exact firmware-identified disk alive for the production
@@ -5040,7 +5138,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * this mount publishes the persistent ProsenjitFS root only after the
          * real-disk write/read/flush test has completed successfully.
          */
-        if (block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
+        if (!native_nvme_root_selected &&
+            block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
             native_storage_fail("native root block-device registration", -9);
         native_rc = pros_storage_mount_native_root(&native_root_ata.block);
         if (native_rc != PROS_STORAGE_OK)
