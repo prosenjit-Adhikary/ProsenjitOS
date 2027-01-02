@@ -54,7 +54,8 @@ static void test_rejects_invalid_register_snapshots(void)
     assert(pros_ahci_decode_hba(cap, 0u, 1u, 0x00010000u,
                                 &info) == PROS_AHCI_EIO);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 0u, 0x00010000u,
-                                &info) == PROS_AHCI_EUNSUPPORTED);
+                                &info) == PROS_AHCI_OK);
+    assert(info.port_count == 0u && info.implemented_ports == 0u);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 0x10u, 0x00010000u,
                                 &info) == PROS_AHCI_EIO);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u, 0u,
