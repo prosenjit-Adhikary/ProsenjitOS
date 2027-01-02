@@ -562,6 +562,44 @@ int main(void)
             wait_exit != 75)
             return 1;
 
+        /*
+         * An invalid scheduler frame can cancel a blocked WAIT caller. Its
+         * process pointer must not remain in the generic wait_channel field,
+         * otherwise the dead thread can never pass thread_reap_process().
+         */
+        {
+            struct pros_process cancelled_child;
+            struct pros_thread cancelled_waiter = {0};
+            cancelled_waiter.process = &parent_process;
+            atomic_store_explicit(&cancelled_waiter.state, PROS_THREAD_RUNNING,
+                                  memory_order_release);
+            host_current_thread = &cancelled_waiter;
+            blocked = 0u;
+            if (process_create(&parent_process, &cancelled_child, 2015u,
+                               PROS_SECURITY_LIMITED) != 0 ||
+                process_wait_block_current(&parent_process, 2015u,
+                    &cancelled_waiter, &wait_exit, &blocked) != 0 ||
+                blocked != 1u || cancelled_child.waiter_thread !=
+                    &cancelled_waiter ||
+                cancelled_waiter.wait_channel != &cancelled_child)
+                return 1;
+            process_cancel_child_wait(&cancelled_waiter);
+            if (cancelled_child.waiter_thread || cancelled_waiter.wait_channel ||
+                atomic_load_explicit(&cancelled_waiter.blocked_wait_kind,
+                                     memory_order_acquire) !=
+                    PROS_THREAD_WAIT_NONE ||
+                atomic_load_explicit(&cancelled_waiter.wait_wake_pending,
+                                     memory_order_acquire) != 0u)
+                return 1;
+            cancelled_waiter.blocked_syscall = 0u;
+            atomic_store_explicit(&cancelled_waiter.state, PROS_THREAD_DEAD,
+                                  memory_order_release);
+            if (process_exit(&cancelled_child, 76) != 0 ||
+                process_wait(&parent_process, 2015u, &wait_exit) != 0 ||
+                wait_exit != 76)
+                return 1;
+        }
+
         host_current_thread = 0;
         process_set_current(0);
     }
@@ -1256,9 +1294,9 @@ int main(void)
 
     /* The additional staged-teardown fixture contributes one exit,
      * four reap attempts, and one successful address-space destruction. */
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 21u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 25u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 21u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 22u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 26u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 22u) {
         fprintf(stderr,
                 "resource teardown accounting mismatch: terminate=%u reap=%u destroy=%u\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
