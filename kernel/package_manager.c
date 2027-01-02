@@ -375,6 +375,26 @@ int pros_pkg_service_verify(const char *id) {
     pkg_service_api_leave();
     return rc;
 }
+int pros_pkg_service_read_native_app(const char *id, uint8_t *image,
+                                     uint64_t image_capacity, uint64_t *image_length,
+                                     uint8_t *manifest, uint64_t manifest_capacity,
+                                     uint64_t *manifest_length) {
+    int rc;
+    if (!id || !image || !image_length || !manifest || !manifest_length)
+        return PROS_PKG_SERVICE_EINVAL;
+    *image_length = 0u;
+    *manifest_length = 0u;
+    if (image_capacity > PROS_PKG_SERVICE_FILE_MAX ||
+        manifest_capacity < PROS_PKG_NATIVE_APP_MANIFEST_BYTES)
+        return PROS_PKG_SERVICE_EINVAL;
+    rc = pkg_service_api_enter();
+    if (rc != PROS_PKG_SERVICE_OK) return rc;
+    rc = pros_pkg_read_native_app(&package_service.manager, id, image,
+        image_capacity, image_length, manifest, manifest_capacity,
+        manifest_length);
+    pkg_service_api_leave();
+    return rc;
+}
 int pros_pkg_service_resolve_entry(const char *id,char *path,uint64_t capacity) {
     int rc=pkg_service_api_enter();
     if(rc!=PROS_PKG_SERVICE_OK) return rc;
