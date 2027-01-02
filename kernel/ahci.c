@@ -46,7 +46,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
     *info = (struct pros_ahci_hba_info){0};
 
     if (capabilities == UINT32_MAX || ghc == UINT32_MAX ||
-        implemented_ports == UINT32_MAX || version == UINT32_MAX ||
+        version == UINT32_MAX ||
         (ghc & PROS_AHCI_GHC_AE) == 0u)
         return PROS_AHCI_EIO;
 
