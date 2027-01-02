@@ -440,10 +440,10 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     proof.ownership_claimed = 1u; proof.bus_master_disabled = 1u; proof.device_halted = 1u;
     rc = pci_get_bar_quiesced(device, 0u, &proof, &bar);
     if (rc != PROS_PCI_OK || bar.is_io || bar.base != expected_bar ||
-        bar.size < 0x1010u ||
+        bar.size < 0x2000u ||
         bar.base > UINT64_MAX - bar.size)
         return PROS_NVME_EIO;
-    rc = pci_map_mmio_bar_resource(device, &bar, &mapped);
+    rc = pci_map_mmio_bar_range(device, 0u, &bar, 0u, 0x2000u, &mapped);
     if (rc != PROS_PCI_OK) return PROS_NVME_EIO;
     if (pci_read_bar_assignment(device, 0u, &verify) != PROS_PCI_OK ||
         verify.base != expected_bar || verify.vendor_id != device->vendor_id ||
