@@ -65,7 +65,7 @@ usb-descriptor-test:
 # Host-side USB Mass Storage Bulk-Only Transport recovery regression.
 usb-msc-test:
 	mkdir -p $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Iinclude \\
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 		kernel/usb_msc.c kernel/block.c tests/usb_msc_test.c -o $(BUILD_DIR)/usb_msc_test
 	$(BUILD_DIR)/usb_msc_test
 
