@@ -147,6 +147,10 @@ int pci_map_ahci_global_registers(
     const struct pros_pci_device *device,
     const struct pros_pci_bar_assignment *assignment,
     struct pros_pci_mmio_bar *mapped);
+/* Map only the first NVMe register page from a read-only BAR0 snapshot. */
+int pci_map_nvme_register_page(const struct pros_pci_device *device,
+                               const struct pros_pci_bar_assignment *assignment,
+                               struct pros_pci_mmio_bar *mapped);
 /* Map only the first xHCI bootstrap page from a read-only assigned BAR snapshot. */
 int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
