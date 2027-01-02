@@ -77,9 +77,32 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
+/*
+ * Synchronous creators own their reservation nodes on the stack. Nodes are
+ * linked/unlinked only under process_registry_lock and remain alive until
+ * process_init() and publication/rollback finish.
+ */
+struct pros_process_create_reservation {
+    uint64_t pid;
+    struct pros_process *storage;
+    struct pros_process_create_reservation *next;
+};
+static struct pros_process_create_reservation *process_create_reservations;
 static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
+
+static void process_create_reservation_remove_locked(
+    struct pros_process_create_reservation *reservation)
+{
+    struct pros_process_create_reservation **link = &process_create_reservations;
+    while (*link && *link != reservation)
+        link = &(*link)->next;
+    if (*link == reservation) {
+        *link = reservation->next;
+        reservation->next = 0;
+    }
+}
 
 #ifndef PROSENJIT_HOST_TEST
 static uint64_t process_irq_save_disable(void)
@@ -130,6 +153,13 @@ static int process_register_locked(struct pros_process *process)
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
+
+    /* External registration may not steal an in-flight creator's PID/storage. */
+    for (struct pros_process_create_reservation *r =
+             process_create_reservations; r; r = r->next) {
+        if (r->pid == process->pid || r->storage == process)
+            return -1;
+    }
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -693,38 +723,54 @@ int process_create(struct pros_process *parent,
 {
     int rc;
     struct pros_vfs_vnode *release_inherited_root = 0;
+    struct pros_process_create_reservation reservation = {
+        .pid = pid, .storage = child, .next = 0
+    };
     if (!child || pid == 0 || !process_registry_cpu_allowed())
         return -1;
 
     /*
-     * Reject an already-published storage address or reserved PID before
-     * process_init() clears caller memory. In particular, a duplicate-PID
-     * attempt must never memset the live registry node it is trying to reject.
+     * Reserve PID and caller storage in one registry transaction. The
+     * stack-owned reservation remains linked while process_init() runs
+     * outside the lock, preventing another creator/register from claiming
+     * either identity before publication.
      */
     uint64_t admission_flags =
         pros_ticket_lock_acquire(&process_registry_lock);
-    int storage_registered = process_is_registered_locked(child);
-    int pid_reserved = 0;
-    for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid) {
-            pid_reserved = 1;
-            break;
-        }
+    int reservation_conflict = process_is_registered_locked(child);
+    for (struct pros_process *it = process_list; !reservation_conflict && it;
+         it = it->next) {
+        if (it->pid == pid)
+            reservation_conflict = 1;
+    }
+    for (struct pros_process_create_reservation *it =
+             process_create_reservations; !reservation_conflict && it;
+         it = it->next) {
+        if (it->pid == pid || it->storage == child)
+            reservation_conflict = 1;
+    }
+    if (!reservation_conflict) {
+        reservation.next = process_create_reservations;
+        process_create_reservations = &reservation;
     }
     pros_ticket_lock_release(&process_registry_lock, admission_flags);
-    if (storage_registered || pid_reserved)
+    if (reservation_conflict)
         return -1;
 
-    if (process_init(child, pid, security_level) != 0)
+    if (process_init(child, pid, security_level) != 0) {
+        admission_flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_reservation_remove_locked(&reservation);
+        pros_ticket_lock_release(&process_registry_lock, admission_flags);
         return -1;
+    }
 
     child->parent_pid = 0u;
     child->parent = 0;
     __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
 
     /*
-     * Parent admission and child publication share one registry transaction.
-     * Read parent metadata only after the registry proves its lifetime.
+     * Parent admission, reservation consumption and publication are one
+     * transaction. No competing registration can claim the PID in between.
      */
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (parent && (!process_is_registered_locked(parent) ||
@@ -757,6 +803,7 @@ int process_create(struct pros_process *parent,
         if (rc == 0)
             rc = process_register_locked(child);
     }
+    process_create_reservation_remove_locked(&reservation);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (release_inherited_root)
