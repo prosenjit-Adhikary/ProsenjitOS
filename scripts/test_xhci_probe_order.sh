@@ -299,4 +299,58 @@ grep -Fq 'command.command_dword10 = NVME_FEATURE_NUMBER_OF_QUEUES;' "$NVME" || {
     echo "NVMe does not request the Number of Queues feature" >&2
     exit 1
 }
+
+# The runtime MMIO mapping must cover the CAP.DSTRD-derived QID 1 doorbells
+# without mapping the entire BAR, and must revalidate CAP after any remap.
+nvme_window="$(sed -n '/^int pros_nvme_register_window_size(/,/^}/p' "$ROOT/kernel/nvme.c")"
+[[ -n "$nvme_window" ]] || {
+    echo "NVMe CAP.DSTRD register-window sizing helper is missing" >&2
+    exit 1
+}
+for invariant in \
+    'pros_nvme_doorbell_offset(1u,1u,shift,&offset)' \
+    'aligned=(end+4095u)&~4095ULL' \
+    'aligned>bar_size'; do
+    grep -Fq "$invariant" <<<"$nvme_window" || {
+        echo "NVMe doorbell window sizing is missing bounds/alignment invariant: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'pros_nvme_register_window_size(c->caps.doorbell_stride_shift,' \
+    'required_window > c->bar.size' \
+    'required_window, &mapped' \
+    'nvme_hw_read64(mmio, NVME_REG_CAP) != probe.capabilities'; do
+    grep -Fq "$invariant" <<<"$nvme_start" || {
+        echo "NVMe dynamic doorbell remap is missing: $invariant" >&2
+        exit 1
+    }
+done
+
+# DMA ownership cleanup must not attempt free after a failed unpin, and a
+# failed controller with retained descriptors must not be reset/reused.
+nvme_dma_release_fn="$(sed -n '/^static int nvme_dma_release(/,/^}/p' "$NVME")"
+unpin_line="$(grep -nF 'pros_dma_unpin(&c->dma_device, b)' <<<"$nvme_dma_release_fn" | head -n1 | cut -d: -f1)"
+free_line="$(grep -nF 'pros_dma_free(b)' <<<"$nvme_dma_release_fn" | head -n1 | cut -d: -f1)"
+[[ -n "$unpin_line" && -n "$free_line" ]] && (( unpin_line < free_line )) || {
+    echo "NVMe DMA release must unpin before freeing" >&2
+    exit 1
+}
+grep -Fq 'return PROS_NVME_EIO;' <<<"$nvme_dma_release_fn" || {
+    echo "NVMe DMA release must stop immediately when unpin fails" >&2
+    exit 1
+}
+grep -Fq 'if (c->initialized || c->failed) return PROS_NVME_ESTATE;' <<<"$nvme_start" || {
+    echo "NVMe failed-controller state must reject in-place restart" >&2
+    exit 1
+}
+grep -Fq 'static int nvme_release_all(' "$NVME" || {
+    echo "NVMe cleanup must report release failures" >&2
+    exit 1
+}
+grep -Fq 'c->failed_data = data;' "$NVME" && grep -Fq 'c->failed_prp = prp;' "$NVME" || {
+    echo "NVMe failed DMA descriptors are not retained for safe recovery" >&2
+    exit 1
+}
+
 echo "ProsenjitOS: NVMe namespace-list ordering/bounds and queue negotiation checks passed"
