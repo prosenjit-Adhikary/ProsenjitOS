@@ -104,13 +104,30 @@ class PackageExecutionManifestTests(unittest.TestCase):
         self.assertIn("duplicate payload path", result.stderr)
         self.assertFalse(self.output.exists())
 
-    def test_rejects_payload_larger_than_kernel_package_file_limit(self):
+    def test_streams_payload_larger_than_former_kernel_file_limit(self):
         large = self.root / "large.bin"
-        large.write_bytes(b"x" * (1024 * 1024 + 1))
+        chunk = bytes((i * 13 + 7) & 255 for i in range(1024 * 1024))
+        with large.open("wb") as output:
+            output.write(chunk)
+            output.write(chunk)
         result = self.build(extra_file=large, extra_path="assets/large.bin")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("exceeds 1 MiB package service limit", result.stderr)
-        self.assertFalse(self.output.exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.output, "r:") as archive:
+            payload = archive.extractfile("payload/assets/large.bin")
+            digest = hashlib.sha256()
+            size = 0
+            while True:
+                data = payload.read(64 * 1024)
+                if not data:
+                    break
+                digest.update(data)
+                size += len(data)
+            package_manifest = json.load(archive.extractfile("manifest.json"))
+        self.assertEqual(size, 2 * 1024 * 1024)
+        record = next(item for item in package_manifest["files"]
+                      if item["path"] == "payload/assets/large.bin")
+        self.assertEqual(record["size"], size)
+        self.assertEqual(record["sha256"], digest.hexdigest())
 
     def test_rejects_truncated_manifest(self):
         bad = self.root / "short.manifest"

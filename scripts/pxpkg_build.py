@@ -29,7 +29,7 @@ def validate_application_manifest(path,image_path):
  ver,hdr,total,alg,purpose=struct.unpack_from("<HHIHH",raw,8)
  if (ver,hdr,total,alg,purpose)!=(2,192,192,1,2):raise ValueError("application manifest must use NATIVE_APP execution-manifest v2")
  n,major,minor,seq=struct.unpack_from("<QIIQ",raw,20);size,digest=hash_file(image_path)
- if n!=size or raw[60:92]!=bytes.fromhex(digest):raise ValueError("application manifest does not bind exact executable bytes")
+ if n!=size or raw[60:92]!=bytes.fromhex(digest):raise ValueError("application manifest does not bind the exact package executable bytes")
  if major!=1 or minor!=0 or seq==0:raise ValueError("application manifest has unsupported ABI or zero release sequence")
  if not any(raw[44:60]) or not any(raw[92:108]) or raw[124:128]!=b"\0"*4:raise ValueError("application manifest has invalid identity or reserved bytes")
  return raw
