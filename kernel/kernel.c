@@ -679,6 +679,10 @@ static int kernel_apic_probe_and_mask_ioapics(void)
     return PROS_APIC_OK;
 
 rollback:
+    /* Best effort: mask every controller already probed before dropping its
+     * mapping. A failed readback is still reported by the original rc. */
+    for (uint32_t i = 0u; i < probed; ++i)
+        (void)pros_apic_ioapic_mask_all(&boot_ioapic_probes[i]);
     while (probed != 0u) {
         --probed;
         pros_apic_unmap_ioapic(&boot_ioapic_probes[probed]);
@@ -3794,7 +3798,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     serial_hex64(boot_ioapic_probe_count);
                     serial_write("\n");
                 } else {
-                    serial_write("ProsenjitOS: IOAPIC discovery unavailable; all routes remain masked and PIC/PIT retained, rc=");
+                    serial_write("ProsenjitOS: IOAPIC admission failed; no OS route activated, PIC/PIT retained, rc=");
                     serial_hex64((uint64_t)(int64_t)ioapic_rc);
                     serial_write("\n");
                 }
