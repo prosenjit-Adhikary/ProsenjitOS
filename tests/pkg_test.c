@@ -334,6 +334,17 @@ int main(int argc, char **argv)
               app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_ECORRUPT);
         CHECK(image_len == 0u && manifest_len == 0u);
         sidecar->data[60] ^= 1u;
+        keys[0].revoked = 1;
+        CHECK(pros_pkg_read_native_app(&m, "com.test.nativeapp",
+              image, sizeof(image), &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_ETRUST);
+        keys[0].revoked = 0;
+        locked = 1;
+        CHECK(pros_pkg_read_native_app(&m, "com.test.nativeapp",
+              image, sizeof(image), &image_len,
+              app_manifest, sizeof(app_manifest), &manifest_len) == PROS_PKG_EBUSY);
+        CHECK(image_len == 0u && manifest_len == 0u);
+        locked = 0;
     }
     CHECK(pros_pkg_verify(&m, "com.test.nativeapp") == PROS_PKG_OK);
     wipe();
