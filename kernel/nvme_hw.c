@@ -638,6 +638,46 @@ static int nvme_block_flush(struct pros_block_device *block)
     pros_ticket_lock_release(&c->io_lock, irq_flags);
     return rc == PROS_NVME_OK ? PROS_BLOCK_OK : PROS_BLOCK_EIO;
 }
+int pros_nvme_storage_selftest(struct pros_nvme_controller *c)
+{
+    static uint8_t original[65536], pattern[65536], observed[65536];
+    struct pros_nvme_namespace_device *ns;
+    uint32_t size;
+    int rc = PROS_BLOCK_EIO;
+    if (!c || !c->initialized || c->failed || c->namespace_count == 0u)
+        return PROS_NVME_ESTATE;
+    ns = &c->namespaces[0];
+    if (!ns->active || ns->block.sector_size == 0u ||
+        ns->block.sector_size > sizeof(original) || ns->block.sector_count == 0u)
+        return PROS_NVME_EUNSUPPORTED;
+    size = ns->block.sector_size;
+    if (block_device_read(&ns->block, 0u, 1u, original) != PROS_BLOCK_OK)
+        return PROS_NVME_EIO;
+    for (uint32_t i = 0u; i < size; ++i)
+        pattern[i] = (uint8_t)(0xA5u ^ (uint8_t)i ^ (uint8_t)(i >> 8));
+    if (block_device_write(&ns->block, 0u, 1u, pattern) != PROS_BLOCK_OK)
+        goto restore;
+    if (block_device_flush(&ns->block) != PROS_BLOCK_OK)
+        goto restore;
+    if (block_device_read(&ns->block, 0u, 1u, observed) != PROS_BLOCK_OK)
+        goto restore;
+    for (uint32_t i = 0u; i < size; ++i)
+        if (observed[i] != pattern[i])
+            goto restore;
+    rc = PROS_NVME_OK;
+restore:
+    if (block_device_write(&ns->block, 0u, 1u, original) != PROS_BLOCK_OK)
+        return PROS_NVME_EIO;
+    if (block_device_flush(&ns->block) != PROS_BLOCK_OK)
+        return PROS_NVME_EIO;
+    if (block_device_read(&ns->block, 0u, 1u, observed) != PROS_BLOCK_OK)
+        return PROS_NVME_EIO;
+    for (uint32_t i = 0u; i < size; ++i)
+        if (observed[i] != original[i])
+            return PROS_NVME_EIO;
+    return rc;
+}
+
 int pros_nvme_controller_selftest(void)
 {
     uint64_t offset = 0u;
