@@ -261,6 +261,25 @@ ordered(thread_reap, (
     "thread_kernel_stack_release(thread)",
 ), "complete thread-stack preflight before release")
 
+# The kernel QEMU acceptance must exercise the real stack/TSS release path:
+# active RSP0 blocks the first reap, then public WAIT succeeds after restoring
+# the actual active stack and verifies the stack/address-space ownership clears.
+qemu_stack_start = kernel.index("/* Process exit must terminate its threads and remove them from the run queue. */")
+qemu_stack_end = kernel.index("/*\n     * Process teardown must unregister a blocked thread", qemu_stack_start)
+qemu_stack = kernel[qemu_stack_start:qemu_stack_end]
+ordered(qemu_stack, (
+    "thread_init(&thread_lifecycle",
+    "thread_enqueue(&thread_lifecycle)",
+    "process_exit(&thread_lifecycle_process, 21)",
+    "kernel_cpu_set_kernel_stack(dead_stack_top)",
+    "thread_reap_process(&thread_lifecycle_process) == 0",
+    "kernel_cpu_set_kernel_stack(saved_rsp0)",
+    "process_wait(&init_process, thread_lifecycle_process.pid",
+    "thread_lifecycle.kernel_stack_base != 0",
+), "QEMU process stack/TSS reap acceptance")
+require(kernel, "process_wait(&init_process, ipc_exit_process.pid, &waited_exit)",
+        "QEMU process IPC-waiter teardown/reap acceptance")
+
 object_source = Path("kernel/object.c").read_text(encoding="utf-8")
 close_all_start = object_source.index("int handle_table_close_all(")
 close_all_end = object_source.index("\nuint64_t handle_duplicate(", close_all_start)
