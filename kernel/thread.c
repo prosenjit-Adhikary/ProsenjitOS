@@ -1121,7 +1121,7 @@ fail:
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+                             tid, entry, 0);
 }
 
 int thread_init_user(struct pros_thread *thread, struct pros_process *process,
