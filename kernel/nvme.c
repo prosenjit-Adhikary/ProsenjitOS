@@ -227,7 +227,7 @@ int pros_nvme_build_prp_list(uint64_t data_address,uint32_t data_pages,
                              uint64_t *entries,uint32_t capacity,
                              uint32_t *list_pages)
 {
- uint32_t pages;uint64_t page_entries,required,first_data,last_data;
+ uint32_t pages;uint64_t page_entries,required,first_base,first_data,last_data;
  int rc=pros_nvme_prp_list_page_count(data_pages,page,&pages);
  if(rc!=PROS_NVME_OK||!list_pages)return rc==PROS_NVME_OK?PROS_NVME_EINVAL:rc;
  *list_pages=pages;
@@ -238,11 +238,13 @@ int pros_nvme_build_prp_list(uint64_t data_address,uint32_t data_pages,
  if(required>capacity||required>UINT32_MAX||
     list_bus>UINT64_MAX-(uint64_t)pages*page)
   return PROS_NVME_EOVERFLOW;
- first_data=(data_address&~(uint64_t)(page-1u))+(uint64_t)page;
+ first_base=data_address&~(uint64_t)(page-1u);
+ if(first_base>UINT64_MAX-(uint64_t)page)return PROS_NVME_EOVERFLOW;
+ first_data=first_base+(uint64_t)page;
  if((uint64_t)(data_pages-2u)>(UINT64_MAX-first_data)/page)
   return PROS_NVME_EOVERFLOW;
  last_data=first_data+(uint64_t)(data_pages-2u)*page;
- (void)last_data;
+ if(last_data>UINT64_MAX-(uint64_t)(page-1u))return PROS_NVME_EOVERFLOW;
  for(uint64_t i=0u;i<required;i++)entries[i]=0u;
  {
   uint64_t remaining=(uint64_t)data_pages-1u;
