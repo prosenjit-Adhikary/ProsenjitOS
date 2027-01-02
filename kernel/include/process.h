@@ -175,6 +175,10 @@ uint8_t process_exec_state(const struct pros_process *process);
 int process_thread_attach_begin(struct pros_process *process);
 int process_thread_attach_lock(struct pros_process *process,
                                uint64_t *irq_flags_out);
+/* Restricted admission path for the single first CPL3 thread. */
+int process_thread_attach_begin_user(struct pros_process *process);
+int process_thread_attach_lock_user(struct pros_process *process,
+                                    uint64_t *irq_flags_out);
 void process_thread_attach_unlock(uint64_t irq_flags);
 
 #if defined(PROS_PROCESS_TEST_HOOKS)
