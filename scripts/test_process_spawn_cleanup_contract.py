@@ -89,6 +89,28 @@ retry = process[retry_start:retry_end]
 require(retry, "candidate->cleanup_busy = 1u", "exclusive cleanup retry")
 require(retry, "candidate->cleanup_token == token", "unforgeable retry-token match")
 
+# Slot ownership is serialized: failed pre-init construction must release its
+# reservation, and a retry caller must never clear a slot after cleanup returns
+# because another spawn may already have reused that storage.
+release_start = process.index("static void process_spawn_slot_release_unregistered(")
+release_end = process.index("\\n}", release_start) + 2
+release = process[release_start:release_end]
+ordered(release, (
+    "pros_ticket_lock_acquire(&process_registry_lock)",
+    "*slot = (struct pros_process_spawn_slot){0}",
+    "pros_ticket_lock_release(&process_registry_lock, flags)",
+), "serialized spawn-slot release")
+cleanup_unregistered = process[cleanup_start:cleanup_end]
+require(cleanup_unregistered,
+        "if (!slot->initialized) {\\n            /* process_init failed before the slot acquired an object. */\\n            process_spawn_slot_release_unregistered(slot);",
+        "release reservation after process_init failure")
+retry_tail = process[retry_start:retry_end]
+require(retry_tail,
+        "/* Successful cleanup owns and releases the slot inside the helper or\\n     * process_wait(); do not touch this address again because another spawn\\n     * may already have reused the slot. */",
+        "no post-cleanup slot reuse race")
+if "*slot = (struct pros_process_spawn_slot){0};" in retry_tail:
+    raise SystemExit("cleanup retry must not clear a possibly reused slot")
+
 # Child WAIT uses a typed wait target. The scheduler must never cast a child
 # process pointer into an IPC channel.
 for fragment in (
