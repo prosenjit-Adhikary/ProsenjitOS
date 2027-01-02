@@ -12,7 +12,7 @@ int main(void){
  T(c.contiguous_queues_required&&c.subsystem_reset_supported);
  T(pros_nvme_decode_capabilities(5ULL<<48,&c)==PROS_NVME_EUNSUPPORTED);\n T(pros_nvme_decode_capabilities(15ULL<<52,&c)==PROS_NVME_OK&&c.max_page_shift==27u);
  memset(id,0,sizeof(id));p64(id,1000000);p64(id+8,900000);p64(id+16,500000);id[25]=0;id[26]=0;p16(id+128,0);id[130]=9;
- T(pros_nvme_validate_namespace(id,&n)==0);T(n.size_lbas==1000000&&n.logical_block_size==512u);
+ T(pros_nvme_validate_namespace(id,&n)==0);T(n.size_lbas==1000000&&n.logical_block_size==512u);\n id[29]=1;T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EUNSUPPORTED);id[29]=0;
  p64(id+8,1000001);T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EIO);
  memset(id,0,sizeof(id));p64(id,1);p64(id+8,1);p16(id+128,8);id[130]=9;
  T(pros_nvme_validate_namespace(id,&n)==PROS_NVME_EUNSUPPORTED);
