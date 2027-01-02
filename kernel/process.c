@@ -1933,9 +1933,15 @@ static int process_selftest_run(void)
      */
     __atomic_store_n(&child.spawn_staged, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
-    if (process_lookup(child.pid) != 0 ||
-        process_lookup_retain(child.pid) != 0 ||
-        process_authorization_retain(&child) != 0) {
+    struct pros_process *staged_lookup = process_lookup_retain(child.pid);
+    if (process_lookup(child.pid) != 0 || staged_lookup != 0) {
+        if (staged_lookup)
+            (void)object_release(&staged_lookup->object);
+        __atomic_store_n(&child.spawn_staged, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        return -51;
+    }
+    if (process_authorization_retain(&child) != 0) {
         __atomic_store_n(&child.spawn_staged, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
         return -51;
