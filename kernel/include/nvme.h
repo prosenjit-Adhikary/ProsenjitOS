@@ -125,6 +125,8 @@ int pros_nvme_build_io_command(struct pros_nvme_command *command,
                                uint32_t block_count, uint32_t controller_page_size,
                                uint64_t prp1, uint64_t prp2);
 int pros_nvme_doorbell_offset(uint32_t queue_id, uint8_t completion_queue, uint8_t stride_shift, uint64_t *offset);
+int pros_nvme_register_window_size(uint8_t doorbell_stride_shift,
+                                   uint64_t bar_size,uint64_t *window_size);
 int pros_nvme_controller_start(const struct pros_pci_device *device,
                                struct pros_nvme_controller *controller);
 int pros_nvme_storage_selftest(struct pros_nvme_controller *controller);
