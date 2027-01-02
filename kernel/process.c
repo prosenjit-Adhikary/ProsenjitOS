@@ -8,6 +8,11 @@
 #include "scheduler_cpu_admission.h"
 #include "rootfs.h"
 #include "vfs.h"
+#include "elf_loader.h"
+#include "heap.h"
+#include "application_manifest.h"
+#include "timer.h"
+#include "../include/abi/process.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
@@ -92,6 +97,43 @@ static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
+#define PROS_PROCESS_SPAWN_SLOT_COUNT 8u
+#define PROS_PROCESS_EXIT_QUEUE_CAPACITY 16u
+#define PROS_PROCESS_CLEANUP_TOKEN_BASE 0x50524F5300000000ULL
+
+struct pros_process_spawn_slot {
+    struct pros_process process;
+    struct pros_thread thread;
+    uint64_t owner_pid;
+    uint64_t pid;
+    uint64_t cleanup_token;
+    uint8_t used;
+    uint8_t registered;
+    uint8_t initialized;
+    uint8_t thread_initialized;
+    uint8_t cleanup_pending;
+    uint8_t cleanup_busy;
+};
+
+struct pros_process_exit_job {
+    struct pros_process *process;
+    int32_t exit_code;
+};
+
+static struct pros_process_spawn_slot process_spawn_slots[
+    PROS_PROCESS_SPAWN_SLOT_COUNT];
+static uint64_t process_next_cleanup_token = 1u;
+static struct pros_process_exit_job process_exit_queue[
+    PROS_PROCESS_EXIT_QUEUE_CAPACITY];
+static uint32_t process_exit_queue_head;
+static uint32_t process_exit_queue_tail;
+static uint32_t process_exit_queue_count;
+static struct pros_ticket_lock process_exit_queue_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
+static struct pros_thread process_exit_worker_thread;
+static uint8_t process_exit_worker_initialized;
+static uint64_t process_exit_worker_tid = UINT64_MAX;
+
 static void process_create_reservation_remove_locked(
     struct pros_process_create_reservation *reservation)
 {
@@ -141,6 +183,7 @@ static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
         if (it->pid == pid &&
+            __atomic_load_n(&it->spawn_staged, __ATOMIC_ACQUIRE) == 0u &&
             __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
@@ -803,6 +846,9 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
+    atomic_init(&process->spawn_staged, 0u);
+    atomic_init(&process->exit_work_queued, 0u);
+    process->waiter_thread = 0;
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -959,6 +1005,11 @@ int process_create(struct pros_process *parent,
              process_create_reservations; !reservation_conflict && it;
          it = it->next) {
         if (it->pid == pid || it->storage == child)
+            reservation_conflict = 1;
+    }
+    for (uint32_t i = 0u; !reservation_conflict &&
+         i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (process_spawn_slots[i].used && process_spawn_slots[i].pid == pid)
             reservation_conflict = 1;
     }
     if (!reservation_conflict) {
