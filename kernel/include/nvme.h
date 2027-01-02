@@ -8,12 +8,22 @@
 #define PROS_NVME_EOVERFLOW -3
 #define PROS_NVME_EIO -4
 #define PROS_NVME_EAGAIN -5
+#define PROS_NVME_ESTATE -6
+#define PROS_NVME_ENODEV -7
 #define PROS_NVME_MAX_PAGE_SIZE (1u << 27)
 struct pros_nvme_caps {
  uint16_t max_queue_entries;
  uint8_t timeout_500ms, doorbell_stride_shift, min_page_shift, max_page_shift;
  uint8_t command_sets, arbitration_mechanisms, contiguous_queues_required;
  uint8_t subsystem_reset_supported, boot_partition_supported;
+};
+struct pros_nvme_pci_probe {
+ struct pros_pci_device pci;
+ uint64_t bar0_physical;
+ uint64_t capabilities;
+ uint32_t version, controller_config, controller_status;
+ struct pros_nvme_caps caps;
+ uint8_t ready, enabled;
 };
 struct pros_nvme_controller_info {
  uint16_t vendor_id, subsystem_vendor_id;
@@ -47,6 +57,8 @@ struct pros_nvme_prp_plan {
 #define PROS_NVME_PCI_PROGIF 0x02u
 #define PROS_NVME_MAX_CONTROLLERS 16u
 int pros_nvme_is_controller(const struct pros_pci_device *device);
+int pros_nvme_probe_pci(const struct pros_pci_device *device,
+                        struct pros_nvme_pci_probe *probe);
 int pros_nvme_validate_live_identity(const struct pros_pci_device *device,
                                      uint32_t live_id_word,
                                      uint32_t live_class_word,
