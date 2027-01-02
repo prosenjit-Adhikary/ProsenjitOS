@@ -50,7 +50,7 @@ prefix[60:92] = hashlib.sha256(image).digest()
 prefix[92:108] = bytes.fromhex("50524f53454e4a49544f534e41505001")
 with tempfile.TemporaryDirectory() as d:
     msg, sig = pathlib.Path(d)/"message", pathlib.Path(d)/"signature"
-    msg.write_bytes(b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\\0" + prefix)
+    msg.write_bytes(b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0" + prefix)
     subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key_path,
                     "-in", str(msg), "-out", str(sig)], check=True)
     signature = sig.read_bytes()
