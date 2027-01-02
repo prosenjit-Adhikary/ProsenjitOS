@@ -42,6 +42,13 @@ struct pros_ata_pio {
     /* NULL selects native x86 port I/O; tests may supply per-device ops. */
     const struct pros_ata_io_ops *io_ops;
     void *io_context;
+    /* Shared by both units on one IDE channel; NULL uses io_lock. */
+    volatile uint32_t *channel_lock;
+    uint8_t transport_bus;
+    uint8_t transport_slot;
+    uint8_t transport_function;
+    uint8_t transport_channel;
+    uint8_t transport_device;
 };
 
 void pros_ata_pio_trace_reset(struct pros_ata_pio *ata);
@@ -64,6 +71,30 @@ int pros_ata_pio_resolve_edd3_legacy(
 /* Probe an explicitly assigned, validated IDE channel and device. */
 int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
                           uint16_t ctrl_base, uint8_t drive);
+int pros_ata_pio_probe_at_shared(struct pros_ata_pio *ata, uint16_t io_base,
+                                 uint16_t ctrl_base, uint8_t drive,
+                                 volatile uint32_t *channel_lock);
+typedef int (*pros_ata_pci_bar_read_fn)(
+    void *context, const struct pros_pci_device *device, uint8_t bar_index,
+    struct pros_pci_bar_assignment *assignment);
+typedef int (*pros_ata_pci_probe_fn)(void *context, struct pros_ata_pio *ata,
+                                     uint16_t command_port,
+                                     uint16_t control_port, uint8_t drive);
+/* One-shot discovery core; callbacks permit deterministic host fixtures. */
+int pros_ata_pio_discover_pci_with_ops(
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *config_context,
+    pros_ata_pci_bar_read_fn read_bar, void *bar_context,
+    pros_ata_pci_probe_fn probe, void *probe_context,
+    struct pros_ata_pio *devices, uint32_t capacity, uint32_t *count);
+/* Production wrapper: bounded PCI scan, read-only BAR assignment and PIO IDENTIFY. */
+int pros_ata_pio_discover_pci(struct pros_ata_pio *devices,
+                              uint32_t capacity, uint32_t *count);
+/* Match an EDD3 PCI locator to exactly one independently discovered ATA unit. */
+int pros_ata_pio_match_edd3_pci_device(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    struct pros_ata_pio *devices, uint32_t count,
+    struct pros_ata_pio **matched);
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive);
 /* Compatibility probe: primary-channel master. */
