@@ -2415,7 +2415,10 @@ static int process_spawn_cleanup_slot(struct pros_process_spawn_slot *slot)
     __atomic_store_n(&child->spawn_staged, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
-    return process_unregister_internal(child, 0);
+    rc = process_unregister_internal(child, 0);
+    if (rc == 0)
+        process_spawn_slot_release_unregistered(slot);
+    return rc;
 }
 
 int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
@@ -2697,9 +2700,14 @@ int process_wait_block_current(struct pros_process *parent, uint64_t pid,
     if (thread_block(child) != 0) {
         child->waiter_thread = 0;
         thread->blocked_syscall = 0u;
+        atomic_store_explicit(&thread->blocked_wait_kind,
+                              PROS_THREAD_WAIT_NONE, memory_order_release);
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
+    /* Distinguish this process pointer from an IPC channel wait target. */
+    atomic_store_explicit(&thread->blocked_wait_kind,
+                          PROS_THREAD_WAIT_CHILD, memory_order_release);
     *blocked_out = 1u;
     pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
@@ -2783,15 +2791,21 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     __atomic_store_n(&process->exit_work_queued, 1u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
-    rc = process_spawn_queue_exit(process, exit_code);
-    if (rc != 0) {
+    /*
+     * Block the caller before publishing the exit job. This prevents the
+     * worker from beginning teardown while this syscall's thread is RUNNING.
+     */
+    if (thread_block_current() != 0) {
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(process))
             __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    if (thread_block_current() != 0) {
+    rc = process_spawn_queue_exit(process, exit_code);
+    if (rc != 0) {
+        if (thread_unblock_current() != 0)
+            return -1;
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (process_is_registered_locked(process))
             __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
