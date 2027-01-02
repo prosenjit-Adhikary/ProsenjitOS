@@ -12,9 +12,10 @@ probed.
 Native-mode task-file resources are admitted from read-only BAR assignment
 snapshots (BAR0/BAR1 for primary, BAR2/BAR3 for secondary). Both assignments
 must identify the same BDF and device, carry the expected BAR indices, and
-show PCI I/O decode already enabled. The decoder rejects MMIO/64-bit BARs,
-zero or out-of-range port bases, malformed alignment, and overlapping command
-and control windows. It does not size BARs, change controller mode, or enable
+show identical PCI Command snapshots with I/O decode already enabled. The
+control-port window must also remain entirely within the 16-bit I/O space. The
+decoder rejects MMIO/64-bit BARs, zero or out-of-range port bases, malformed
+alignment, unstable Command snapshots, and overlapping command/control windows. It does not size BARs, change controller mode, or enable
 PCI I/O decode. The ATA probe accepts an explicit command/control pair and
 serializes task-file access; the legacy wrapper remains restricted to the two
 architectural compatibility-mode port pairs.

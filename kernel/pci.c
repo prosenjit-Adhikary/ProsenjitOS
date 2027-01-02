@@ -1135,12 +1135,13 @@ int pci_ide_channel_resources_decode(
         command_bar->function != control_bar->function ||
         command_bar->vendor_id != control_bar->vendor_id ||
         command_bar->device_id != control_bar->device_id ||
+        command_bar->command != control_bar->command ||
         (command_bar->command & PCI_COMMAND_IO) == 0u ||
         (control_bar->command & PCI_COMMAND_IO) == 0u ||
         command_bar->is_io != 1u || control_bar->is_io != 1u ||
         command_bar->is_64bit || control_bar->is_64bit ||
         command_bar->base == 0u || control_bar->base == 0u ||
-        command_bar->base > 0xFFF8u || control_bar->base > 0xFFFCu ||
+        command_bar->base > 0xFFF8u || control_bar->base > 0xFFFAu ||
         (command_bar->base & 3u) != 0u ||
         (control_bar->base & 3u) != 0u)
         return PROS_PCI_EUNSUPPORTED;
@@ -1946,11 +1947,15 @@ int pci_selftest(void)
             ports.command_port != 0xC000u ||
             ports.control_port != 0xC00Au || !ports.native_mode)
             return -63;
-        control.command = 0u;
+        control.command = PCI_COMMAND_IO | PCI_COMMAND_MASTER;
         if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
                 &control, &ports) != PROS_PCI_EUNSUPPORTED)
             return -64;
         control.command = PCI_COMMAND_IO;
+        control.base = 0xFFFCu;
+        if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
+                &control, &ports) != PROS_PCI_EUNSUPPORTED)
+            return -68;
         control.base = command.base + 4u;
         if (pci_ide_channel_resources_decode(&interface_info, 1u, &command,
                 &control, &ports) != PROS_PCI_EUNSUPPORTED)
