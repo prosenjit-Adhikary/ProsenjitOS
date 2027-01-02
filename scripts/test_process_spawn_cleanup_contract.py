@@ -74,11 +74,15 @@ require(process, "process_spawn_slots[i].pid == pid", "reserved PID collision")
 cleanup_start = process.index("static int process_spawn_cleanup_slot(")
 cleanup_end = process.index("\nint process_spawn_cleanup_retry(", cleanup_start)
 cleanup = process[cleanup_start:cleanup_end]
-ordered(cleanup, (
-    "process_release_resources(child)",
-    "process_unregister_internal(child, 0)",
-    "process_spawn_slot_release_unregistered(slot)",
-), "spawn rollback ownership")
+# Check the no-thread registered-child branch independently from the
+# earlier never-registered branch, which legitimately frees its slot directly.
+last_resource_release = cleanup.rindex("rc = process_release_resources(child);")
+unregister_call = cleanup.index("rc = process_unregister_internal(child, 0);")
+registered_release_tail = cleanup[unregister_call:]
+if not (last_resource_release < unregister_call and
+        "if (rc == 0)" in registered_release_tail and
+        "process_spawn_slot_release_unregistered(slot)" in registered_release_tail):
+    raise SystemExit("registered spawn slot is not released after successful unregister")
 retry_start = process.index("int process_spawn_cleanup_retry(")
 retry_end = process.index("\nstatic int process_spawn_mark_cleanup_pending(", retry_start)
 retry = process[retry_start:retry_end]
