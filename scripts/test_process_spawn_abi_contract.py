@@ -151,7 +151,7 @@ require(boot_entry, "mov rax, 20                  ; PROSENJIT_SYS_PROCESS_SPAWN"
         "CPL3 public SPAWN runtime fixture")
 require(boot_entry, "mov rdi, 0x00007FFFFFFFFFF0",
         "unmapped SPAWN request pointer")
-require(boot_entry, "cmp rax, -13                 ; PROSENJIT_SYSCALL_EACCES",
+require(boot_entry, "cmp rax, -15                 ; PROSENJIT_SYSCALL_EACCES",
         "fail-closed SPAWN range rejection")
 require(kernel_source,
         "init_process.syscall_policy |=\n        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);",
