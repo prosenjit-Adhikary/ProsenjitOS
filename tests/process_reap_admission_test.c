@@ -478,11 +478,6 @@ int main(void)
         competing_waiter.process = &parent_process;
         atomic_store_explicit(&competing_waiter.state, PROS_THREAD_RUNNING,
                               memory_order_release);
-        if (process_wait_block_current(&parent_process, 2010u,
-                                       &competing_waiter, &wait_exit,
-                                       &blocked) == 0 ||
-            child_wait.waiter_thread != 0)
-            return 1;
 
         if (process_wait_block_current(&parent_process, 2010u, &waiter,
                                        &wait_exit, &blocked) != 0 ||
@@ -494,6 +489,15 @@ int main(void)
             atomic_load_explicit(&waiter.state, memory_order_acquire) !=
                 PROS_THREAD_BLOCKED)
             return 1;
+
+        blocked = 0u;
+        host_current_thread = &competing_waiter;
+        if (process_wait_block_current(&parent_process, 2010u,
+                                       &competing_waiter, &wait_exit,
+                                       &blocked) == 0 ||
+            blocked != 0u || child_wait.waiter_thread != &waiter)
+            return 1;
+        host_current_thread = &waiter;
 
         blocked = 0u;
         if (process_wait_block_current(&parent_process, 2010u, &waiter,
