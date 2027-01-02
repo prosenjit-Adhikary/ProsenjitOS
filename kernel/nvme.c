@@ -293,10 +293,12 @@ int pros_nvme_build_io_command(struct pros_nvme_command *cmd,
 int pros_nvme_register_window_size(uint8_t shift,uint64_t bar_size,uint64_t*out)
 {
  uint64_t offset,end,aligned;
+ int rc;
  if(!out||bar_size==0u)return PROS_NVME_EINVAL;
  *out=0u;
- if(pros_nvme_doorbell_offset(1u,1u,shift,&offset)!=PROS_NVME_OK||
-    offset>UINT64_MAX-sizeof(uint32_t))return PROS_NVME_EOVERFLOW;
+ rc=pros_nvme_doorbell_offset(1u,1u,shift,&offset);
+ if(rc!=PROS_NVME_OK)return rc;
+ if(offset>UINT64_MAX-sizeof(uint32_t))return PROS_NVME_EOVERFLOW;
  end=offset+sizeof(uint32_t);
  if(end>bar_size||end>UINT64_MAX-4095u)return PROS_NVME_EOVERFLOW;
  aligned=(end+4095u)&~4095ULL;
