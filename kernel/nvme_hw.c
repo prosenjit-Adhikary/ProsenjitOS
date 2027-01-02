@@ -76,8 +76,8 @@ static int nvme_dma_release(struct pros_nvme_controller *c,
     int rc = PROS_DMA_OK;
     if (!b || !b->physical_address) return PROS_NVME_OK;
     if (b->pin_count && pros_dma_unpin(&c->dma_device, b) != PROS_DMA_OK)
-        rc = PROS_DMA_ESTATE;
-    if (pros_dma_free(b) != PROS_DMA_OK) rc = PROS_DMA_ESTATE;
+        return PROS_NVME_EIO;
+    rc = pros_dma_free(b);
     return rc == PROS_DMA_OK ? PROS_NVME_OK : PROS_NVME_EIO;
 }
 static int nvme_sync_device(struct pros_dma_buffer *b,
@@ -129,7 +129,8 @@ static int nvme_queue_allocate(struct pros_nvme_controller *c,
         return PROS_NVME_EIO;
     if (nvme_dma_alloc_pinned(c, (uint64_t)depth * sizeof(struct pros_nvme_completion),
                               &q->completion) != PROS_NVME_OK) {
-        (void)nvme_dma_release(c, &q->submission);
+        if (nvme_dma_release(c, &q->submission) != PROS_NVME_OK)
+            c->failed = 1u;
         return PROS_NVME_EIO;
     }
     q->depth = depth;
@@ -137,9 +138,12 @@ static int nvme_queue_allocate(struct pros_nvme_controller *c,
     q->phase = 1u;
     if (nvme_sync_device(&q->submission, PROS_DMA_TO_DEVICE) != PROS_NVME_OK ||
         nvme_sync_device(&q->completion, PROS_DMA_FROM_DEVICE) != PROS_NVME_OK) {
-        (void)nvme_dma_release(c, &q->completion);
-        (void)nvme_dma_release(c, &q->submission);
-        *q = (struct pros_nvme_queue){0};
+        int completion_rc = nvme_dma_release(c, &q->completion);
+        int submission_rc = nvme_dma_release(c, &q->submission);
+        if (completion_rc != PROS_NVME_OK || submission_rc != PROS_NVME_OK)
+            c->failed = 1u;
+        else
+            *q = (struct pros_nvme_queue){0};
         return PROS_NVME_EIO;
     }
     return PROS_NVME_OK;
@@ -341,30 +345,42 @@ static int nvme_controller_quiesce(struct pros_nvme_controller *c)
     (void)nvme_hw_read32(bar, NVME_REG_CSTS);
     return PROS_NVME_OK;
 }
-static void nvme_release_all(struct pros_nvme_controller *c)
+static int nvme_release_all(struct pros_nvme_controller *c)
 {
+    int rc = PROS_NVME_OK;
+    int registry_error = 0;
     for (uint32_t i = 0u; i < c->namespace_count; ++i) {
         if (c->namespaces[i].active) {
-            (void)block_device_unregister(&c->namespaces[i].block);
-            c->namespaces[i].active = 0u;
+            int unregister_rc = block_device_unregister(&c->namespaces[i].block);
+            if (unregister_rc == PROS_BLOCK_OK ||
+                unregister_rc == PROS_BLOCK_ENOENT)
+                c->namespaces[i].active = 0u;
+            else {
+                registry_error = 1;
+                rc = PROS_NVME_EIO;
+            }
         }
     }
-    (void)nvme_queue_release(c, &c->io);
-    (void)nvme_queue_release(c, &c->admin);
-    (void)nvme_dma_release(c, &c->failed_prp);
-    (void)nvme_dma_release(c, &c->failed_data);
-    (void)nvme_dma_release(c, &c->identify_list);
-    (void)nvme_dma_release(c, &c->identify_namespace);
-    (void)nvme_dma_release(c, &c->identify_controller);
-    c->namespace_count = 0u;
-    c->registered = 0u;
+    if (nvme_queue_release(c, &c->io) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_queue_release(c, &c->admin) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_dma_release(c, &c->failed_prp) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_dma_release(c, &c->failed_data) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_dma_release(c, &c->identify_list) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_dma_release(c, &c->identify_namespace) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (nvme_dma_release(c, &c->identify_controller) != PROS_NVME_OK) rc = PROS_NVME_EIO;
+    if (!registry_error) {
+        c->namespace_count = 0u;
+        c->registered = 0u;
+    }
+    if (rc != PROS_NVME_OK) c->failed = 1u;
+    return rc;
 }
 static void nvme_recover_failed_controller(struct pros_nvme_controller *c)
 {
     if (!c || !c->failed)
         return;
     if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
-        nvme_release_all(c);
+        (void)nvme_release_all(c);
         pci_unmap_mmio_bar(&c->bar);
         c->initialized = 0u;
     }
@@ -373,7 +389,7 @@ static int nvme_startup_fail(struct pros_nvme_controller *c, int error)
 {
     c->failed = 1u;
     if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
-        nvme_release_all(c);
+        (void)nvme_release_all(c);
         pci_unmap_mmio_bar(&c->bar);
         c->initialized = 0u;
     }
@@ -394,7 +410,7 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     int rc;
     if (!device || !c || !pros_nvme_is_controller(device))
         return PROS_NVME_EINVAL;
-    if (c->initialized) return PROS_NVME_ESTATE;
+    if (c->initialized || c->failed) return PROS_NVME_ESTATE;
     *c = (struct pros_nvme_controller){0};
     c->pci = *device;
     c->dma_device.device_id = ((uint64_t)device->bus << 24) |
@@ -499,10 +515,16 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
         nvme_dma_alloc_pinned(c, 4096u, &c->identify_controller) != PROS_NVME_OK ||
         nvme_dma_alloc_pinned(c, 4096u, &c->identify_namespace) != PROS_NVME_OK ||
         nvme_dma_alloc_pinned(c, 4096u, &c->identify_list) != PROS_NVME_OK) {
-        (void)nvme_queue_release(c, &c->admin);
-        (void)nvme_dma_release(c, &c->identify_list);
-        (void)nvme_dma_release(c, &c->identify_namespace);
-        (void)nvme_dma_release(c, &c->identify_controller);
+        int cleanup_failed = 0;
+        if (nvme_queue_release(c, &c->admin) != PROS_NVME_OK)
+            cleanup_failed = 1;
+        if (nvme_dma_release(c, &c->identify_list) != PROS_NVME_OK)
+            cleanup_failed = 1;
+        if (nvme_dma_release(c, &c->identify_namespace) != PROS_NVME_OK)
+            cleanup_failed = 1;
+        if (nvme_dma_release(c, &c->identify_controller) != PROS_NVME_OK)
+            cleanup_failed = 1;
+        if (cleanup_failed) c->failed = 1u;
         pci_unmap_mmio_bar(&c->bar);
         return PROS_NVME_EIO;
     }
@@ -514,7 +536,7 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     if (rc != PROS_PCI_OK) {
         nvme_hw_write64(mmio, NVME_REG_ASQ, 0u);
         nvme_hw_write64(mmio, NVME_REG_ACQ, 0u);
-        nvme_release_all(c);
+        (void)nvme_release_all(c);
         pci_unmap_mmio_bar(&c->bar);
         return PROS_NVME_EIO;
     }
@@ -522,8 +544,9 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     rc = nvme_wait_ready(c, 1u);
     if (rc != PROS_NVME_OK) {
         if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
-            nvme_release_all(c);
+            (void)nvme_release_all(c);
             pci_unmap_mmio_bar(&c->bar);
+            c->initialized = 0u;
         } else {
             c->failed = 1u;
         }
@@ -575,14 +598,14 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
         uint32_t blocks = remaining;
         uint64_t bytes_this, pages, prp2 = 0u, list_pages = 0u;
         uint32_t list_page_count = 0u;
-        int posted = 0, rc;
+        int rc;
         uint32_t max_blocks = c->max_transfer_bytes / ns->block.sector_size;
         if (max_blocks == 0u) max_blocks = 1u;
         if (blocks > max_blocks) blocks = max_blocks;
         if (blocks > 65536u) blocks = 65536u;
         bytes_this = (uint64_t)blocks * ns->block.sector_size;
         rc = nvme_dma_alloc_pinned(c, bytes_this, &data);
-        if (rc != PROS_NVME_OK) { rc = PROS_BLOCK_EIO; goto io_done; }
+        if (rc != PROS_NVME_OK) { rc = PROS_BLOCK_EIO; goto io_cleanup; }
         pages = data.page_count;
         if (pages > 2u) {
             if (pros_nvme_prp_list_page_count((uint32_t)pages, 4096u,
@@ -618,7 +641,6 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                 data.bus_address, prp2) != PROS_NVME_OK) {
             rc = PROS_BLOCK_EIO; goto io_cleanup;
         }
-        posted = 1;
         rc = nvme_submit(c, &c->io, &command);
         if (rc != PROS_NVME_OK) {
             if (c->failed) {
@@ -649,10 +671,24 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
         }
         rc = PROS_BLOCK_OK;
 io_cleanup:
-        if (data.physical_address && !(posted && c->failed))
-            (void)nvme_dma_release(c, &data);
-        if (prp.physical_address && !(posted && c->failed))
-            (void)nvme_dma_release(c, &prp);
+        if (data.physical_address && nvme_dma_release(c, &data) != PROS_NVME_OK) {
+            if (!c->failed_data.physical_address) {
+                c->failed_data = data;
+                data = (struct pros_dma_buffer){0};
+            }
+            c->failed = 1u;
+            rc = PROS_BLOCK_EIO;
+        }
+        if (prp.physical_address && nvme_dma_release(c, &prp) != PROS_NVME_OK) {
+            if (!c->failed_prp.physical_address) {
+                c->failed_prp = prp;
+                prp = (struct pros_dma_buffer){0};
+            }
+            c->failed = 1u;
+            rc = PROS_BLOCK_EIO;
+        }
+        if (c->failed && c->bar.virtual_address)
+            nvme_recover_failed_controller(c);
         if (rc != PROS_BLOCK_OK) break;
         remaining -= blocks;
         current_lba += blocks;
