@@ -311,6 +311,104 @@ static int validate_disk_layout(int fd, uint64_t *image_sectors_out)
     return 0;
 }
 
+/*
+ * Count currently free data blocks from the mounted volume's validated
+ * allocation bitmap. This is a read-only preflight: it prevents an image that
+ * cannot fit from creating a partially written staging inode on the target.
+ */
+static int count_free_data_blocks(struct pros_prosenjitfs *fs,
+                                  uint64_t *free_blocks_out)
+{
+    uint8_t bitmap[4096];
+    uint64_t bits_per_block;
+    uint64_t cached_bitmap = UINT64_MAX;
+    uint64_t free_blocks = 0u;
+
+    if (!fs || !free_blocks_out || !fs->mount.active ||
+        !fs->mount.device || fs->sb.block_size < 512u ||
+        fs->sb.block_size > sizeof(bitmap) ||
+        (fs->sb.block_size & (fs->sb.block_size - 1u)) != 0u ||
+        fs->mount.device->sector_size != fs->sb.block_size ||
+        fs->sb.data_start >= fs->sb.total_blocks)
+        return PROS_VFS_EINVAL;
+
+    bits_per_block = (uint64_t)fs->sb.block_size * 8u;
+    for (uint64_t block = fs->sb.data_start;
+         block < fs->sb.total_blocks; ++block) {
+        uint64_t bitmap_index = block / bits_per_block;
+        if (bitmap_index >= fs->sb.block_bitmap_blocks ||
+            fs->sb.block_bitmap_start > UINT64_MAX - bitmap_index)
+            return PROS_VFS_ECORRUPT;
+        if (bitmap_index != cached_bitmap) {
+            uint64_t bitmap_lba = fs->sb.block_bitmap_start + bitmap_index;
+            if (block_device_read(fs->mount.device, bitmap_lba, 1u,
+                                  bitmap) != PROS_BLOCK_OK)
+                return PROS_VFS_EIO;
+            cached_bitmap = bitmap_index;
+        }
+        uint64_t bit = block % bits_per_block;
+        if ((bitmap[bit >> 3] & (uint8_t)(1u << (bit & 7u))) == 0u) {
+            if (free_blocks == UINT64_MAX)
+                return PROS_VFS_EOVERFLOW;
+            ++free_blocks;
+        }
+    }
+
+    *free_blocks_out = free_blocks;
+    return PROS_VFS_OK;
+}
+
+/*
+ * Every new non-empty file needs payload blocks, a directory-entry block and
+ * at least one extent-metadata block. Keep four additional free blocks as a
+ * conservative margin for namespace/extent metadata. Refuse before the first
+ * filesystem mutation if the current volume cannot satisfy that lower bound.
+ */
+static int preflight_install_capacity(struct pros_prosenjitfs *fs,
+                                      uint64_t image_length,
+                                      uint64_t manifest_length,
+                                      int need_image,
+                                      int need_manifest)
+{
+    uint64_t free_blocks = 0u;
+    uint64_t required_blocks = 4u;
+    uint64_t block_size;
+    int rc;
+
+    if (!fs || (!need_image && !need_manifest))
+        return PROS_VFS_OK;
+    block_size = fs->sb.block_size;
+    if (block_size == 0u)
+        return PROS_VFS_ECORRUPT;
+
+    if (need_image) {
+        uint64_t image_blocks = image_length / block_size +
+            ((image_length % block_size) != 0u ? 1u : 0u);
+        if (image_blocks > UINT64_MAX - required_blocks - 2u)
+            return PROS_VFS_EOVERFLOW;
+        required_blocks += image_blocks + 2u;
+    }
+    if (need_manifest) {
+        uint64_t manifest_blocks = manifest_length / block_size +
+            ((manifest_length % block_size) != 0u ? 1u : 0u);
+        if (manifest_blocks > UINT64_MAX - required_blocks - 2u)
+            return PROS_VFS_EOVERFLOW;
+        required_blocks += manifest_blocks + 2u;
+    }
+
+    rc = count_free_data_blocks(fs, &free_blocks);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (free_blocks < required_blocks) {
+        fprintf(stderr,
+                "refusing install: insufficient free ProsenjitFS blocks "
+                "(need=%" PRIu64 ", available=%" PRIu64 ")\n",
+                required_blocks, free_blocks);
+        return PROS_VFS_ENOSPC;
+    }
+    return PROS_VFS_OK;
+}
+
 static int path_state(struct pros_prosenjitfs *fs, const char *path,
                       int *exists_out, enum pros_vfs_node_type *type_out)
 {
@@ -477,31 +575,45 @@ static int install_files(struct pros_prosenjitfs *fs,
             return PROS_VFS_EEXIST;
     }
 
-    rc = path_state(fs, INIT_STAGING_PATH, &temp_init, &type);
-    if (rc != PROS_VFS_OK)
-        return rc;
-    if (temp_init) {
-        if (type != PROS_VFS_NODE_FILE ||
-            verify_vfs_file(fs, INIT_STAGING_PATH, image,
-                            image_length) != PROS_VFS_OK)
+    {
+        enum pros_vfs_node_type init_stage_type = PROS_VFS_NODE_UNKNOWN;
+        enum pros_vfs_node_type manifest_stage_type = PROS_VFS_NODE_UNKNOWN;
+
+        rc = path_state(fs, INIT_STAGING_PATH, &temp_init,
+                        &init_stage_type);
+        if (rc != PROS_VFS_OK)
+            return rc;
+        rc = path_state(fs, MANIFEST_STAGING_PATH, &temp_manifest,
+                        &manifest_stage_type);
+        if (rc != PROS_VFS_OK)
+            return rc;
+
+        if (temp_init &&
+            (init_stage_type != PROS_VFS_NODE_FILE ||
+             verify_vfs_file(fs, INIT_STAGING_PATH, image,
+                             image_length) != PROS_VFS_OK))
             return PROS_VFS_EEXIST;
-    } else {
+        if (temp_manifest &&
+            (manifest_stage_type != PROS_VFS_NODE_FILE ||
+             verify_vfs_file(fs, MANIFEST_STAGING_PATH, manifest,
+                             PROS_INIT_MANIFEST_BYTES) != PROS_VFS_OK))
+            return PROS_VFS_EEXIST;
+
+        rc = preflight_install_capacity(
+            fs, image_length, PROS_INIT_MANIFEST_BYTES,
+            !temp_init, !final_manifest && !temp_manifest);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+
+    if (!temp_init) {
         rc = create_and_verify_vfs_file(fs, INIT_STAGING_PATH,
                                         image, image_length);
         if (rc != PROS_VFS_OK)
             return rc;
         temp_init = 1;
     }
-
-    rc = path_state(fs, MANIFEST_STAGING_PATH, &temp_manifest, &type);
-    if (rc != PROS_VFS_OK)
-        return rc;
-    if (temp_manifest) {
-        if (type != PROS_VFS_NODE_FILE ||
-            verify_vfs_file(fs, MANIFEST_STAGING_PATH, manifest,
-                            PROS_INIT_MANIFEST_BYTES) != PROS_VFS_OK)
-            return PROS_VFS_EEXIST;
-    } else if (!final_manifest) {
+    if (!temp_manifest && !final_manifest) {
         rc = create_and_verify_vfs_file(fs, MANIFEST_STAGING_PATH,
                                         manifest,
                                         PROS_INIT_MANIFEST_BYTES);
@@ -585,17 +697,38 @@ int main(int argc, char **argv)
         goto out;
     }
 
-    if (pros_init_manifest_parse(manifest_data, manifest_length,
-                                 &parsed_manifest) != PROS_INIT_MANIFEST_OK ||
-        parsed_manifest.abi_major != PROS_INIT_ABI_MAJOR ||
-        parsed_manifest.abi_minor > PROS_INIT_ABI_MINOR ||
-        !pros_init_manifest_matches_image(&parsed_manifest, image,
-                                          image_length) ||
-        pros_init_manifest_verify(&parsed_manifest, image,
-                                  image_length) != PROS_INIT_MANIFEST_OK) {
-        fprintf(stderr,
-                "refusing input: INIT_IMAGE digest, signer policy, release floor or Ed25519 signature is invalid\n");
-        goto out;
+    {
+        int manifest_rc = pros_init_manifest_parse(
+            manifest_data, manifest_length, &parsed_manifest);
+        if (manifest_rc != PROS_INIT_MANIFEST_OK) {
+            fprintf(stderr,
+                    "refusing input: INIT_IMAGE manifest structure is invalid (%d)\\n",
+                    manifest_rc);
+            goto out;
+        }
+        if (parsed_manifest.abi_major != PROS_INIT_ABI_MAJOR ||
+            parsed_manifest.abi_minor > PROS_INIT_ABI_MINOR) {
+            fprintf(stderr,
+                    "refusing input: INIT_IMAGE ABI is unsupported\\n");
+            goto out;
+        }
+        if (!pros_init_manifest_matches_image(&parsed_manifest, image,
+                                              image_length)) {
+            fprintf(stderr,
+                    "refusing input: INIT_IMAGE image digest mismatch\\n");
+            goto out;
+        }
+        manifest_rc = pros_init_manifest_verify(&parsed_manifest, image,
+                                                image_length);
+        if (manifest_rc != PROS_INIT_MANIFEST_OK) {
+            if (manifest_rc == PROS_INIT_MANIFEST_ESIGNATURE)
+                fprintf(stderr, "Ed25519 signature is invalid\\n");
+            else
+                fprintf(stderr,
+                        "refusing input: INIT_IMAGE authentication failed (%d)\\n",
+                        manifest_rc);
+            goto out;
+        }
     }
 
     if (lstat(argv[1], &disk_path_st) != 0 ||
