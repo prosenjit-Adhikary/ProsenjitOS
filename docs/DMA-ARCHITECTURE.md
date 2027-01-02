@@ -185,3 +185,22 @@ The public `pros_xhci_controller_shutdown()` entry point composes the
 quiescence proof and resource release. It is safe to retry after a release
 failure: a completed proof is retained while any remaining DMA owner stays
 pinned, and the retry skips controller restart/reset and resumes release.
+
+## xHCI quiescence proof regression coverage
+
+The in-kernel xHCI self-test runs the same internal quiescence transaction
+through narrow injected halt/reset and PCI operations. It verifies that MSC
+admission is closed and drained before the event-path lock is held across
+halt/HCRST, PCI bus-master disable, command-register readback, and the final
+RUN/HCHalted check. Fault injection covers halt timeout, HCRST timeout,
+controller-not-ready timeout, PCI disable failure, PCI readback failure,
+bus mastering remaining enabled, RUN remaining set, and HCHalted clearing.
+Every failed proof must leave all published controller/device DMA allocations
+pinned.
+
+The shutdown regression also fails one DMA free after earlier slot buffers
+have been released, verifies that the completed hardware proof is retained,
+and retries shutdown. The retry must free only the remaining allocations
+without repeating halt/reset or PCI operations. This is deterministic
+software/fault-injection evidence; it is not physical-controller or
+power-interruption certification.
