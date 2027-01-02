@@ -179,6 +179,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/init_manifest_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
 python3 "$ROOT/tests/test_create_application_manifest.py"
+python3 "$ROOT/scripts/test_process_spawn_cleanup_contract.py"
 python3 "$ROOT/tests/test_init_trust_anchor.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
