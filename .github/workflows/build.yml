@@ -445,12 +445,20 @@ jobs:
             echo "::error::QEMU NVMe fixture was not discovered by the PCI inventory."
             exit 1
           fi
-          if ! grep -Fq "ProsenjitOS: NVMe read-only controller probes passed; controllers = 0x0000000000000001" build/qemu-serial.log; then
-            echo "::error::QEMU NVMe fixture did not pass live BAR0/CAP/VS/CSTS admission."
-            grep -F "NVMe PCI controller read-only probe rejected" build/qemu-serial.log || true
+          if ! grep -Fq "ProsenjitOS: NVMe PCI candidates=0x0000000000000001; live controllers=0x0000000000000001" build/qemu-serial.log; then
+            echo "::error::QEMU NVMe controller did not complete Admin Queue initialization and Identify."
+            grep -F "NVMe controller initialization failed" build/qemu-serial.log || true
             exit 1
           fi
-          echo "QEMU NVMe PCI/BAR0/CAP/VS/CSTS read-only controller probe passed."
+          if ! grep -Fq "ProsenjitOS: NVMe admin identify + I/O queues + namespace block registration passed" build/qemu-serial.log; then
+            echo "::error::QEMU NVMe I/O queue or block-device registration did not complete."
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: NVMe namespace write/read/flush/restore acceptance passed" build/qemu-serial.log; then
+            echo "::error::QEMU NVMe namespace read/write/flush validation did not pass."
+            exit 1
+          fi
+          echo "QEMU NVMe Admin/Identify/I/O queues/block registration/read-write-flush acceptance passed."
           if (( qemu_status != 0 && qemu_status != 124 )); then
             echo "::error::QEMU exited with unexpected status: $qemu_status"
             exit "$qemu_status"
