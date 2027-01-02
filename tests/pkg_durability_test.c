@@ -241,8 +241,9 @@ int main(int argc, char **argv)
 {
     static struct pros_pkg_key key;
     static struct pros_pkg_policy policy = { &key, 1, 0 };
-    static const struct pros_pkg_fs ops = { &context, v_read, v_write, v_mkdir,
-                                            v_remove, v_sync, v_lock, v_unlock };
+    static const struct pros_pkg_fs ops = { .ctx=&context, .read=v_read,
+        .write=v_write, .mkdir=v_mkdir, .remove=v_remove, .sync=v_sync,
+        .lock=v_lock, .unlock=v_unlock };
     static const int before[4] = { 0, 1, 2, 1 }, after[4] = { 1, 2, 1, 0 };
     char path[512];
     long total = 0, failures = 0, success_fail = 0;
