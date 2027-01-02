@@ -1374,6 +1374,204 @@ int pros_ata_pio_probe(struct pros_ata_pio *ata)
     return pros_ata_pio_probe_legacy(ata, ATA_PRIMARY_BASE, 0u);
 }
 
+
+struct ata_pci_discovery_test_context {
+    const struct pros_pci_device *inventory;
+    uint32_t inventory_count;
+    uint8_t present_mask;
+    uint8_t fail_io_decode;
+    uint32_t probe_calls;
+    uint32_t bar_calls;
+    volatile uint32_t *first_primary_lock;
+    uint8_t lock_mismatch;
+};
+
+static int ata_pci_test_read_config(void *context, uint8_t bus, uint8_t slot,
+                                    uint8_t function, uint8_t offset,
+                                    uint32_t *value)
+{
+    struct ata_pci_discovery_test_context *test = context;
+    if (!test || !value)
+        return PROS_ATA_EINVAL;
+    for (uint32_t i = 0u; i < test->inventory_count; ++i) {
+        const struct pros_pci_device *d = &test->inventory[i];
+        if (d->bus != bus || d->slot != slot || d->function != function)
+            continue;
+        if (offset == 0x00u) {
+            *value = (uint32_t)d->vendor_id |
+                     ((uint32_t)d->device_id << 16);
+            return PROS_ATA_OK;
+        }
+        if (offset == 0x08u) {
+            *value = ((uint32_t)d->class_code << 24) |
+                     ((uint32_t)d->subclass << 16) |
+                     ((uint32_t)d->prog_if << 8);
+            return PROS_ATA_OK;
+        }
+    }
+    return PROS_ATA_ENODEV;
+}
+
+static int ata_pci_test_read_bar(void *context,
+                                 const struct pros_pci_device *device,
+                                 uint8_t bar_index,
+                                 struct pros_pci_bar_assignment *assignment)
+{
+    struct ata_pci_discovery_test_context *test = context;
+    if (!test || !device || !assignment)
+        return PROS_ATA_EINVAL;
+    ++test->bar_calls;
+    if (bar_index > 1u)
+        return PROS_ATA_ENOTSUP;
+    assignment->base = bar_index == 0u ? 0xC000u : 0xC008u;
+    assignment->command = test->fail_io_decode ? 0u : 1u;
+    assignment->vendor_id = device->vendor_id;
+    assignment->device_id = device->device_id;
+    assignment->bus = device->bus;
+    assignment->slot = device->slot;
+    assignment->function = device->function;
+    assignment->bar_index = bar_index;
+    assignment->is_io = 1u;
+    return PROS_ATA_OK;
+}
+
+static int ata_pci_test_block_read(struct pros_block_device *device,
+                                   uint64_t lba, uint32_t count, void *buffer)
+{
+    (void)device; (void)lba; (void)count; (void)buffer;
+    return PROS_BLOCK_EIO;
+}
+
+static int ata_pci_test_block_write(struct pros_block_device *device,
+                                    uint64_t lba, uint32_t count,
+                                    const void *buffer)
+{
+    (void)device; (void)lba; (void)count; (void)buffer;
+    return PROS_BLOCK_EIO;
+}
+
+static int ata_pci_test_probe(void *context, struct pros_ata_pio *ata,
+                              uint16_t command_port, uint16_t control_port,
+                              uint8_t drive)
+{
+    struct ata_pci_discovery_test_context *test = context;
+    ++test->probe_calls;
+    if (command_port == 0xC000u) {
+        if (control_port != 0xC00Au)
+            return PROS_ATA_EIO;
+        if (!test->first_primary_lock)
+            test->first_primary_lock = ata->channel_lock;
+        else if (test->first_primary_lock != ata->channel_lock)
+            test->lock_mismatch = 1u;
+    }
+    if (test->present_mask & (uint8_t)(1u << drive)) {
+        if (block_device_init(&ata->block, 512u, 1024u,
+                              ata_pci_test_block_read,
+                              ata_pci_test_block_write, ata) != PROS_BLOCK_OK)
+            return PROS_ATA_EIO;
+        return PROS_ATA_OK;
+    }
+    return PROS_ATA_ENODEV;
+}
+
+static int ata_pci_discovery_selftest(void)
+{
+    struct pros_pci_device one = {
+        .bus = 2u, .slot = 3u, .function = 1u,
+        .vendor_id = 0x1234u, .device_id = 0x5678u,
+        .class_code = PROS_PCI_IDE_CLASS,
+        .subclass = PROS_PCI_IDE_SUBCLASS, .prog_if = 0x81u,
+        .header_type = 0u
+    };
+    struct pros_pci_device duplicate[2] = {one, one};
+    struct pros_ata_pio devices[2] = {0};
+    struct pros_boot_v1_bios_edd_path_locator locator = {0};
+    struct pros_ata_pio *matched = 0;
+    struct ata_pci_discovery_test_context test = {0};
+    uint32_t found = 0u;
+    uint32_t registry_before = block_device_registry_count();
+
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.present_mask = 1u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_OK ||
+        found != 1u || test.bar_calls != 2u || test.probe_calls != 4u ||
+        test.lock_mismatch || devices[0].transport_bus != 2u ||
+        devices[0].transport_slot != 3u ||
+        devices[0].transport_function != 1u ||
+        devices[0].transport_channel != 0u ||
+        devices[0].transport_device != 0u ||
+        devices[0].block.private_data != &devices[0] ||
+        block_device_registry_count() != registry_before + 1u)
+        return PROS_ATA_EIO;
+
+    locator.host_bus[0] = 'P'; locator.host_bus[1] = 'C';
+    locator.host_bus[2] = 'I';
+    locator.interface_type[0] = 'A'; locator.interface_type[1] = 'T';
+    locator.interface_type[2] = 'A';
+    locator.interface_path[0] = 2u; locator.interface_path[1] = 3u;
+    locator.interface_path[2] = 1u; locator.interface_path[3] = 0u;
+    locator.device_path[0] = 0u;
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, found,
+                                           &matched) != PROS_ATA_OK ||
+        matched != &devices[0] ||
+        block_device_unregister(&devices[0].block) != PROS_BLOCK_OK)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+    if (block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+
+    /* Two compatibility controllers cannot both own the same legacy ports. */
+    duplicate[1].slot = 4u;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = duplicate;
+    test.inventory_count = 2u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            duplicate, 2u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_EIO ||
+        found != 0u || test.probe_calls != 0u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* A later unit that exceeds capacity rolls back the earlier registration. */
+    one.prog_if = 0x80u;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.present_mask = 3u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 1u, &found) != PROS_ATA_EIO ||
+        found != 0u || block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* Disabled native I/O decode must reject before any ATA port probe. */
+    one.prog_if = 0x81u;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.fail_io_decode = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_ENOTSUP ||
+        found != 0u || test.probe_calls != 0u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_selftest(void)
 {
     uint16_t ctrl_base = 0u;
@@ -1416,6 +1614,8 @@ int pros_ata_pio_selftest(void)
         ata_status_poll_fault_sweep_selftest() != PROS_ATA_OK)
         return PROS_ATA_EIO;
     if (ata_edd3_identity_selftest() != PROS_ATA_OK)
+        return PROS_ATA_EIO;
+    if (ata_pci_discovery_selftest() != PROS_ATA_OK)
         return PROS_ATA_EIO;
 
     /* FS-11: terminal per-sector status classification. */
