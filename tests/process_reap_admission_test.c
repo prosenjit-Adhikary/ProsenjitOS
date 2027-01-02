@@ -793,6 +793,8 @@ int main(void)
             process_exec_state(&child_exec) != PROS_EXEC_AUTHORIZED ||
             process_exec_user_claim(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_PUBLISHING ||
+            process_thread_attach_begin(&child_exec) == 0 ||
+            process_set_state(&child_exec, PROS_PROCESS_DEAD) == 0 ||
             exercise_user_attach_gate(&child_exec) != 0 ||
             process_exec_user_finish(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_SPENT ||
