@@ -1110,7 +1110,7 @@ ipc_receive_retry:
                 syscall_serial_hex64(tx_stage);
                 syscall_serial_write("; TX count=");
                 syscall_serial_hex64(tx_count);
-                syscall_serial_write("\\n");
+                syscall_serial_write("\n");
             }
             (void)object_release(&process->object);
             registers[0] = rc == PROS_VFS_OK
