@@ -80,6 +80,13 @@ static int nvme_dma_release(struct pros_nvme_controller *c,
     rc = pros_dma_free(b);
     return rc == PROS_DMA_OK ? PROS_NVME_OK : PROS_NVME_EIO;
 }
+#ifdef PROS_NVME_HOST_TEST
+int pros_nvme_test_dma_release(struct pros_nvme_controller *c,
+                               struct pros_dma_buffer *b)
+{
+    return nvme_dma_release(c, b);
+}
+#endif
 static int nvme_sync_device(struct pros_dma_buffer *b,
                             enum pros_dma_direction direction)
 {
