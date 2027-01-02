@@ -569,6 +569,46 @@ jobs:
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
           require_log "ProsenjitOS: APIC MSR access/fault-containment self-test passed"
 
+          echo "Boot-testing a standalone xHCI USB HID keyboard."
+          set +e
+          timeout -k 2s 30s qemu-system-x86_64 \
+            -m 1536M \
+            -smp 2 \
+            -boot order=d \
+            -cdrom build/prosenjitOS.iso \
+            -device qemu-xhci,id=usb \
+            -device usb-kbd,bus=usb.0 \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d int,guest_errors \
+            -D build/qemu-usb-hid-debug.log 2>&1 | tee build/qemu-usb-hid-serial.log
+          hid_pipeline_status=( "${PIPESTATUS[@]}" )
+          hid_qemu_status=${hid_pipeline_status[0]:-1}
+          hid_tee_status=${hid_pipeline_status[1]:-1}
+          set -e
+
+          if (( hid_qemu_status != 0 && hid_qemu_status != 124 )); then
+            echo "::error::USB HID QEMU exited with unexpected status: $hid_qemu_status"
+            exit "$hid_qemu_status"
+          fi
+          if (( hid_tee_status != 0 )) || [[ ! -s build/qemu-usb-hid-serial.log ]]; then
+            echo "::error::USB HID QEMU serial log is missing or tee failed"
+            exit 1
+          fi
+          for marker in \
+            "ProsenjitOS: xHCI boot HID interrupt-IN input online; interface =" \
+            "ProsenjitOS: xHCI boot HID first interrupt-IN report passed"; do
+            if ! grep -Fq "$marker" build/qemu-usb-hid-serial.log; then
+              echo "::error::Missing live USB HID QEMU milestone: $marker"
+              tail -n 160 build/qemu-usb-hid-serial.log || true
+              exit 1
+            fi
+          done
+          echo "ProsenjitOS: QEMU USB boot-keyboard interrupt-IN smoke test passed"
+
+
           # Reboot the same ISO with CPUID.APIC disabled. The kernel must take
           # the fail-closed RDMSR path and recover the exact #GP without APIC.
           set +e
