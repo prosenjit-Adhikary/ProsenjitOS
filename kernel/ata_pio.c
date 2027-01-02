@@ -1043,7 +1043,7 @@ int pros_ata_pio_discover_pci_with_ops(
     for (uint32_t i = 0u; i < inventory_count; ++i) {
         const struct pros_pci_device *candidate = &inventory[i];
         struct ata_pci_channel_plan *plan;
-        uint32_t id_word = 0u, class_word = 0u;
+        uint32_t id_word = 0u, class_word = 0u, command_word = 0u;
         if (candidate->class_code != PROS_PCI_IDE_CLASS ||
             candidate->subclass != PROS_PCI_IDE_SUBCLASS)
             continue;
@@ -1072,6 +1072,18 @@ int pros_ata_pio_discover_pci_with_ops(
             (uint8_t)(class_word >> 16) != candidate->subclass ||
             (uint8_t)(class_word >> 8) != candidate->prog_if) {
             rc = PROS_ATA_EIO;
+            goto rollback;
+        }
+        if (read_config32(config_context, candidate->bus, candidate->slot,
+                          candidate->function, 0x04u, &command_word) !=
+                PROS_ATA_OK) {
+            rc = PROS_ATA_EIO;
+            goto rollback;
+        }
+        if (((uint16_t)command_word & 0x0001u) == 0u) {
+            /* Neither compatibility nor native task-file I/O is admitted
+             * unless the firmware already enabled PCI I/O-space decoding. */
+            rc = PROS_ATA_ENOTSUP;
             goto rollback;
         }
         plan = &plans[controller_count];
@@ -1149,8 +1161,20 @@ int pros_ata_pio_discover_pci_with_ops(
     for (uint32_t p = 0u; p < controller_count; ++p) {
         for (uint8_t channel = 0u; channel < 2u; ++channel) {
             const struct pros_pci_ide_channel_resources *resources;
+            uint32_t command_word = 0u;
             if (!plans[p].active[channel])
                 continue;
+            if (read_config32(config_context, plans[p].device.bus,
+                              plans[p].device.slot,
+                              plans[p].device.function, 0x04u,
+                              &command_word) != PROS_ATA_OK) {
+                rc = PROS_ATA_EIO;
+                goto rollback;
+            }
+            if (((uint16_t)command_word & 0x0001u) == 0u) {
+                rc = PROS_ATA_ENOTSUP;
+                goto rollback;
+            }
             resources = &plans[p].channel[channel];
             for (uint8_t drive = 0u; drive < 2u; ++drive) {
                 struct pros_ata_pio candidate = {0};
@@ -1410,6 +1434,10 @@ static int ata_pci_test_read_config(void *context, uint8_t bus, uint8_t slot,
                      ((uint32_t)d->device_id << 16);
             return PROS_ATA_OK;
         }
+        if (offset == 0x04u) {
+            *value = test->fail_io_decode ? 0u : 1u;
+            return PROS_ATA_OK;
+        }
         if (offset == 0x08u) {
             *value = ((uint32_t)d->class_code << 24) |
                      ((uint32_t)d->subclass << 16) |
@@ -1576,7 +1604,24 @@ static int ata_pci_discovery_selftest(void)
             &one, 1u, ata_pci_test_read_config, &test,
             ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
             devices, 2u, &found) != PROS_ATA_ENOTSUP ||
-        found != 0u || test.probe_calls != 0u ||
+        found != 0u || test.probe_calls != 0u || test.bar_calls != 0u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* Compatibility-mode fixed ports are also forbidden when PCI I/O decode
+     * is disabled; do not issue even a legacy 0x1F0/0x3F6 probe. */
+    one.prog_if = 0x80u;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.fail_io_decode = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_ENOTSUP ||
+        found != 0u || test.probe_calls != 0u || test.bar_calls != 0u ||
         block_device_registry_count() != registry_before)
         return PROS_ATA_EIO;
     __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
