@@ -1,6 +1,7 @@
 #ifndef PROSENJIT_NVME_H
 #define PROSENJIT_NVME_H
 #include <stdint.h>
+#include "pci.h"
 #define PROS_NVME_OK 0
 #define PROS_NVME_EINVAL -1
 #define PROS_NVME_EUNSUPPORTED -2
@@ -41,6 +42,20 @@ struct pros_nvme_prp_plan {
  uint32_t data_page_count, prp_list_entries;
  uint64_t transfer_bytes;
 };
+#define PROS_NVME_PCI_CLASS 0x01u
+#define PROS_NVME_PCI_SUBCLASS 0x08u
+#define PROS_NVME_PCI_PROGIF 0x02u
+#define PROS_NVME_MAX_CONTROLLERS 16u
+int pros_nvme_is_controller(const struct pros_pci_device *device);
+int pros_nvme_validate_live_identity(const struct pros_pci_device *device,
+                                     uint32_t live_id_word,
+                                     uint32_t live_class_word,
+                                     uint32_t live_header_word);
+int pros_nvme_discover(const struct pros_pci_device *inventory,
+                       uint32_t inventory_count,
+                       struct pros_pci_device *controllers,
+                       uint32_t controller_capacity,
+                       uint32_t *controller_count);
 int pros_nvme_decode_capabilities(uint64_t cap, struct pros_nvme_caps *out);
 int pros_nvme_validate_controller(const uint8_t identify[4096], const struct pros_nvme_caps *caps, struct pros_nvme_controller_info *out);
 int pros_nvme_validate_namespace(const uint8_t identify[4096], struct pros_nvme_namespace *out);
