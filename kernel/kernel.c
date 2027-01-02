@@ -150,6 +150,8 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
+static struct pros_apic_ioapic_probe boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
+static uint32_t boot_ioapic_probe_count;
 
 /*
  * Native Boot Protocol v1 lives in a reserved low-memory allocation (0x6000
@@ -631,6 +633,64 @@ static uint32_t kernel_current_xapic_id(void)
                       :
                       : "memory");
     return (ebx >> 24) & 0xFFu;
+}
+
+static int kernel_apic_probe_and_mask_ioapics(void)
+{
+    uint32_t redirection_counts[PROS_ACPI_MADT_MAX_IOAPICS] = {0u};
+    uint32_t probed = 0u;
+    int rc;
+
+    if (boot_acpi_madt.ioapic_count == 0u)
+        return PROS_APIC_ENOTFOUND;
+    if (boot_acpi_madt.ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS ||
+        boot_ioapic_probe_count != 0u)
+        return PROS_APIC_EINVAL;
+
+    rc = pros_apic_validate_madt_topology(&boot_acpi_madt,
+                                           boot_cpu_physical_bits);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    /* All discovery and programming remains BSP-only with maskable IRQs off. */
+    for (uint32_t i = 0u; i < boot_acpi_madt.ioapic_count; ++i) {
+        rc = pros_apic_probe_ioapic(&boot_acpi_madt.ioapics[i],
+                                    &boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK)
+            goto rollback;
+        redirection_counts[i] = boot_ioapic_probes[i].redirection_count;
+        ++probed;
+    }
+
+    rc = pros_apic_validate_ioapic_gsi_ranges(&boot_acpi_madt,
+                                               redirection_counts);
+    if (rc != PROS_APIC_OK)
+        goto rollback;
+
+    /* Keep every firmware route masked; vector/handler/EOI ownership is
+     * deliberately not enabled by this discovery milestone. */
+    for (uint32_t i = 0u; i < probed; ++i) {
+        rc = pros_apic_ioapic_mask_all(&boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK)
+            goto rollback;
+    }
+
+    boot_ioapic_probe_count = probed;
+    return PROS_APIC_OK;
+
+rollback:
+    /* Best effort: mask every controller already probed before dropping its
+     * mapping. A failed readback is still reported by the original rc. */
+    for (uint32_t i = 0u; i < probed; ++i)
+        (void)pros_apic_ioapic_mask_all(&boot_ioapic_probes[i]);
+    while (probed != 0u) {
+        --probed;
+        pros_apic_unmap_ioapic(&boot_ioapic_probes[probed]);
+    }
+    for (uint32_t i = 0u; i < PROS_ACPI_MADT_MAX_IOAPICS; ++i)
+        boot_ioapic_probes[i] = (struct pros_apic_ioapic_probe){0};
+    boot_ioapic_probe_count = 0u;
+    return rc;
 }
 
 static int kernel_cpu_prepare_ap_arch(void);
@@ -3731,6 +3791,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("/");
             serial_hex64(boot_lapic_probe.info.max_lvt_entry);
             serial_write("\n");
+            {
+                int ioapic_rc = kernel_apic_probe_and_mask_ioapics();
+                if (ioapic_rc == PROS_APIC_OK) {
+                    serial_write("ProsenjitOS: IOAPIC discovery, GSI ownership validation and masked-route readback passed; controllers=");
+                    serial_hex64(boot_ioapic_probe_count);
+                    serial_write("\n");
+                } else {
+                    serial_write("ProsenjitOS: IOAPIC admission failed; no OS route activated, PIC/PIT retained, rc=");
+                    serial_hex64((uint64_t)(int64_t)ioapic_rc);
+                    serial_write("\n");
+                }
+            }
         } else {
             serial_write("ProsenjitOS: LAPIC probe unavailable; retaining PIC/PIT scheduler clock, rc=");
             serial_hex64((uint64_t)(int64_t)lapic_rc);
