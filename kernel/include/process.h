@@ -63,8 +63,10 @@ struct pros_process {
     uint8_t quarantine_previous_state;
     /* Atomic one-shot native execution lifecycle; EMPTY is zero-init. */
     _Atomic uint8_t exec_state;
-    /* One-shot authority produced only by the signed init-image loader. */
-    uint8_t security_reserved[5];
+    /* Non-visible while a new child is being fully constructed and admitted. */
+    _Atomic uint8_t spawn_staged;
+    _Atomic uint8_t exit_work_queued;
+    uint8_t security_reserved[3];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -75,6 +77,8 @@ struct pros_process {
     struct pros_handle_table handles;
     struct pros_process *parent;
     struct pros_process *next;
+    /* Exclusive direct-child waiter; protected by process_registry_lock. */
+    struct pros_thread *waiter_thread;
 };
 
 int process_init(struct pros_process *process,
@@ -89,6 +93,22 @@ int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
+#define PROS_PROCESS_WAIT_BLOCKED 1
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out);
+void process_cancel_child_wait(struct pros_thread *thread);
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path,
+                       const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out, uint64_t *cleanup_token_out);
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token);
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code);
+int process_loader_worker_init(void);
+int process_request_user_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
 
 int process_create(struct pros_process *parent,
