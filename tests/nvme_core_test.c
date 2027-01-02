@@ -72,5 +72,14 @@ int main(void){
  T(pros_nvme_doorbell_offset(1,2,2,&off)==PROS_NVME_EINVAL);
  T(pros_nvme_doorbell_offset(0,1,15,&off)==PROS_NVME_OK&&off==0x1000u+4ULL*32768ULL);
  T(pros_nvme_doorbell_offset(0,1,16,&off)==PROS_NVME_EINVAL);
+ {uint64_t window=0u;
+  T(pros_nvme_register_window_size(0u,0x2000u,&window)==PROS_NVME_OK&&window==0x2000u);
+  T(pros_nvme_register_window_size(2u,0x2000u,&window)==PROS_NVME_OK&&window==0x2000u);
+  T(pros_nvme_register_window_size(9u,0x4000u,&window)==PROS_NVME_OK&&window==0x3000u);
+  T(pros_nvme_register_window_size(15u,0x80000u,&window)==PROS_NVME_OK&&window==0x62000u);
+  T(pros_nvme_register_window_size(15u,0x2000u,&window)==PROS_NVME_EOVERFLOW&&window==0u);
+  T(pros_nvme_register_window_size(0u,0x1000u,&window)==PROS_NVME_EOVERFLOW&&window==0u);
+  T(pros_nvme_register_window_size(0u,0x2000u,0)==PROS_NVME_EINVAL);
+ }
  puts("ProsenjitOS NVMe core tests passed");return 0;
 }
