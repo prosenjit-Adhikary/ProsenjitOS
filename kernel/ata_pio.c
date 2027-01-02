@@ -862,17 +862,44 @@ static int ata_edd3_bytes_zero(const uint8_t *bytes, uint32_t length)
     return 1;
 }
 
-static int ata_pci_require_io_decode_enabled(
+static int ata_pci_revalidate_controller(
     pros_ata_pci_config_read_fn read_config32, void *read_context,
     const struct pros_pci_device *device)
 {
-    uint32_t command_word = 0u;
+    uint32_t id_word = 0u, class_word = 0u;
+    uint32_t header_word = 0u, command_word = 0u;
+    uint8_t header_type;
+
     if (!read_config32 || !device)
         return PROS_ATA_EINVAL;
+    /*
+     * The inventory is only a locator snapshot. Re-read the full live BDF
+     * identity, class/programming interface, header type, and Command before
+     * every ATA task-file transaction. Never touch ports for a stale function.
+     */
     if (read_config32(read_context, device->bus, device->slot,
-                      device->function, 0x04u, &command_word) != PROS_ATA_OK ||
-        command_word == UINT32_MAX)
+                      device->function, 0x00u, &id_word) != PROS_ATA_OK ||
+        read_config32(read_context, device->bus, device->slot,
+                      device->function, 0x08u, &class_word) != PROS_ATA_OK ||
+        read_config32(read_context, device->bus, device->slot,
+                      device->function, 0x0Cu, &header_word) != PROS_ATA_OK ||
+        read_config32(read_context, device->bus, device->slot,
+                      device->function, 0x04u, &command_word) != PROS_ATA_OK)
         return PROS_ATA_EIO;
+
+    header_type = (uint8_t)((header_word >> 16) & 0x7Fu);
+    if (id_word == UINT32_MAX || (uint16_t)id_word == 0u ||
+        (uint16_t)id_word == 0xFFFFu ||
+        (uint16_t)id_word != device->vendor_id ||
+        (uint16_t)(id_word >> 16) != device->device_id ||
+        (uint8_t)(class_word >> 24) != device->class_code ||
+        (uint8_t)(class_word >> 16) != device->subclass ||
+        (uint8_t)(class_word >> 8) != device->prog_if ||
+        header_word == UINT32_MAX ||
+        header_type != (device->header_type & 0x7Fu) ||
+        header_type != 0u || command_word == UINT32_MAX)
+        return PROS_ATA_EIO;
+
     /* PCI Command bit 0 gates both native and fixed legacy IDE I/O decoding. */
     return (command_word & 0x0001u) != 0u
         ? PROS_ATA_OK : PROS_ATA_ENOTSUP;
@@ -978,7 +1005,7 @@ int pros_ata_pio_resolve_edd3_legacy(
         (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
         return PROS_ATA_ENOTSUP;
     {
-        int decode_rc = ata_pci_require_io_decode_enabled(
+        int decode_rc = ata_pci_revalidate_controller(
             read_config32, read_context, matched);
         if (decode_rc != PROS_ATA_OK)
             return decode_rc;
@@ -1096,7 +1123,7 @@ int pros_ata_pio_discover_pci_with_ops(
             goto rollback;
         }
         /* Compatibility-mode IDE channels still require PCI Command.I/O. */
-        rc = ata_pci_require_io_decode_enabled(read_config32,
+        rc = ata_pci_revalidate_controller(read_config32,
                                                config_context, candidate);
         if (rc != PROS_ATA_OK)
             goto rollback;
@@ -1181,7 +1208,7 @@ int pros_ata_pio_discover_pci_with_ops(
             for (uint8_t drive = 0u; drive < 2u; ++drive) {
                 struct pros_ata_pio candidate = {0};
                 /* Revalidate I/O decode before each unit's first port access. */
-                rc = ata_pci_require_io_decode_enabled(read_config32,
+                rc = ata_pci_revalidate_controller(read_config32,
                                                        config_context,
                                                        &plans[p].device);
                 if (rc != PROS_ATA_OK)
@@ -1435,7 +1462,13 @@ struct ata_pci_discovery_test_context {
     uint8_t fail_io_decode;
     uint8_t fail_command_io_decode;
     uint8_t revoke_command_io_after_initial_read;
+    uint8_t mutate_vendor_after_planning;
+    uint8_t mutate_class_after_planning;
+    uint8_t mutate_header_after_planning;
     uint32_t command_io_reads;
+    uint32_t vendor_reads;
+    uint32_t class_reads;
+    uint32_t header_reads;
     uint32_t probe_calls;
     uint32_t bar_calls;
     volatile uint32_t *first_primary_lock;
@@ -1461,14 +1494,30 @@ static int ata_pci_test_read_config(void *context, uint8_t bus, uint8_t slot,
             return PROS_ATA_OK;
         }
         if (offset == 0x00u) {
+            ++test->vendor_reads;
             *value = (uint32_t)d->vendor_id |
                      ((uint32_t)d->device_id << 16);
+            if (test->mutate_vendor_after_planning &&
+                test->vendor_reads > 2u)
+                *value ^= 1u;
             return PROS_ATA_OK;
         }
         if (offset == 0x08u) {
+            ++test->class_reads;
             *value = ((uint32_t)d->class_code << 24) |
                      ((uint32_t)d->subclass << 16) |
                      ((uint32_t)d->prog_if << 8);
+            if (test->mutate_class_after_planning &&
+                test->class_reads > 2u)
+                *value ^= 0x00000100u;
+            return PROS_ATA_OK;
+        }
+        if (offset == 0x0Cu) {
+            ++test->header_reads;
+            *value = (uint32_t)d->header_type << 16;
+            if (test->mutate_header_after_planning &&
+                test->header_reads > 1u)
+                *value = 0x00010000u;
             return PROS_ATA_OK;
         }
     }
@@ -1669,6 +1718,54 @@ static int ata_pci_discovery_selftest(void)
             ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
             devices, 2u, &found) != PROS_ATA_ENOTSUP ||
         found != 0u || test.probe_calls != 0u || test.bar_calls != 0u ||
+        test.command_io_reads != 2u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* A changed PCI vendor/device identity after planning blocks all port I/O. */
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.mutate_vendor_after_planning = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_EIO ||
+        found != 0u || test.probe_calls != 0u || test.vendor_reads != 3u ||
+        test.command_io_reads != 2u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* Class/subclass/ProgIF changes after planning also block port I/O. */
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.mutate_class_after_planning = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_EIO ||
+        found != 0u || test.probe_calls != 0u || test.class_reads != 3u ||
+        test.command_io_reads != 2u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* A header-type transition away from Type 0 is rejected before probing. */
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.mutate_header_after_planning = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_EIO ||
+        found != 0u || test.probe_calls != 0u || test.header_reads != 2u ||
         test.command_io_reads != 2u ||
         block_device_registry_count() != registry_before)
         return PROS_ATA_EIO;
