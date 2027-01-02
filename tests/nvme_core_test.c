@@ -80,6 +80,7 @@ int main(void){
   T(pros_nvme_register_window_size(15u,0x2000u,&window)==PROS_NVME_EOVERFLOW&&window==0u);
   T(pros_nvme_register_window_size(0u,0x1000u,&window)==PROS_NVME_EOVERFLOW&&window==0u);
   T(pros_nvme_register_window_size(0u,0x2000u,0)==PROS_NVME_EINVAL);
+  T(pros_nvme_register_window_size(16u,0x80000u,&window)==PROS_NVME_EINVAL&&window==0u);
  }
  puts("ProsenjitOS NVMe core tests passed");return 0;
 }
