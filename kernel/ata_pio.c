@@ -862,6 +862,22 @@ static int ata_edd3_bytes_zero(const uint8_t *bytes, uint32_t length)
     return 1;
 }
 
+static int ata_pci_require_io_decode_enabled(
+    pros_ata_pci_config_read_fn read_config32, void *read_context,
+    const struct pros_pci_device *device)
+{
+    uint32_t command_word = 0u;
+    if (!read_config32 || !device)
+        return PROS_ATA_EINVAL;
+    if (read_config32(read_context, device->bus, device->slot,
+                      device->function, 0x04u, &command_word) != PROS_ATA_OK ||
+        command_word == UINT32_MAX)
+        return PROS_ATA_EIO;
+    /* PCI Command bit 0 gates both native and fixed legacy IDE I/O decoding. */
+    return (command_word & 0x0001u) != 0u
+        ? PROS_ATA_OK : PROS_ATA_ENOTSUP;
+}
+
 int pros_ata_pio_resolve_edd3_legacy(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
     const struct pros_pci_device *inventory, uint32_t inventory_count,
@@ -912,8 +928,7 @@ int pros_ata_pio_resolve_edd3_legacy(
         !ata_edd3_bytes_zero(locator->interface_path + 4u, 4u) ||
         !ata_edd3_bytes_zero(locator->device_path + 1u, 7u))
         return PROS_ATA_EINVAL;
-    if (locator->interface_path[0] == 0xFFu ||
-        locator->interface_path[1] > 31u ||
+    if (locator->interface_path[1] > 31u ||
         locator->interface_path[2] > 7u)
         return PROS_ATA_EINVAL;
 
@@ -962,6 +977,12 @@ int pros_ata_pio_resolve_edd3_legacy(
     if ((live_prog_if & 0x70u) != 0u ||
         (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
         return PROS_ATA_ENOTSUP;
+    {
+        int decode_rc = ata_pci_require_io_decode_enabled(
+            read_config32, read_context, matched);
+        if (decode_rc != PROS_ATA_OK)
+            return decode_rc;
+    }
 
     resolved_io = channel == 0u ? ATA_PRIMARY_BASE : 0x170u;
     *io_base = resolved_io;
@@ -1074,6 +1095,11 @@ int pros_ata_pio_discover_pci_with_ops(
             rc = PROS_ATA_EIO;
             goto rollback;
         }
+        /* Compatibility-mode IDE channels still require PCI Command.I/O. */
+        rc = ata_pci_require_io_decode_enabled(read_config32,
+                                               config_context, candidate);
+        if (rc != PROS_ATA_OK)
+            goto rollback;
         plan = &plans[controller_count];
         plan->device = *candidate;
         plan->active[0] = plan->active[1] = 0u;
@@ -1147,6 +1173,11 @@ int pros_ata_pio_discover_pci_with_ops(
     }
 
     for (uint32_t p = 0u; p < controller_count; ++p) {
+        /* Revalidate immediately before the first task-file access. */
+        rc = ata_pci_require_io_decode_enabled(read_config32, config_context,
+                                               &plans[p].device);
+        if (rc != PROS_ATA_OK)
+            goto rollback;
         for (uint8_t channel = 0u; channel < 2u; ++channel) {
             const struct pros_pci_ide_channel_resources *resources;
             if (!plans[p].active[channel])
@@ -1401,6 +1432,9 @@ struct ata_pci_discovery_test_context {
     uint8_t present_mask;
     uint16_t present_command_port;
     uint8_t fail_io_decode;
+    uint8_t fail_command_io_decode;
+    uint8_t revoke_command_io_after_initial_read;
+    uint32_t command_io_reads;
     uint32_t probe_calls;
     uint32_t bar_calls;
     volatile uint32_t *first_primary_lock;
@@ -1418,6 +1452,13 @@ static int ata_pci_test_read_config(void *context, uint8_t bus, uint8_t slot,
         const struct pros_pci_device *d = &test->inventory[i];
         if (d->bus != bus || d->slot != slot || d->function != function)
             continue;
+        if (offset == 0x04u) {
+            ++test->command_io_reads;
+            *value = (test->fail_command_io_decode ||
+                      (test->revoke_command_io_after_initial_read &&
+                       test->command_io_reads > 1u)) ? 0u : 1u;
+            return PROS_ATA_OK;
+        }
         if (offset == 0x00u) {
             *value = (uint32_t)d->vendor_id |
                      ((uint32_t)d->device_id << 16);
@@ -1511,6 +1552,8 @@ static int ata_pci_discovery_selftest(void)
     struct pros_ata_pio *matched = 0;
     struct ata_pci_discovery_test_context test = {0};
     uint32_t found = 0u;
+    uint16_t resolved_io = 0u;
+    uint8_t resolved_drive = 0u;
     uint32_t registry_before = block_device_registry_count();
 
     test.inventory = &one;
@@ -1522,6 +1565,7 @@ static int ata_pci_discovery_selftest(void)
             ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
             devices, 2u, &found) != PROS_ATA_OK ||
         found != 1u || test.bar_calls != 2u || test.probe_calls != 4u ||
+        test.command_io_reads != 2u ||
         test.lock_mismatch || devices[0].transport_bus != 2u ||
         devices[0].transport_slot != 3u ||
         devices[0].transport_function != 1u ||
@@ -1595,6 +1639,74 @@ static int ata_pci_discovery_selftest(void)
         block_device_registry_count() != registry_before)
         return PROS_ATA_EIO;
     __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* Compatibility-mode controllers must already have PCI I/O decode enabled. */
+    one.prog_if = 0x80u;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.fail_command_io_decode = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_ENOTSUP ||
+        found != 0u || test.probe_calls != 0u || test.bar_calls != 0u ||
+        test.command_io_reads != 1u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* A decode bit cleared after planning must be caught before port I/O. */
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    test.revoke_command_io_after_initial_read = 1u;
+    found = 99u;
+    if (pros_ata_pio_discover_pci_with_ops(
+            &one, 1u, ata_pci_test_read_config, &test,
+            ata_pci_test_read_bar, &test, ata_pci_test_probe, &test,
+            devices, 2u, &found) != PROS_ATA_ENOTSUP ||
+        found != 0u || test.probe_calls != 0u || test.bar_calls != 0u ||
+        test.command_io_reads != 2u ||
+        block_device_registry_count() != registry_before)
+        return PROS_ATA_EIO;
+    __atomic_store_n(&ata_pci_discovery_complete, 0u, __ATOMIC_RELEASE);
+
+    /* The standalone PCI EDD3 resolver follows the same decode rule and
+     * accepts the full 8-bit bus-number range, including bus 0xFF. */
+    locator = (struct pros_boot_v1_bios_edd_path_locator){0};
+    locator.host_bus[0] = 'P'; locator.host_bus[1] = 'C';
+    locator.host_bus[2] = 'I';
+    locator.interface_type[0] = 'A'; locator.interface_type[1] = 'T';
+    locator.interface_type[2] = 'A';
+    locator.interface_path[0] = 0xFFu;
+    locator.interface_path[1] = one.slot;
+    locator.interface_path[2] = one.function;
+    locator.interface_path[3] = 1u;
+    locator.device_path[0] = 1u;
+    one.bus = 0xFFu;
+    test = (struct ata_pci_discovery_test_context){0};
+    test.inventory = &one;
+    test.inventory_count = 1u;
+    resolved_io = 0u;
+    resolved_drive = 0u;
+    if (pros_ata_pio_resolve_edd3_legacy(
+            &locator, &one, 1u, ata_pci_test_read_config, &test,
+            &resolved_io, &resolved_drive) != PROS_ATA_OK ||
+        resolved_io != 0x170u || resolved_drive != 1u ||
+        test.command_io_reads != 1u)
+        return PROS_ATA_EIO;
+
+    test.fail_command_io_decode = 1u;
+    resolved_io = 0xAAAAu;
+    resolved_drive = 0xFEu;
+    if (pros_ata_pio_resolve_edd3_legacy(
+            &locator, &one, 1u, ata_pci_test_read_config, &test,
+            &resolved_io, &resolved_drive) != PROS_ATA_ENOTSUP ||
+        resolved_io != 0xAAAAu || resolved_drive != 0xFEu ||
+        test.command_io_reads != 2u)
+        return PROS_ATA_EIO;
     return PROS_ATA_OK;
 }
 
