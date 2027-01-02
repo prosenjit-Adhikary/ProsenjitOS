@@ -6,8 +6,18 @@ static void p32(uint8_t*p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>
 static void p64(uint8_t*p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8u*i));}
 #define T(x) do{if(!(x)){fprintf(stderr,"NVMe test failed line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void){
- struct pros_nvme_caps c;struct pros_nvme_controller_info ci;struct pros_nvme_namespace n;struct pros_nvme_command cmd;struct pros_nvme_completion cqe;struct pros_nvme_prp_plan p;uint8_t id[4096],ctrl[4096];uint64_t off;
+ struct pros_nvme_caps c;struct pros_nvme_controller_info ci;struct pros_nvme_namespace n;struct pros_nvme_command cmd;struct pros_nvme_completion cqe;struct pros_nvme_prp_plan p;struct pros_pci_device inv[4],found[2];uint32_t found_count=99u;uint8_t id[4096],ctrl[4096];uint64_t off;
  uint64_t cap=63u|(1ULL<<16)|(3ULL<<17)|(10ULL<<24)|(2ULL<<32)|(1ULL<<36)|(1ULL<<37);
+ memset(inv,0,sizeof(inv));inv[0]=(struct pros_pci_device){.bus=0,.slot=1,.function=0,.vendor_id=0x8086,.device_id=0xF1A5,.class_code=1,.subclass=8,.prog_if=2,.header_type=0};
+ inv[1]=(struct pros_pci_device){.bus=0,.slot=2,.function=0,.vendor_id=0x1234,.device_id=0x5678,.class_code=1,.subclass=6,.prog_if=1,.header_type=0};
+ inv[2]=(struct pros_pci_device){.bus=2,.slot=3,.function=1,.vendor_id=0x144D,.device_id=0xA808,.class_code=1,.subclass=8,.prog_if=2,.header_type=0};
+ T(pros_nvme_is_controller(&inv[0])&&!pros_nvme_is_controller(&inv[1]));
+ T(pros_nvme_discover(inv,3u,found,2u,&found_count)==PROS_NVME_OK&&found_count==2u);
+ T(found[0].bus==0u&&found[1].bus==2u&&found[1].function==1u);
+ T(pros_nvme_discover(inv,3u,found,1u,&found_count)==PROS_NVME_EOVERFLOW&&found_count==0u);
+ T(pros_nvme_validate_live_identity(&inv[0],0xF1A58086u,0x01080200u,0u)==PROS_NVME_OK);
+ T(pros_nvme_validate_live_identity(&inv[0],0xF1A58086u,0x01060100u,0u)==PROS_NVME_EIO);
+ T(pros_nvme_validate_live_identity(&inv[0],0xF1A58086u,0x01080200u,0x00010000u)==PROS_NVME_EIO);
  T(pros_nvme_decode_capabilities(cap,&c)==0);T(c.max_queue_entries==63u&&c.timeout_500ms==10u);
  T(c.doorbell_stride_shift==2u&&c.min_page_shift==12u&&c.max_page_shift==12u);
  T(c.contiguous_queues_required&&c.subsystem_reset_supported&&c.arbitration_mechanisms==3u);
