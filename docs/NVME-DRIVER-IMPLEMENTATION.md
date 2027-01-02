@@ -7,7 +7,7 @@ currently provides:
 
 - CAP decoding for MQES, CQR, AMS, timeout, doorbell stride, NSSRS, CSS, BPS,
   MPSMIN and MPSMAX, with rejection of unsupported page-size ranges.
-- Namespace Identify geometry validation, including NSZE/NCAP/NUSE ordering,
+- Identify Controller validation for NVM command-set support, SQ/CQ entry sizes, namespace count, optional command flags, SGL support and MDTS-derived transfer limits.\n- Namespace Identify geometry validation, including NSZE/NCAP/NUSE ordering,
   zero-based LBA format selection, and logical-block-size decoding.
 - A checked PRP transfer-page planner for controller page sizes from 4 KiB to
   128 MiB, including unaligned PRP1 offsets and arithmetic-overflow rejection.
