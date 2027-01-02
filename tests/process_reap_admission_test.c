@@ -584,10 +584,12 @@ int main(void)
         atomic_store_explicit(&child_terminate_full.exec_state, PROS_EXEC_SPENT,
                               memory_order_release);
         queued = 0u;
-        while (process_test_exit_queue_push(&parent_process,
-                                            (int32_t)(1000u + queued)) == 0)
-            ++queued;
-        if (queued == 0u ||
+        for (; queued < 17u; ++queued) {
+            if (process_test_exit_queue_push(&parent_process,
+                    (int32_t)(1000u + queued)) != 0)
+                break;
+        }
+        if (queued != 16u ||
             process_terminate_child(&parent_process, 2012u, 77) == 0 ||
             __atomic_load_n(&child_terminate_full.exit_work_queued,
                             __ATOMIC_ACQUIRE) != 0u)
@@ -633,10 +635,12 @@ int main(void)
         host_current_thread = &failed_exit_thread;
         process_set_current(&child_user_exit_full);
         queued = 0u;
-        while (process_test_exit_queue_push(&parent_process,
-                                            (int32_t)(2000u + queued)) == 0)
-            ++queued;
-        if (queued == 0u ||
+        for (; queued < 17u; ++queued) {
+            if (process_test_exit_queue_push(&parent_process,
+                    (int32_t)(2000u + queued)) != 0)
+                break;
+        }
+        if (queued != 16u ||
             process_request_user_exit(&child_user_exit_full, 79) == 0 ||
             __atomic_load_n(&child_user_exit_full.exit_work_queued,
                             __ATOMIC_ACQUIRE) != 0u ||
