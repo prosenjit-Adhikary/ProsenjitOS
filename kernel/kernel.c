@@ -3161,6 +3161,7 @@ void user_mode_test_complete(void) {
         }
         serial_write("ProsenjitOS: CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed\n");
     }
+    serial_write("ProsenjitOS: CPL3 public PROCESS_SPAWN rejects unmapped request pointer; fail-closed boundary passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -3940,6 +3941,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+#ifdef PROSENJIT_TEST_BOOT
+    /* The embedded CPL3 harness explicitly tests the public SPAWN ABI. */
+    init_process.syscall_policy |=
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);
+#endif
     serial_write("ProsenjitOS: init process VFS baseline; address=");
     serial_hex64((uint64_t)(uintptr_t)&init_process);
     serial_write(" root_mount=");
@@ -5881,6 +5887,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
                            PROS_SECURITY_LIMITED) != 0) {
             serial_write("ProsenjitOS: ERROR could not create native init process\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (process_loader_worker_init() != 0) {
+            serial_write("ProsenjitOS: ERROR native process-exit worker initialization failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         init_rc = pros_init_start(&native_init_process,

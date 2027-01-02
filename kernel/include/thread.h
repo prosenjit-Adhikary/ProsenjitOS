@@ -27,6 +27,12 @@ enum pros_interrupt_frame_kind {
     PROS_INTERRUPT_FRAME_USER = 2,
 };
 
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_CHILD = 2,
+};
+
 struct pros_cpu_context {
     uint64_t r15, r14, r13, r12;
     uint64_t rbx, rbp;
@@ -81,6 +87,10 @@ struct pros_thread {
     struct pros_user_segment_state user_segments;
     /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
     uint64_t cpu_affinity_mask;
+    /* Deferred process-wait wake when an exit races syscall-frame publication. */
+    _Atomic uint8_t wait_wake_pending;
+    /* Distinguishes IPC channels from child-process wait targets. */
+    _Atomic uint32_t blocked_wait_kind;
 };
 
 _Static_assert(
@@ -126,6 +136,10 @@ struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
+/* Block the current thread without registering an IPC/object waiter. */
+int thread_block_current(void);
+/* Undo a pre-publication block while the current syscall is still executing. */
+int thread_unblock_current(void);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
 

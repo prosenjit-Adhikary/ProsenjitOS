@@ -12,9 +12,12 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "input.h"
+#include "heap.h"
+#include "../include/abi/process.h"
 
 extern int kernel_usb_hid_poll(void);
 #include "vfs.h"
+#include "prosenjitfs.h"
 #include "file_object.h"
 #include "directory_object.h"
 #include "../include/abi/syscall.h"
@@ -165,6 +168,152 @@ static int syscall_validate_entry_stack(
         cpu_frame[3] >= 0x0000800000000000ULL)
         return -7;
     return 0;
+}
+
+static int syscall_spawn_span_valid(uint32_t offset,
+                                      uint32_t bytes, uint32_t total)
+{
+    return offset >= sizeof(struct pros_process_spawn_request_v1) &&
+           offset <= total && bytes <= total - offset;
+}
+
+static int syscall_spawn_string_valid(const uint8_t *copy, uint32_t total,
+                                      uint32_t offset, uint32_t length,
+                                      uint32_t maximum, int nonempty)
+{
+    if (!copy || length > maximum || (nonempty && length == 0u) ||
+        !syscall_spawn_span_valid(offset, length + 1u, total) ||
+        copy[offset + length] != 0u)
+        return 0;
+    for (uint32_t i = 0u; i < length; ++i)
+        if (copy[offset + i] == 0u)
+            return 0;
+    return 1;
+}
+
+/* One bounded copy; all variable data are offsets into kernel-owned memory. */
+static int syscall_spawn_request(struct pros_process *process,
+                                 uint64_t user_request,
+                                 uint64_t *pid_out,
+                                 uint64_t *cleanup_out)
+{
+    struct pros_process_spawn_request_v1 header;
+    uint8_t *allocation = 0;
+    uint32_t total, vector_count, vector_bytes;
+    uintptr_t vector_address;
+    const char **argv;
+    const char **envp;
+    int rc = -1;
+
+    if (pid_out) *pid_out = 0u;
+    if (cleanup_out) *cleanup_out = 0u;
+    if (!process || !user_request || !pid_out || !cleanup_out ||
+        address_space_validate_user_range(&process->address_space,
+            user_request, sizeof(header), 0) != 0 ||
+        copy_from_user(&process->address_space, &header, user_request,
+                       sizeof(header)) != 0)
+        return -1;
+
+    total = header.size;
+    if (header.version != PROSENJIT_PROCESS_SPAWN_VERSION ||
+        total < sizeof(header) || total > PROSENJIT_PROCESS_SPAWN_REQUEST_MAX ||
+        header.image_path_length > PROS_VFS_PATH_MAX ||
+        header.manifest_path_length > PROS_VFS_PATH_MAX ||
+        header.flags != 0u || header.reserved != 0u ||
+        header.argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
+        header.envc > PROSENJIT_PROCESS_SPAWN_MAX_ENVS)
+        return -1;
+    if (!syscall_spawn_span_valid(header.image_path_offset,
+            header.image_path_length + 1u, total) ||
+        !syscall_spawn_span_valid(header.manifest_path_offset,
+            header.manifest_path_length + 1u, total) ||
+        (header.argc && !syscall_spawn_span_valid(header.argv_offsets_offset,
+            header.argc * (uint32_t)sizeof(uint32_t), total)) ||
+        (header.envc && !syscall_spawn_span_valid(header.envp_offsets_offset,
+            header.envc * (uint32_t)sizeof(uint32_t), total)) ||
+        (!header.argc && header.argv_offsets_offset != 0u) ||
+        (!header.envc && header.envp_offsets_offset != 0u))
+        return -1;
+
+    vector_count = header.argc + header.envc;
+    vector_bytes = vector_count * (uint32_t)sizeof(char *);
+    if ((uint64_t)total + 15u + vector_bytes > UINT32_MAX)
+        return -1;
+    allocation = (uint8_t *)kmalloc((uint64_t)total + 15u + vector_bytes);
+    if (!allocation)
+        return -2;
+    if (copy_from_user(&process->address_space, allocation, user_request,
+                       total) != 0)
+        goto out;
+
+    const struct pros_process_spawn_request_v1 *request =
+        (const struct pros_process_spawn_request_v1 *)allocation;
+    if (request->size != total ||
+        request->version != PROSENJIT_PROCESS_SPAWN_VERSION ||
+        request->flags != 0u || request->reserved != 0u ||
+        request->argc != header.argc || request->envc != header.envc ||
+        request->image_path_offset != header.image_path_offset ||
+        request->image_path_length != header.image_path_length ||
+        request->manifest_path_offset != header.manifest_path_offset ||
+        request->manifest_path_length != header.manifest_path_length ||
+        request->argv_offsets_offset != header.argv_offsets_offset ||
+        request->envp_offsets_offset != header.envp_offsets_offset ||
+        !syscall_spawn_string_valid(allocation, total,
+            request->image_path_offset, request->image_path_length,
+            PROS_VFS_PATH_MAX, 1) ||
+        !syscall_spawn_string_valid(allocation, total,
+            request->manifest_path_offset, request->manifest_path_length,
+            PROS_VFS_PATH_MAX, 1))
+        goto out;
+
+    vector_address = ((uintptr_t)(allocation + total) + 7u) &
+                     ~(uintptr_t)7u;
+    argv = (const char **)vector_address;
+    envp = argv + request->argc;
+    for (uint32_t i = 0u; i < request->argc; ++i) {
+        uint32_t offset = 0u;
+        uint32_t pos = request->argv_offsets_offset +
+                       i * (uint32_t)sizeof(uint32_t);
+        if (!syscall_spawn_span_valid(pos, sizeof(uint32_t), total))
+            goto out;
+        memcpy(&offset, allocation + pos, sizeof(offset));
+        if (offset < sizeof(*request) || offset >= total)
+            goto out;
+        uint32_t length = 0u;
+        while (length <= PROSENJIT_PROCESS_SPAWN_MAX_STRING &&
+               length < total - offset && allocation[offset + length] != 0u)
+            ++length;
+        if (length > PROSENJIT_PROCESS_SPAWN_MAX_STRING ||
+            length >= total - offset)
+            goto out;
+        argv[i] = (const char *)(allocation + offset);
+    }
+    for (uint32_t i = 0u; i < request->envc; ++i) {
+        uint32_t offset = 0u;
+        uint32_t pos = request->envp_offsets_offset +
+                       i * (uint32_t)sizeof(uint32_t);
+        if (!syscall_spawn_span_valid(pos, sizeof(uint32_t), total))
+            goto out;
+        memcpy(&offset, allocation + pos, sizeof(offset));
+        if (offset < sizeof(*request) || offset >= total)
+            goto out;
+        uint32_t length = 0u;
+        while (length <= PROSENJIT_PROCESS_SPAWN_MAX_STRING &&
+               length < total - offset && allocation[offset + length] != 0u)
+            ++length;
+        if (length > PROSENJIT_PROCESS_SPAWN_MAX_STRING ||
+            length >= total - offset)
+            goto out;
+        envp[i] = (const char *)(allocation + offset);
+    }
+    rc = process_spawn_path(process,
+        (const char *)(allocation + request->image_path_offset),
+        (const char *)(allocation + request->manifest_path_offset),
+        argv, request->argc, envp, request->envc,
+        pid_out, cleanup_out);
+out:
+    kfree(allocation);
+    return rc;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
@@ -944,6 +1093,25 @@ ipc_receive_retry:
                 rc = process_unlink(process, path);
             else
                 rc = process_rmdir(process, path);
+            if (registers[0] == PROSENJIT_SYS_MKDIR &&
+                rc != PROS_VFS_OK) {
+                uint32_t mkdir_stage = 0u, tx_stage = 0u, tx_count = 0u;
+                int mkdir_rc = 0;
+                (void)prosenjitfs_mkdir_diag_get(
+                    &mkdir_stage, &mkdir_rc, &tx_stage, &tx_count);
+                syscall_serial_write(
+                    "ProsenjitOS: CPL3 MKDIR diagnostic rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)rc);
+                syscall_serial_write("; PFS stage=");
+                syscall_serial_hex64(mkdir_stage);
+                syscall_serial_write("; PFS rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)mkdir_rc);
+                syscall_serial_write("; TX stage=");
+                syscall_serial_hex64(tx_stage);
+                syscall_serial_write("; TX count=");
+                syscall_serial_hex64(tx_count);
+                syscall_serial_write("\n");
+            }
             (void)object_release(&process->object);
             registers[0] = rc == PROS_VFS_OK
                 ? PROSENJIT_SYSCALL_OK : syscall_map_vfs_error(rc);
@@ -1096,6 +1264,100 @@ ipc_receive_retry:
                     : syscall_map_vfs_error(chdir_rc);
             }
             (void)object_release(&process->object);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN: {
+            struct pros_process *process = process_current_retain();
+            uint64_t pid = 0u, cleanup_token = 0u;
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = syscall_spawn_request(process, registers[5],
+                                           &pid, &cleanup_token);
+            (void)object_release(&process->object);
+            registers[7] = cleanup_token;
+            if (rc == 0) registers[0] = pid;
+            else if (cleanup_token != 0u || rc == -2 || rc == -5 ||
+                     rc == -11 || rc == -13)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (rc == -1) registers[0] = PROSENJIT_SYSCALL_EACCES;
+            else registers[0] = PROSENJIT_SYSCALL_ENOEXEC;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            struct pros_process *process = process_current_retain();
+            struct pros_thread *current = thread_current();
+            int32_t exit_code = 0;
+            uint8_t blocked = 0u;
+            if ((cpu_frame[1] & 3u) != 3u || !process || !current) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_wait_block_current(process, registers[5], current,
+                                                &exit_code, &blocked);
+            (void)object_release(&process->object);
+            if (rc != 0) {
+                registers[0] = rc == -1 ? PROSENJIT_SYSCALL_ECHILD :
+                                         PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            if (blocked) {
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            registers[3] = (uint64_t)(int64_t)exit_code;
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_TERMINATE: {
+            struct pros_process *process = process_current_retain();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_terminate_child(process, registers[5],
+                                              (int32_t)registers[4]);
+            (void)object_release(&process->object);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_OK :
+                (rc == -1 ? PROSENJIT_SYSCALL_ECHILD :
+                            PROSENJIT_SYSCALL_EAGAIN);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY: {
+            struct pros_process *process = process_current_retain();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_spawn_cleanup_retry(process, registers[5]);
+            (void)object_release(&process->object);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_OK :
+                (rc == -1 ? PROSENJIT_SYSCALL_EBADF :
+                            PROSENJIT_SYSCALL_EAGAIN);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_EXIT: {
+            struct pros_process *process = process_current_retain();
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int rc = process_request_user_exit(process, (int32_t)registers[5]);
+            (void)object_release(&process->object);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_INTERNAL_BLOCK :
+                (rc == -2 ? PROSENJIT_SYSCALL_EAGAIN :
+                            PROSENJIT_SYSCALL_EBUSY);
             return;
         }
 

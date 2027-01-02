@@ -196,15 +196,22 @@ static int page_mapped(const struct pros_address_space *space, uint64_t va)
     return address_space_validate_user_range(space, va, ELF_PAGE, 0) == 0;
 }
 
-static void rollback_user_pages(struct pros_process *process,
-                                uint64_t start, uint64_t end)
+static int rollback_user_pages(struct pros_process *process,
+                               uint64_t start, uint64_t end)
 {
+    int failed = 0;
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
         uint64_t physical = 0;
+        if (!page_mapped(&process->address_space, va))
+            continue;
         if (address_space_unmap_user_page(&process->address_space, va,
-                                          &physical) == 0)
-            physical_page_free(physical);
+                                          &physical) != 0) {
+            failed = 1;
+            continue;
+        }
+        physical_page_free(physical);
     }
+    return failed ? -1 : 0;
 }
 
 
@@ -253,26 +260,39 @@ int pros_elf_unload(struct pros_process *process,
         (physical & (ELF_PAGE - 1u)) != 0u)
         return PROS_ELF_EINVAL;
 
+    /* Atomically exclude first-thread publication and process exit. */
+    if (process_exec_unload_begin(process) != 0)
+        return PROS_ELF_EINVAL;
+
     /* Validate the complete owned mapping set before the first unmap. */
     for (uint64_t va = result->image_start; va < result->image_end;
          va += ELF_PAGE) {
         if (address_space_translate_user(&process->address_space, va,
                                          &physical, &flags) == 0) {
             if (address_space_unmap_user_page(&process->address_space, va,
-                                              &physical) != 0)
-                return PROS_ELF_EINVAL;
+                                              &physical) != 0) {
+                if (process_exec_unload_finish(process, 0) != 0)
+                    (void)process_exec_poison(process);
+                return PROS_ELF_EROLLBACK;
+            }
             physical_page_free(physical);
         }
     }
     if (address_space_unmap_user_page(&process->address_space,
                                       PROSENJIT_USER_STACK_VA,
-                                      &physical) != 0)
-        return PROS_ELF_EINVAL;
+                                      &physical) != 0) {
+        if (process_exec_unload_finish(process, 0) != 0)
+            (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
+    }
     physical_page_free(physical);
 
     process->user_entry = 0u;
     process->user_stack_top = 0u;
-    process->exec_authorized = 0u;
+    if (process_exec_unload_finish(process, 1) != 0) {
+        (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
+    }
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
@@ -286,10 +306,24 @@ int pros_elf_load_init_authorized(
         !pros_init_authorization_consume(authorization, process, image, size))
         return PROS_ELF_EPERM;
 
-    /* The consumed token pins this exact process through the complete load. */
+    /* The consumed token pins this process while the load transaction runs. */
+    if (process_exec_load_begin(process) != 0) {
+        (void)object_release(&process->object);
+        return PROS_ELF_EPERM;
+    }
     int rc = pros_elf_load(process, image, size, result);
-    if (rc == PROS_ELF_OK)
-        process->exec_authorized = 1u;
+    if (rc == PROS_ELF_EROLLBACK) {
+        if (process_exec_load_poison(process) != 0)
+            rc = PROS_ELF_EPERM;
+    } else if (process_exec_load_finish(process, rc == PROS_ELF_OK) != 0) {
+        /*
+         * A failed terminal transition must never leave a successfully mapped
+         * image in LOADING (or make it eligible for user publication). If the
+         * transaction still owns LOADING, quarantine it as POISONED.
+         */
+        (void)process_exec_load_poison(process);
+        rc = PROS_ELF_EPERM;
+    }
     (void)object_release(&process->object);
     return rc;
 }
@@ -418,6 +452,43 @@ int pros_elf_selftest(void)
         if (address_space_destroy(&process.address_space) != 0 ||
             object_release(&process.object) != 0)
             return -13;
+    }
+
+    /* Stack-page collision must roll back only the newly mapped image. */
+    {
+        struct pros_process process;
+        struct pros_elf_load_result loaded;
+        uint64_t existing_stack = 0u, translated = 0u, flags = 0u;
+        int rc = process_init(&process, 0xE1F3u, PROS_SECURITY_LIMITED);
+        if (rc != 0) return -16;
+        existing_stack = physical_page_alloc_user();
+        if (!existing_stack ||
+            address_space_map_user_page_owned(&process.address_space,
+                                              PROSENJIT_USER_STACK_VA,
+                                              existing_stack,
+                                              PROSENJIT_PAGE_WRITABLE |
+                                              PROSENJIT_PAGE_NX) != 0) {
+            if (existing_stack) physical_page_free(existing_stack);
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -17;
+        }
+        rc = pros_elf_load(&process, image, data_off + 2u, &loaded);
+        if (rc != PROS_ELF_ECONFLICT ||
+            address_space_translate_user(&process.address_space,
+                                         ELF_TEST_CODE_VA, &translated,
+                                         &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                                         PROSENJIT_USER_STACK_VA,
+                                         &translated, &flags) != 0 ||
+            (translated & ~(ELF_PAGE - 1ULL)) != existing_stack) {
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -18;
+        }
+        if (address_space_destroy(&process.address_space) != 0 ||
+            object_release(&process.object) != 0)
+            return -19;
     }
 
     /* Positive mapping test: verify PT_LOAD bytes, zero-filled BSS, stack
@@ -586,12 +657,20 @@ int pros_elf_load_with_args(struct pros_process *process,
     if (rc != PROS_ELF_OK) return rc;
     rc = build_initial_stack(process, argv, argc, envp, envc);
     if (rc != PROS_ELF_OK) {
-        rollback_user_pages(process, result->image_start, result->image_end);
+        int rollback_failed =
+            rollback_user_pages(process, result->image_start,
+                                result->image_end) != 0;
         uint64_t physical = 0;
-        if (address_space_unmap_user_page(&process->address_space,
-                                          PROSENJIT_USER_STACK_VA,
-                                          &physical) == 0)
-            physical_page_free(physical);
+        if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
+            if (address_space_unmap_user_page(&process->address_space,
+                                              PROSENJIT_USER_STACK_VA,
+                                              &physical) != 0)
+                rollback_failed = 1;
+            else
+                physical_page_free(physical);
+        }
+        if (rollback_failed)
+            return PROS_ELF_EROLLBACK;
         process->user_entry = 0;
         process->user_stack_top = 0;
         result->mapped_pages = 0;
@@ -657,14 +736,16 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
             if (f < 0) continue;
             if (flags < 0) flags = f;
             else if (flags != f) {
-                rollback_user_pages(process, start, end);
+                if (rollback_user_pages(process, start, end) != 0)
+                    return PROS_ELF_EROLLBACK;
                 return PROS_ELF_ECONFLICT;
             }
         }
         if (flags < 0) continue;
         uint64_t physical = physical_page_alloc_user();
         if (!physical) {
-            rollback_user_pages(process, start, end);
+            if (rollback_user_pages(process, start, end) != 0)
+                return PROS_ELF_EROLLBACK;
             return PROS_ELF_ENOMEM;
         }
         for (uint64_t off = 0; off < ELF_PAGE; ++off)
@@ -673,7 +754,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         if (address_space_map_user_page_owned(&process->address_space, va,
                                               physical, (uint64_t)flags) != 0) {
             physical_page_free(physical);
-            rollback_user_pages(process, start, end);
+            if (rollback_user_pages(process, start, end) != 0)
+                return PROS_ELF_EROLLBACK;
             return PROS_ELF_EINVAL;
         }
         ++mapped;
@@ -686,7 +768,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
             uint64_t seg_end = 0, page_end = 0;
             if (!range_ok(ph->vaddr, ph->memsz, ELF_USER_MAX, &seg_end) ||
                 seg_end > UINT64_MAX - (ELF_PAGE - 1ULL)) {
-                rollback_user_pages(process, start, end);
+                if (rollback_user_pages(process, start, end) != 0)
+                    return PROS_ELF_EROLLBACK;
                 return PROS_ELF_EOVERFLOW;
             }
             page_end = (seg_end + ELF_PAGE - 1ULL) & ~(ELF_PAGE - 1ULL);
@@ -704,12 +787,14 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                 copy_len = ELF_PAGE - dst_delta;
             if (copy_len != 0) {
                 if (ph->offset > UINT64_MAX - src_delta) {
-                    rollback_user_pages(process, start, end);
+                    if (rollback_user_pages(process, start, end) != 0)
+                        return PROS_ELF_EROLLBACK;
                     return PROS_ELF_EOVERFLOW;
                 }
                 uint64_t file_off = ph->offset + src_delta;
                 if (file_off > size || copy_len > size - file_off) {
-                    rollback_user_pages(process, start, end);
+                    if (rollback_user_pages(process, start, end) != 0)
+                        return PROS_ELF_EROLLBACK;
                     return PROS_ELF_EBOUNDS;
                 }
                 for (uint64_t j = 0; j < copy_len; ++j)
@@ -727,13 +812,15 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
      * caller-supplied stack addresses.
      */
     if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
-        rollback_user_pages(process, start, end);
+        if (rollback_user_pages(process, start, end) != 0)
+            return PROS_ELF_EROLLBACK;
         return PROS_ELF_ECONFLICT;
     }
     {
         uint64_t stack_page = physical_page_alloc_user();
         if (!stack_page) {
-            rollback_user_pages(process, start, end);
+            if (rollback_user_pages(process, start, end) != 0)
+                return PROS_ELF_EROLLBACK;
             return PROS_ELF_ENOMEM;
         }
         for (uint64_t off = 0; off < ELF_PAGE; ++off)
@@ -744,7 +831,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                                               PROSENJIT_PAGE_WRITABLE |
                                               PROSENJIT_PAGE_NX) != 0) {
             physical_page_free(stack_page);
-            rollback_user_pages(process, start, end);
+            if (rollback_user_pages(process, start, end) != 0)
+                return PROS_ELF_EROLLBACK;
             return PROS_ELF_EINVAL;
         }
         ++mapped;

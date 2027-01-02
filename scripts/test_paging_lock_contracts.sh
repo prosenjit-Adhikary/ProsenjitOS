@@ -167,12 +167,18 @@ pairs = {
 }
 
 def body(name: str) -> str:
-    pos = source.find(name + "(")
-    if pos < 0:
-        raise SystemExit(f"missing address-space wrapper: {name}")
-    brace = source.find("{", pos)
-    if brace < 0:
-        raise SystemExit(f"missing function body: {name}")
+    # Match a function definition, not a call or a mention in a comment.
+    # The previous name + "(" search matched the explanatory
+    # address_space_destroy() comment above the real definition.
+    import re
+    pattern = re.compile(
+        r"\b" + re.escape(name) + r"\s*\([^;{}]*\)\s*\{",
+        re.MULTILINE,
+    )
+    match = pattern.search(source)
+    if not match:
+        raise SystemExit(f"missing address-space function definition: {name}")
+    brace = source.find("{", match.start(), match.end())
     depth = 0
     for index in range(brace, len(source)):
         if source[index] == "{":

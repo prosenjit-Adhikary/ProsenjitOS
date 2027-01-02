@@ -3,6 +3,10 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "application_manifest.h"
+#include "security_admission.h"
+#include "security_exec.h"
+#include "security_provider.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -334,4 +338,282 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
         verified.image_sha256, verified.release_sequence,
         verified.abi_major, verified.abi_minor) == 0
         ? PROS_INIT_MANIFEST_OK : PROS_INIT_MANIFEST_ECRYPTO;
+}
+
+
+/*
+ * Native application publisher trust is separate from INIT_IMAGE trust.
+ * This is the sole owner-provisioned production application publisher key.
+ * key_id = SHA-256(raw Ed25519 public key)[0:16].
+ * Do not add test keys here and never reuse the /init trust anchor.
+ */
+#define PROS_APP_TRUST_KEY_COUNT 1u
+static const uint8_t application_trust_keys[][PROS_INIT_MANIFEST_KEY_ID_BYTES + 32u] = {
+    {
+        /* key ID: 949ecf909f6c486479ec9f3bc10658d2 */
+        0x94u,0x9eu,0xcfu,0x90u,0x9fu,0x6cu,0x48u,0x64u,
+        0x79u,0xecu,0x9fu,0x3bu,0xc1u,0x06u,0x58u,0xd2u,
+        /* owner-supplied Ed25519 public key (32 bytes) */
+        0x4du,0xe6u,0x6au,0x78u,0xf1u,0x0fu,0x70u,0xb3u,
+        0x9bu,0x9cu,0x82u,0x4au,0xddu,0xc1u,0x9au,0xe2u,
+        0x12u,0x67u,0x16u,0x03u,0x43u,0xe9u,0x18u,0xc7u,
+        0x6du,0x85u,0x66u,0xb1u,0x72u,0x29u,0xb5u,0xd5u
+    }
+};
+
+static const uint8_t application_manifest_magic[8] = {
+    'P', 'R', 'O', 'S', 'A', 'P', 'P', 0u
+};
+
+static int application_trust_key_lookup(
+    const uint8_t key_id[PROS_APP_MANIFEST_KEY_ID_BYTES],
+    const uint8_t **public_key)
+{
+    if (!key_id || !public_key || bytes_are_zero(key_id, PROS_APP_MANIFEST_KEY_ID_BYTES))
+        return PROS_APP_MANIFEST_EINVAL;
+    *public_key = 0;
+#if PROS_APP_TRUST_KEY_COUNT == 0u
+    /*
+     * The application publisher trust domain is intentionally unprovisioned.
+     * Compile the empty-key case without an unsigned '< 0' loop and fail
+     * closed for every nonzero publisher key ID.
+     */
+    return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+#else
+    for (uint32_t i = 0u; i < PROS_APP_TRUST_KEY_COUNT; ++i) {
+        if (bytes_equal(key_id, application_trust_keys[i],
+                        PROS_APP_MANIFEST_KEY_ID_BYTES)) {
+            *public_key = application_trust_keys[i] + PROS_APP_MANIFEST_KEY_ID_BYTES;
+            return PROS_APP_MANIFEST_OK;
+        }
+    }
+    return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+#endif
+}
+
+int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
+                            struct pros_app_manifest *manifest)
+{
+    if (!bytes || !manifest)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (length < PROS_APP_MANIFEST_BYTES)
+        return PROS_APP_MANIFEST_ETRUNCATED;
+    if (length > PROS_APP_MANIFEST_BYTES)
+        return PROS_APP_MANIFEST_ETRAILING;
+    if (!bytes_equal(bytes, application_manifest_magic,
+                     sizeof(application_manifest_magic)))
+        return PROS_APP_MANIFEST_EMAGIC;
+    if (read_le16(bytes + 8u) != PROS_APP_MANIFEST_VERSION)
+        return PROS_APP_MANIFEST_EVERSION;
+    if (read_le16(bytes + 10u) != PROS_APP_MANIFEST_BYTES ||
+        read_le32(bytes + 12u) != PROS_APP_MANIFEST_BYTES)
+        return PROS_APP_MANIFEST_ELENGTH;
+    if (read_le16(bytes + 16u) != PROS_APP_MANIFEST_ALGORITHM_ED25519)
+        return PROS_APP_MANIFEST_EALGORITHM;
+    if (read_le16(bytes + 18u) != 0u || !bytes_are_zero(bytes + 92u, 4u))
+        return PROS_APP_MANIFEST_ERESERVED;
+
+    uint64_t image_bytes = read_le64(bytes + 20u);
+    uint32_t abi_major = read_le32(bytes + 28u);
+    uint32_t abi_minor = read_le32(bytes + 32u);
+    uint64_t release_sequence = read_le64(bytes + 36u);
+    if (image_bytes == 0u || image_bytes > PROS_APP_MANIFEST_MAX_IMAGE_BYTES)
+        return PROS_APP_MANIFEST_EIMAGE_SIZE;
+    if (abi_major == 0u || release_sequence == 0u)
+        return PROS_APP_MANIFEST_EIDENTITY;
+    if (bytes_are_zero(bytes + 44u, PROS_APP_MANIFEST_KEY_ID_BYTES))
+        return PROS_APP_MANIFEST_EKEY_ID;
+
+    manifest->version = PROS_APP_MANIFEST_VERSION;
+    manifest->algorithm = PROS_APP_MANIFEST_ALGORITHM_ED25519;
+    manifest->image_bytes = image_bytes;
+    manifest->abi_major = abi_major;
+    manifest->abi_minor = abi_minor;
+    manifest->release_sequence = release_sequence;
+    manifest->key_id = bytes + 44u;
+    manifest->image_sha256 = bytes + 60u;
+    manifest->signature = bytes + PROS_APP_MANIFEST_SIGNATURE_OFFSET;
+    manifest->canonical_bytes = bytes;
+    manifest->canonical_length = PROS_APP_MANIFEST_SIGNATURE_OFFSET;
+    return PROS_APP_MANIFEST_OK;
+}
+
+int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
+                             const uint8_t *image, uint64_t image_length)
+{
+    struct pros_app_manifest parsed;
+    const uint8_t *public_key = 0;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint8_t message[sizeof("ProsenjitOS:application-manifest:v1") +
+                    PROS_APP_MANIFEST_SIGNATURE_OFFSET];
+    static const uint8_t domain[] = "ProsenjitOS:application-manifest:v1";
+    enum pros_signature_result signature_result = PROS_SIGNATURE_RESULT_UNSUPPORTED;
+
+    if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_APP_MANIFEST_SIGNATURE_OFFSET ||
+        !image || image_length == 0u)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (pros_app_manifest_parse(manifest->canonical_bytes,
+                                PROS_APP_MANIFEST_BYTES, &parsed) !=
+        PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (parsed.abi_major != PROS_APP_ABI_MAJOR ||
+        parsed.abi_minor > PROS_APP_ABI_MINOR)
+        return PROS_APP_MANIFEST_EABI_UNSUPPORTED;
+    if (parsed.image_bytes != image_length ||
+        image_length > PROS_APP_MANIFEST_MAX_IMAGE_BYTES)
+        return PROS_APP_MANIFEST_EIMAGE_MISMATCH;
+    pros_sha256(image, image_length, digest);
+    if (!bytes_equal(digest, parsed.image_sha256, sizeof(digest)))
+        return PROS_APP_MANIFEST_EIMAGE_MISMATCH;
+
+    int trust_rc = application_trust_key_lookup(parsed.key_id, &public_key);
+    if (trust_rc == PROS_APP_MANIFEST_EKEY_UNKNOWN)
+        return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+    if (trust_rc != PROS_APP_MANIFEST_OK || !public_key)
+        return PROS_APP_MANIFEST_EKEY_POLICY;
+
+    uint32_t message_length = (uint32_t)sizeof(domain) +
+                              PROS_APP_MANIFEST_SIGNATURE_OFFSET;
+    for (uint32_t i = 0u; i < sizeof(domain); ++i)
+        message[i] = domain[i];
+    for (uint32_t i = 0u; i < PROS_APP_MANIFEST_SIGNATURE_OFFSET; ++i)
+        message[sizeof(domain) + i] = parsed.canonical_bytes[i];
+
+    if (pros_security_signature_verify(
+            PROS_SIGNATURE_ALGORITHM_ED25519, message, message_length,
+            parsed.signature, PROS_APP_MANIFEST_SIGNATURE_BYTES,
+            public_key, 32u, &signature_result) != 0)
+        return PROS_APP_MANIFEST_ECRYPTO;
+    return signature_result == PROS_SIGNATURE_RESULT_VALID
+        ? PROS_APP_MANIFEST_OK : PROS_APP_MANIFEST_ESIGNATURE;
+}
+
+
+int pros_app_manifest_admit(const struct pros_app_manifest *manifest,
+                            const uint8_t *image, uint64_t image_length,
+                            struct pros_process *process, uint64_t timestamp,
+                            uint64_t *quarantine_id)
+{
+    struct pros_app_manifest parsed;
+    struct pros_file_security_metadata metadata = {0};
+    struct pros_file_admission_record record;
+    const uint8_t *public_key = 0;
+    uint8_t message[sizeof("ProsenjitOS:application-manifest:v1") +
+                    PROS_APP_MANIFEST_SIGNATURE_OFFSET];
+    static const uint8_t domain[] = "ProsenjitOS:application-manifest:v1";
+
+    if (!manifest || !image || !process)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (pros_app_manifest_verify(manifest, image, image_length) !=
+        PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_ESIGNATURE;
+    if (pros_app_manifest_parse(manifest->canonical_bytes,
+            PROS_APP_MANIFEST_BYTES, &parsed) != PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (application_trust_key_lookup(parsed.key_id, &public_key) !=
+            PROS_APP_MANIFEST_OK || !public_key)
+        return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+
+    uint32_t message_length = (uint32_t)sizeof(domain) +
+                              PROS_APP_MANIFEST_SIGNATURE_OFFSET;
+    for (uint32_t i = 0u; i < sizeof(domain); ++i)
+        message[i] = domain[i];
+    for (uint32_t i = 0u; i < PROS_APP_MANIFEST_SIGNATURE_OFFSET; ++i)
+        message[sizeof(domain) + i] = parsed.canonical_bytes[i];
+
+    /*
+     * Reputation is queried against the exact executable image digest, not
+     * the detached signature message. Mark it checked even when unavailable
+     * so the generic signed-admission layer does not query a different digest.
+     */
+    metadata.format_valid = 1u;
+    metadata.reputation = pros_security_provider_reputation(parsed.image_sha256);
+    metadata.provenance_known = 1u;
+    metadata.reputation_checked = 1u;
+
+    int rc = pros_file_admission_evaluate_signed(
+        message, message_length, PROS_SIGNATURE_ALGORITHM_ED25519,
+        parsed.signature, PROS_APP_MANIFEST_SIGNATURE_BYTES,
+        public_key, 32u, &metadata, &record);
+    if (rc != 0)
+        return PROS_APP_MANIFEST_ECRYPTO;
+
+    /* Quarantine/audit records identify the executable, not its manifest. */
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        record.sha256[i] = parsed.image_sha256[i];
+
+    rc = pros_security_exec_admit(process, &record, timestamp, quarantine_id);
+    if (rc == PROS_SECURITY_EXEC_ALLOW)
+        return PROS_APP_MANIFEST_OK;
+    if (rc == PROS_SECURITY_EXEC_QUARANTINE)
+        return PROS_APP_MANIFEST_EQUARANTINED;
+    if (rc == PROS_SECURITY_EXEC_BLOCK)
+        return PROS_APP_MANIFEST_EADMISSION;
+    return PROS_APP_MANIFEST_EADMISSION;
+}
+
+int pros_app_manifest_selftest(void)
+{
+    uint8_t bytes[PROS_APP_MANIFEST_BYTES] = {0};
+    uint8_t image[12] = {0x7fu, 'E', 'L', 'F', 2u, 1u, 1u, 0u, 0u, 0u, 0u, 0u};
+    struct pros_app_manifest manifest;
+    static const uint8_t magic[8] = {'P','R','O','S','A','P','P',0u};
+
+    for (uint32_t i = 0u; i < sizeof(magic); ++i)
+        bytes[i] = magic[i];
+    bytes[8] = 1u;
+    bytes[10] = (uint8_t)PROS_APP_MANIFEST_BYTES;
+    bytes[12] = (uint8_t)PROS_APP_MANIFEST_BYTES;
+    bytes[16] = PROS_APP_MANIFEST_ALGORITHM_ED25519;
+    bytes[20] = sizeof(image);
+    bytes[28] = PROS_APP_ABI_MAJOR;
+    bytes[36] = 9u;
+    pros_sha256(image, sizeof(image), bytes + 60u);
+
+#if PROS_APP_TRUST_KEY_COUNT == 0u
+    bytes[44] = 1u; /* Nonzero unknown application publisher ID. */
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        manifest.image_bytes != sizeof(image) ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_EKEY_UNKNOWN)
+        return -1;
+#else
+    static const uint8_t key_id[PROS_APP_MANIFEST_KEY_ID_BYTES] = {
+        0x65u,0xb6u,0x06u,0x73u,0xd6u,0xedu,0x88u,0x4bu,
+        0xf0u,0x1cu,0x2cu,0x22u,0x2du,0x82u,0xadu,0xa0u
+    };
+    static const uint8_t signature[PROS_APP_MANIFEST_SIGNATURE_BYTES] = {
+        0x9bu,0x20u,0x49u,0x4fu,0x0bu,0x33u,0xfdu,0xf9u,
+        0x94u,0xcfu,0xdbu,0x43u,0x30u,0x98u,0x6du,0xa4u,
+        0x52u,0x8bu,0xb9u,0xcfu,0x0eu,0x13u,0xb7u,0x2fu,
+        0xf3u,0x04u,0x19u,0x3du,0x8fu,0xaau,0xbcu,0xfau,
+        0x95u,0xd4u,0x46u,0xceu,0xc1u,0x1fu,0x00u,0xa6u,
+        0x01u,0x01u,0x77u,0x18u,0x2du,0x85u,0x12u,0x37u,
+        0x21u,0x64u,0x27u,0x62u,0x55u,0x5du,0xbd,0x47u,
+        0xf1u,0xdcu,0x89u,0x41u,0x1eu,0x32u,0x87u,0x03u
+    };
+    for (uint32_t i = 0u; i < sizeof(key_id); ++i)
+        bytes[44u + i] = key_id[i];
+    for (uint32_t i = 0u; i < sizeof(signature); ++i)
+        bytes[PROS_APP_MANIFEST_SIGNATURE_OFFSET + i] = signature[i];
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_OK)
+        return -2;
+    bytes[PROS_APP_MANIFEST_SIGNATURE_OFFSET] ^= 1u;
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_ESIGNATURE)
+        return -3;
+#endif
+
+    if (pros_app_manifest_parse(bytes, sizeof(bytes) - 1u, &manifest) !=
+        PROS_APP_MANIFEST_ETRUNCATED)
+        return -4;
+
+    return 0;
 }

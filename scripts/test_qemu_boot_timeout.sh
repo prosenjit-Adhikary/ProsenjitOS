@@ -21,6 +21,11 @@ hid_fixture_count=0
 if grep -Fq -- '-device usb-kbd,bus=usb.0' "$workflow_file"; then
   hid_fixture_count=1
 fi
+if [[ "$hid_fixture_count" -ne 1 ]] ||
+   ! grep -Fq 'Boot-testing a standalone xHCI USB HID keyboard.' "$workflow_file"; then
+  echo "::error::The standalone USB-HID QEMU fixture must remain enabled."
+  exit 1
+fi
 expected_boot_count=$((5 + eight_vcpu_count + hid_fixture_count))
 if [[ "${#timeout_values[@]}" -ne "$expected_boot_count" ]]; then
   echo "::error::Expected $expected_boot_count QEMU boot-test commands (five standard fixtures, optional USB-HID fixture, and optional eight-vCPU UEFI fixture); found ${#timeout_values[@]}"
