@@ -74,5 +74,20 @@ int pros_nvme_validate_namespace(const uint8_t identify[4096], struct pros_nvme_
 int pros_nvme_build_identify_command(struct pros_nvme_command *command, uint16_t command_id, uint32_t namespace_id, uint8_t cns, uint64_t prp1, uint64_t prp2);
 int pros_nvme_completion_check(const struct pros_nvme_completion *completion, uint8_t expected_phase);
 int pros_nvme_plan_prps(uint64_t data_address, uint64_t byte_count, uint32_t controller_page_size, struct pros_nvme_prp_plan *out);
+int pros_nvme_prp_list_page_count(uint32_t data_page_count,
+                                  uint32_t controller_page_size,
+                                  uint32_t *list_page_count);
+int pros_nvme_build_prp_list(uint64_t data_address,
+                             uint32_t data_page_count,
+                             uint32_t controller_page_size,
+                             uint64_t list_bus_address,
+                             uint64_t *list_entries,
+                             uint32_t list_entry_capacity,
+                             uint32_t *list_page_count);
+int pros_nvme_build_io_command(struct pros_nvme_command *command,
+                               uint16_t command_id, uint8_t opcode,
+                               uint32_t namespace_id, uint64_t starting_lba,
+                               uint32_t block_count, uint32_t controller_page_size,
+                               uint64_t prp1, uint64_t prp2);
 int pros_nvme_doorbell_offset(uint32_t queue_id, uint8_t completion_queue, uint8_t stride_shift, uint64_t *offset);
 #endif
