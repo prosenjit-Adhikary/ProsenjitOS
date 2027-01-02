@@ -2,6 +2,59 @@
 static uint16_t le16(const uint8_t*p){return (uint16_t)p[0]|(uint16_t)((uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static uint64_t le64(const uint8_t*p){return (uint64_t)le32(p)|((uint64_t)le32(p+4)<<32);}
+
+int pros_nvme_is_controller(const struct pros_pci_device *device)
+{
+ if(!device||device->slot>=32u||device->function>=8u)return 0;
+ return device->class_code==PROS_NVME_PCI_CLASS&&
+        device->subclass==PROS_NVME_PCI_SUBCLASS&&
+        device->prog_if==PROS_NVME_PCI_PROGIF&&
+        (device->header_type&0x7Fu)==0u;
+}
+int pros_nvme_validate_live_identity(const struct pros_pci_device *device,
+                                     uint32_t live_id_word,
+                                     uint32_t live_class_word,
+                                     uint32_t live_header_word)
+{
+ uint16_t vendor=(uint16_t)live_id_word,product=(uint16_t)(live_id_word>>16);
+ uint8_t class_code=(uint8_t)(live_class_word>>24);
+ uint8_t subclass=(uint8_t)(live_class_word>>16);
+ uint8_t prog_if=(uint8_t)(live_class_word>>8);
+ uint8_t header=(uint8_t)((live_header_word>>16)&0x7Fu);
+ if(!pros_nvme_is_controller(device))return PROS_NVME_EINVAL;
+ if(vendor==0u||vendor==0xFFFFu||product==0xFFFFu||
+    vendor!=device->vendor_id||product!=device->device_id||
+    class_code!=PROS_NVME_PCI_CLASS||subclass!=PROS_NVME_PCI_SUBCLASS||
+    prog_if!=PROS_NVME_PCI_PROGIF||class_code!=device->class_code||
+    subclass!=device->subclass||prog_if!=device->prog_if||
+    header!=(device->header_type&0x7Fu)||header!=0u)
+  return PROS_NVME_EIO;
+ return PROS_NVME_OK;
+}
+int pros_nvme_discover(const struct pros_pci_device *inventory,
+                       uint32_t inventory_count,
+                       struct pros_pci_device *controllers,
+                       uint32_t capacity,uint32_t *controller_count)
+{
+ uint32_t found=0u;
+ if(!controller_count||(!inventory&&inventory_count)||
+    (!controllers&&capacity))return PROS_NVME_EINVAL;
+ *controller_count=0u;
+ if(inventory_count>PROS_PCI_MAX_DEVICES||capacity>PROS_NVME_MAX_CONTROLLERS)
+  return PROS_NVME_EINVAL;
+ for(uint32_t i=0u;i<inventory_count;i++){
+  if(!pros_nvme_is_controller(&inventory[i]))continue;
+  if(found>=capacity)return PROS_NVME_EOVERFLOW;
+  for(uint32_t j=0u;j<found;j++)
+   if(controllers[j].bus==inventory[i].bus&&
+      controllers[j].slot==inventory[i].slot&&
+      controllers[j].function==inventory[i].function)
+    return PROS_NVME_EIO;
+  controllers[found++]=inventory[i];
+ }
+ *controller_count=found;
+ return PROS_NVME_OK;
+}
 int pros_nvme_decode_capabilities(uint64_t cap,struct pros_nvme_caps*out){
  struct pros_nvme_caps v; uint8_t min=(uint8_t)((cap>>48)&15u),max=(uint8_t)((cap>>52)&15u);
  if(!out)return PROS_NVME_EINVAL;
