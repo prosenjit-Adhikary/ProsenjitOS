@@ -4853,10 +4853,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         } else {
             uint32_t discovered_count = 0u;
             struct pros_ata_pio *matched_device = 0;
-            if (!edd3_field_is(boot_edd3_locator->host_bus,
-                              sizeof(boot_edd3_locator->host_bus), "PCI") ||
-                !edd3_field_is(boot_edd3_locator->interface_type,
-                              sizeof(boot_edd3_locator->interface_type), "ATA"))
+            if (boot_edd3_locator->host_bus[0] != 'P' ||
+                boot_edd3_locator->host_bus[1] != 'C' ||
+                boot_edd3_locator->host_bus[2] != 'I' ||
+                boot_edd3_locator->interface_type[0] != 'A' ||
+                boot_edd3_locator->interface_type[1] != 'T' ||
+                boot_edd3_locator->interface_type[2] != 'A')
                 native_storage_fail("EDD3 PCI ATA locator type validation",
                                     PROS_ATA_ENOTSUP);
             native_rc = pros_ata_pio_discover_pci_with_ops(
@@ -4904,7 +4906,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                          native_root_ata->ctrl_base);
             serial_write("; sectors = ");
             serial_hex64(native_root_ata->block.sector_count);
-            serial_write("\\n");
+            serial_write("\n");
             native_storage_fail("unique native ProsenjitFS partition discovery",
                                 native_rc);
         }
