@@ -1273,7 +1273,7 @@ int pros_ata_pio_match_edd3_pci_device(
     function = locator->interface_path[2];
     channel = locator->interface_path[3];
     drive = locator->device_path[0];
-    if (bus == 0xFFu || slot >= 32u || function >= 8u ||
+    if (slot >= 32u || function >= 8u ||
         channel > 1u || drive > 1u ||
         !ata_edd3_bytes_zero(locator->interface_path + 4u, 4u) ||
         !ata_edd3_bytes_zero(locator->device_path + 1u, 7u))
@@ -1327,6 +1327,19 @@ static int ata_edd3_identity_selftest(void)
                                           &matched) != PROS_ATA_OK ||
         matched != &devices[1])
         return PROS_ATA_EIO;
+
+    /* PCI BDF bus is an unsigned 8-bit number; 0xFF is valid. */
+    locator.interface_path[0] = 0xFFu;
+    devices[0].transport_bus = 0xFFu;
+    devices[1].transport_bus = 0xFFu;
+    if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 2u,
+                                          &matched) != PROS_ATA_OK ||
+        matched != &devices[1])
+        return PROS_ATA_EIO;
+    locator.interface_path[0] = 2u;
+    devices[0].transport_bus = 2u;
+    devices[1].transport_bus = 2u;
+
     devices[0] = devices[1];
     if (pros_ata_pio_match_edd3_pci_device(&locator, devices, 2u,
                                           &matched) != PROS_ATA_EIO ||
@@ -1535,6 +1548,8 @@ static int ata_pci_discovery_selftest(void)
         return PROS_ATA_EIO;
 
     /* Two compatibility controllers cannot both own the same legacy ports. */
+    duplicate[0].prog_if = 0x80u;
+    duplicate[1].prog_if = 0x80u;
     duplicate[1].slot = 4u;
     test = (struct ata_pci_discovery_test_context){0};
     test.inventory = duplicate;
