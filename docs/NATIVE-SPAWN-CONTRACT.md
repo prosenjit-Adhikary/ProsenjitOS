@@ -10,7 +10,7 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 
 - `struct pros_process` owns an address space, process state, user entry/stack fields, handle table, parent relationship, and security policies (`kernel/include/process.h`).
 - `process_create()` initializes an address space, sets parent and security defaults, publishes the process as READY, and registers it. It does not itself load an ELF image or create a runnable thread.
-- `pros_init_load()` reads and admits `/init`, checks execution security, validates ELF, and calls `pros_elf_load()`. This is an init-image loading path, not a general public spawn/exec ABI.
+- `pros_init_load()` reads and admits signed `/init`, validates its manifest and ELF, and calls the authorized loader. General applications use the separate `process_spawn_path()` path, exposed through the v1 public SPAWN syscall.
 - `thread_init()` allocates a supervisor kernel stack from the kernel heap, records ownership on the thread, and builds a kernel bootstrap context. The cooperative and interrupt-frame schedulers validate the selected thread's owned stack and publish its top as TSS `RSP0`; failed address-space switches restore the previous `RSP0`, and reaping refuses to free a stack still published there. The `INT 0x80` gate uses IST=0, so CPL3 syscall entry lands on the selected thread's TSS `RSP0` stack. The interrupt-frame ABI includes the CPL3-only user RSP/SS tail (20 qwords total). `thread_schedule_interrupt()` copies user-originated frames into per-thread storage and validates selectors, user RSP and restricted RFLAGS before restoring them. CPL3 timer preemption remains disabled. `enter_user_mode()` in `boot/entry.asm` is a one-off boot handoff with interrupts disabled, not the general child-process launcher. General child launch already uses `thread_init_user()` to build a validated CPL3 IRET frame and `process_spawn_path()` to publish and enqueue that thread. The cooperative `thread_schedule()` path uses kernel-context switching and must never invoke a user entry as a kernel C function; user threads must be routed exclusively through the validated CPL3 IRET frame. The thread object itself remains caller-owned and must outlive reaping; kernel bootstrap entry is not a user ELF entry mechanism. The remaining test gate is end-to-end QEMU execution of a child launched through the public SPAWN syscall.
 - The public syscall ABI in `include/abi/syscall.h` now assigns syscall numbers for PROCESS_SPAWN, PROCESS_WAIT, PROCESS_TERMINATE, PROCESS_SPAWN_CLEANUP_RETRY, and PROCESS_EXIT. `include/abi/process.h` defines the 48-byte pointer-free v1 SPAWN request. Kernel handlers and host/source regressions exist. The kernel launch path calls `process_spawn_path()`, which loads and verifies the app manifest and ELF, invokes `thread_init_user()`, clears staged visibility under process publication admission, and enqueues the runnable child. This is code-level implementation, not yet a QEMU proof that the public SPAWN syscall launches a child through its first CPL3 instruction and that WAIT observes its exit. Do not describe the current host/source tests as end-to-end runtime acceptance.
 - The process/thread lifecycle has explicit cleanup constraints: a process cannot be finally unregistered while its address-space root remains, its object has extra references, or it owns live/current threads. Process exit publishes its exit code only after thread termination succeeds.
@@ -21,7 +21,7 @@ These facts are prerequisites and constraints, not proof of a working native app
 
 ### Inputs
 
-A future versioned spawn interface must accept only bounded, validated user inputs:
+The implemented v1 versioned spawn interface accepts only bounded, validated user inputs:
 - executable path or an already-authorized executable handle;
 - bounded argument and environment vectors with explicit total byte/count limits;
 - requested working directory only if VFS support and permissions are defined;
@@ -95,7 +95,7 @@ Before marking spawn implemented:
 1. Source-level tests for each failure point and rollback ownership.
 2. Tests proving failed spawn leaves no PID-visible child, runnable thread, leaked address space, kernel stack, handle, or VFS reference.
 3. Tests for malformed ELF, invalid user buffers, oversized arguments, permission/admission denial, allocation failure, and PID collision/exhaustion.
-4. A real user-mode launch test proving CPL3 entry and correct initial stack/argument ABI.
+4. A real QEMU test invoking public SPAWN from a CPL3 parent, proving the child reaches CPL3 at its ELF entry with the expected argument/environment stack, exits, and is reaped by WAIT.
 5. Exit/wait/reap tests including live-thread refusal, child ownership, failed user copy-out, and repeated cleanup.
 6. Warnings-as-errors build and focused kernel regressions.
 7. QEMU boot/serial evidence for the exact tested commit, plus security checks. Do not count queued or still-running jobs as passes.
