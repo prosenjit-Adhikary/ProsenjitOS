@@ -430,6 +430,8 @@ jobs:
             -device qemu-xhci,id=usb \
             -drive if=none,id=usb_msc_test,file=build/usb-msc-test.img,format=raw \
             -device usb-storage,bus=usb.0,drive=usb_msc_test \
+            -drive if=none,id=nvme0,file=build/nvme-probe-test.raw,format=raw,cache=none \
+            -device nvme,drive=nvme0,serial=PROSNVME0001 \
             -display none \
             -serial stdio \
             -no-reboot \
