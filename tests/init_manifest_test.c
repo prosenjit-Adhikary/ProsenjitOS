@@ -64,8 +64,10 @@ int main(void)
     uint32_t message_length = 0u;
     struct pros_init_manifest parsed;
 
-    if (pros_app_manifest_selftest() != 0) {
-        puts("Application manifest tests failed (separate publisher trust domain).");
+    int app_manifest_rc = pros_app_manifest_selftest();
+    if (app_manifest_rc != 0) {
+        printf("Application manifest tests failed (separate publisher trust domain): %d\\n",
+               app_manifest_rc);
         return 33;
     }
 

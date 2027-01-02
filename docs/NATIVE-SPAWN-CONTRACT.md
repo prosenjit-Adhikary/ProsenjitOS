@@ -106,3 +106,12 @@ Do not run broad smoke-test matrices for every documentation change. Run only th
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
+
+## Implementation update: NATIVE_APP execution-manifest v2
+
+The runtime branch now uses the 192-byte execution-manifest v2 wire format: `PROSINIT` magic, explicit `NATIVE_APP` purpose, artifact identity, exact image length/SHA-256, ABI and release sequence, requested capability/syscall masks, and a 64-byte Ed25519 signature at offset 128. Its signature domain is `ProsenjitOS:execution-manifest:v2:NATIVE_APP`, distinct from `INIT_IMAGE`; the legacy 160-byte `PROSAPP` v1 format is rejected.
+
+A staged child remains hidden from ordinary PID lookup. The manifest authorization path can retain that exact registered staged object under the process registry lock, issue a one-shot token, and retain an immutable image snapshot. The ELF loader consumes the token once and maps only that verified snapshot; unconsumed tokens are cleared on every spawn exit path. A process selftest covers staged-object retention while PID lookup remains hidden.
+
+This does not provision publisher trust or artifact policy. The production NATIVE_APP keyring remains empty and fail-closed, so no production application is authorized to launch. The manifest tool's ephemeral keys are host-test fixtures only, not production trust anchors. A successful end-to-end CPL3 application launch remains a separate QEMU acceptance gate.
+
