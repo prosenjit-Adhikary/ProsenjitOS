@@ -309,13 +309,22 @@ static int nvme_register_namespaces_with_callbacks(struct pros_nvme_controller *
 }
 static int nvme_controller_quiesce(struct pros_nvme_controller *c)
 {
-    volatile uint8_t *bar = (volatile uint8_t *)(uintptr_t)c->bar.virtual_address;
-    uint32_t cc = nvme_hw_read32(bar, NVME_REG_CC);
+    volatile uint8_t *bar;
+    uint32_t cc;
+    if (!c || !c->bar.virtual_address || c->bar.size < 0x38u)
+        return PROS_NVME_EINVAL;
+    bar = (volatile uint8_t *)(uintptr_t)c->bar.virtual_address;
+    cc = nvme_hw_read32(bar, NVME_REG_CC);
     nvme_hw_write32(bar, NVME_REG_CC, cc & ~NVME_CC_EN);
-    if (nvme_wait_ready(c, 0u) != PROS_NVME_OK) return PROS_NVME_EAGAIN;
-    if (pci_disable_bus_master(&c->pci) != PROS_PCI_OK) return PROS_NVME_EIO;
+    /* Revoke PCI DMA permission before waiting for the controller to stop. */
+    if (pci_disable_bus_master(&c->pci) != PROS_PCI_OK)
+        return PROS_NVME_EIO;
+    if (nvme_wait_ready(c, 0u) != PROS_NVME_OK)
+        return PROS_NVME_EAGAIN;
+    nvme_hw_write32(bar, NVME_REG_AQA, 0u);
     nvme_hw_write64(bar, NVME_REG_ASQ, 0u);
     nvme_hw_write64(bar, NVME_REG_ACQ, 0u);
+    (void)nvme_hw_read32(bar, NVME_REG_CSTS);
     return PROS_NVME_OK;
 }
 static void nvme_release_all(struct pros_nvme_controller *c)
@@ -328,9 +337,23 @@ static void nvme_release_all(struct pros_nvme_controller *c)
     }
     (void)nvme_queue_release(c, &c->io);
     (void)nvme_queue_release(c, &c->admin);
+    (void)nvme_dma_release(c, &c->failed_prp);
+    (void)nvme_dma_release(c, &c->failed_data);
     (void)nvme_dma_release(c, &c->identify_list);
     (void)nvme_dma_release(c, &c->identify_namespace);
     (void)nvme_dma_release(c, &c->identify_controller);
+    c->namespace_count = 0u;
+    c->registered = 0u;
+}
+static int nvme_startup_fail(struct pros_nvme_controller *c, int error)
+{
+    c->failed = 1u;
+    if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
+        nvme_release_all(c);
+        pci_unmap_mmio_bar(&c->bar);
+        c->initialized = 0u;
+    }
+    return error;
 }
 int pros_nvme_controller_start(const struct pros_pci_device *device,
                                struct pros_nvme_controller *c)
@@ -472,28 +495,24 @@ int pros_nvme_controller_start(const struct pros_pci_device *device,
     if (nvme_identify(c, 0u, 1u, &c->identify_controller) != PROS_NVME_OK ||
         pros_nvme_validate_controller(
             (const uint8_t *)c->identify_controller.virtual_address,
-            &c->caps, &c->identify) != PROS_NVME_OK) {
-        c->failed = 1u;
-        return PROS_NVME_EIO;
-    }
+            &c->caps, &c->identify) != PROS_NVME_OK)
+        return nvme_startup_fail(c, PROS_NVME_EIO);
+    c->max_transfer_bytes = c->identify.maximum_transfer_bytes;
+    if (c->max_transfer_bytes == 0u ||
+        c->max_transfer_bytes > PROS_NVME_IO_CHUNK_BYTES)
+        c->max_transfer_bytes = PROS_NVME_IO_CHUNK_BYTES;
     /* Identify namespace list and each active namespace before exposing disks. */
-    if (nvme_register_namespaces(c) != PROS_NVME_OK) {
-        c->failed = 1u;
-        return PROS_NVME_ENODEV;
-    }
+    if (nvme_register_namespaces(c) != PROS_NVME_OK)
+        return nvme_startup_fail(c, PROS_NVME_ENODEV);
     /* Install the actual block callbacks only after every namespace is validated. */
     for (uint32_t i = 0u; i < c->namespace_count; ++i) {
         c->namespaces[i].block.read = nvme_block_read;
         c->namespaces[i].block.write = nvme_block_write;
     }
-    if (nvme_create_io_queues(c) != PROS_NVME_OK) {
-        c->failed = 1u;
-        return PROS_NVME_EIO;
-    }
-    if (nvme_register_namespaces_with_callbacks(c) != PROS_NVME_OK) {
-        c->failed = 1u;
-        return PROS_NVME_EIO;
-    }
+    if (nvme_create_io_queues(c) != PROS_NVME_OK)
+        return nvme_startup_fail(c, PROS_NVME_EIO);
+    if (nvme_register_namespaces_with_callbacks(c) != PROS_NVME_OK)
+        return nvme_startup_fail(c, PROS_NVME_EIO);
     c->initialized = 1u;
     return PROS_NVME_OK;
 }
@@ -521,7 +540,7 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
         uint64_t bytes_this, pages, prp2 = 0u, list_pages = 0u;
         uint32_t list_page_count = 0u;
         int posted = 0, rc;
-        uint32_t max_blocks = PROS_NVME_IO_CHUNK_BYTES / ns->block.sector_size;
+        uint32_t max_blocks = c->max_transfer_bytes / ns->block.sector_size;
         if (max_blocks == 0u) max_blocks = 1u;
         if (blocks > max_blocks) blocks = max_blocks;
         if (blocks > 65536u) blocks = 65536u;
@@ -571,6 +590,11 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                 c->failed_prp = prp;
                 data = (struct pros_dma_buffer){0};
                 prp = (struct pros_dma_buffer){0};
+                if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
+                    nvme_release_all(c);
+                    pci_unmap_mmio_bar(&c->bar);
+                    c->initialized = 0u;
+                }
             }
             rc = PROS_BLOCK_EIO;
             goto io_cleanup;
@@ -582,6 +606,11 @@ static int nvme_io_transfer(struct pros_nvme_namespace_device *ns,
                 c->failed_prp = prp;
                 data = (struct pros_dma_buffer){0};
                 prp = (struct pros_dma_buffer){0};
+                if (nvme_controller_quiesce(c) == PROS_NVME_OK) {
+                    nvme_release_all(c);
+                    pci_unmap_mmio_bar(&c->bar);
+                    c->initialized = 0u;
+                }
                 rc = PROS_BLOCK_EIO;
                 goto io_cleanup;
             }
