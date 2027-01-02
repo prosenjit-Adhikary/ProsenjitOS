@@ -272,6 +272,19 @@ out:
     return rc;
 }
 
+static int exercise_user_attach_gate(struct pros_process *process)
+{
+    uint64_t flags = 0u;
+    if (process_thread_attach_begin_user(process) != 0)
+        return -1;
+    if (process_thread_attach_lock_user(process, &flags) != 0) {
+        (void)object_release(&process->object);
+        return -1;
+    }
+    process_thread_attach_unlock(flags);
+    return object_release(&process->object);
+}
+
 static void *lookup_worker(void *unused)
 {
     (void)unused;
@@ -779,10 +792,7 @@ int main(void)
             process_exec_state(&child_exec) != PROS_EXEC_AUTHORIZED ||
             process_exec_user_claim(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_PUBLISHING ||
-            process_thread_attach_begin_user(&child_exec) != 0 ||
-            process_thread_attach_lock_user(&child_exec, &attach_flags) != 0 ||
-            (process_thread_attach_unlock(attach_flags), 0) != 0 ||
-            (object_release(&child_exec.object), 0) != 0 ||
+            exercise_user_attach_gate(&child_exec) != 0 ||
             process_exec_user_finish(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_SPENT ||
             process_exec_user_claim(&child_exec) == 0 ||
