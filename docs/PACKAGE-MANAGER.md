@@ -10,7 +10,7 @@
 | `kernel/package_manager.c` | Kernel-private root-owned package service and VFS adapter |
 | `kernel/vfs.c` | Existing `vfs_kernel_sync()` durable barrier through provider sync or block-device flush |
 | `tools/pxpkg.c` | Linux host CLI/reference filesystem adapter |
-| `scripts/pxpkg_build.py` | Ed25519 key generation and signed `.pxapp` builder |
+| `scripts/pxpkg_build.py` | Ed25519 key generation and signed `.pxapp` builder; can embed an independently signed NATIVE_APP v2 sidecar |
 | `tests/pkg_test.c` | Host parser, trust, lifecycle, corruption and fault-injection tests |
 | `tests/pkg_durability_test.c` | Host test using real ProsenjitFS, VFS and block layer with a volatile-cache disk model |
 
