@@ -286,3 +286,17 @@ grep -Fq -- '-device nvme,drive=nvme0,serial=PROSNVME0001' "$WORKFLOW" || {
     exit 1
 }
 echo "ProsenjitOS: QEMU NVMe namespace/controller fixture attachment contract passed"
+
+grep -Fq 'if (nsid <= last) return PROS_NVME_EIO;' "$NVME" || {
+    echo "NVMe active namespace list does not reject duplicate/unordered NSIDs" >&2
+    exit 1
+}
+grep -Fq 'scanned >= PROS_NVME_MAX_NAMESPACES' "$NVME" || {
+    echo "NVMe active namespace scanning is not bounded by registry capacity" >&2
+    exit 1
+}
+grep -Fq 'command.command_dword10 = NVME_FEATURE_NUMBER_OF_QUEUES;' "$NVME" || {
+    echo "NVMe does not request the Number of Queues feature" >&2
+    exit 1
+}
+echo "ProsenjitOS: NVMe namespace-list ordering/bounds and queue negotiation checks passed"
