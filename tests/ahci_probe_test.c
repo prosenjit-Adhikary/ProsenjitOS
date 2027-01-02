@@ -32,7 +32,7 @@ static void test_valid_hba_decode(void)
     struct pros_ahci_hba_info info;
     uint32_t cap = 0xC0000000u | (31u << 8) | 3u;
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 0x0000000Bu,
-                                0x00010300u, &info) == PROS_AHCI_OK);
+                                0x00010300u, 0u, &info) == PROS_AHCI_OK);
     assert(info.port_count == 3u);
     assert(info.command_slots == 32u);
     assert(info.supports_64bit_dma == 1u);
@@ -42,7 +42,7 @@ static void test_valid_hba_decode(void)
 
     /* PI=all ones is valid when CAP.NP advertises all 32 ports. */
     assert(pros_ahci_decode_hba(0x80001F1Fu, 0x80000000u,
-                                UINT32_MAX, 0x00010000u,
+                                UINT32_MAX, 0x00010000u, 0u,
                                 &info) == PROS_AHCI_OK);
     assert(info.port_count == 32u && info.implemented_ports == UINT32_MAX);
 }
@@ -51,24 +51,32 @@ static void test_rejects_invalid_register_snapshots(void)
 {
     struct pros_ahci_hba_info info;
     uint32_t cap = (7u << 8) | 3u;
-    assert(pros_ahci_decode_hba(cap, 0u, 1u, 0x00010000u,
+    assert(pros_ahci_decode_hba(cap, 0u, 1u, 0x00010000u, 0u,
                                 &info) == PROS_AHCI_EIO);
-    assert(pros_ahci_decode_hba(cap, 0x80000000u, 0u, 0x00010000u,
+    assert(pros_ahci_decode_hba(cap, 0x80000000u, 0u, 0x00010000u, 0u,
                                 &info) == PROS_AHCI_OK);
     assert(info.port_count == 0u && info.implemented_ports == 0u);
-    assert(pros_ahci_decode_hba(cap, 0x80000000u, 0x10u, 0x00010000u,
+    assert(pros_ahci_decode_hba(cap, 0x80000000u, 0x10u, 0x00010000u, 0u,
                                 &info) == PROS_AHCI_EIO);
-    assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u, 0u,
+    assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u, 0u, 0u,
                                 &info) == PROS_AHCI_EUNSUPPORTED);
     assert(pros_ahci_decode_hba(UINT32_MAX, 0x80000000u, 1u,
-                                0x00010000u, &info) == PROS_AHCI_EIO);
+                                0x00010000u, 0u, &info) == PROS_AHCI_EIO);
     assert(pros_ahci_decode_hba(0u, 0x80000000u, 1u,
-                                0x00010000u, &info) == PROS_AHCI_OK);
+                                0x00010000u, 0u, &info) == PROS_AHCI_OK);
     assert(info.port_count == 1u && info.command_slots == 1u);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u,
-                                UINT32_MAX, &info) == PROS_AHCI_EIO);
+                                UINT32_MAX, 0u, &info) == PROS_AHCI_EIO);
     assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u,
-                                0x00010000u, 0) == PROS_AHCI_EINVAL);
+                                0x00010000u, 0u, 0) == PROS_AHCI_EINVAL);
+    assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u,
+                                0x00010000u, UINT32_MAX,
+                                &info) == PROS_AHCI_EIO);
+    assert(info.capabilities == 0u && info.capabilities2 == 0u &&
+           info.version == 0u && info.implemented_ports == 0u);
+    assert(pros_ahci_decode_hba(cap, 0x80000000u, 1u,
+                                0x00010000u, 0u, &info) == PROS_AHCI_OK);
+    assert(info.capabilities2 == 0u);
 }
 
 int main(void)
