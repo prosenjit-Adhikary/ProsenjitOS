@@ -75,7 +75,7 @@ protocol parser:
 
 - `make nvme-unit-test`: capability, Identify geometry, command construction,
   PRP list chaining, overflow and doorbell regressions.
-- `make nvme-controller-unit-test`: isolated hardware-path helper test.
+- `make nvme-controller-unit-test`: doorbell helper tests plus injected DMA unpin/free failures, proving that failed cleanup retains the buffer descriptor and never frees after an unpin failure.
 - `scripts/test_xhci_probe_order.sh`: PCI quiesced BAR sizing, CAP.DSTRD-derived
   MMIO window sizing, DMA cleanup/quarantine, controller restart rejection and
   NVMe queue-negotiation source contracts.
