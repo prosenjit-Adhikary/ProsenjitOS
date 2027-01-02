@@ -211,6 +211,8 @@ uint32_t process_test_registry_lock_waiters(void);
 int process_test_reap_claim(struct pros_process *parent,
                             struct pros_process *child);
 void process_test_reap_unclaim(struct pros_process *child);
+/* Inject one pre-unlink failure after process resources have been released. */
+void process_test_fail_next_unregister(void);
 /* Add/remove a host-only remote CPU-current slot with a strong object pin. */
 int process_test_set_remote_current(uint32_t slot,
                                     struct pros_process *process);
