@@ -773,13 +773,19 @@ int main(void)
         if (setup_child(&child_exec, 2020u) != 0 ||
             process_exec_load_begin(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_LOADING ||
+            process_exec_load_begin(&child_exec) == 0 ||
             process_thread_attach_begin(&child_exec) == 0 ||
             process_exec_load_finish(&child_exec, 1) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_AUTHORIZED ||
             process_exec_user_claim(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_PUBLISHING ||
+            process_thread_attach_begin_user(&child_exec) != 0 ||
+            process_thread_attach_lock_user(&child_exec, &attach_flags) != 0 ||
+            (process_thread_attach_unlock(attach_flags), 0) != 0 ||
+            (object_release(&child_exec.object), 0) != 0 ||
             process_exec_user_finish(&child_exec) != 0 ||
             process_exec_state(&child_exec) != PROS_EXEC_SPENT ||
+            process_exec_user_claim(&child_exec) == 0 ||
             process_exit(&child_exec, 120) != 0 ||
             process_wait(&parent_process, 2020u, &observed) != 0 ||
             observed != 120) {
