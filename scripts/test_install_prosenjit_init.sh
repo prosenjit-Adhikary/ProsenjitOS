@@ -21,7 +21,7 @@ image_path, manifest_path = sys.argv[1:]
 image = b"not-a-runnable-init-image"
 manifest = bytearray(160)
 manifest[0:8] = b"PROSINIT"
-struct.pack_into("<HHIHH", manifest, 8, 2, 160, 160, 1, 1)
+struct.pack_into("<HHIHH", manifest, 8, 1, 160, 160, 1, 0)
 struct.pack_into("<QIIQ", manifest, 20, len(image), 1, 0, 1)
 manifest[44:60] = bytes.fromhex(
     "e2dbb2714f052e6742b8f00f026056e5"
@@ -55,26 +55,26 @@ after="$(sha256sum "$TEST_DIR/should-remain-unchanged.img" | awk '{print $1}')"
   exit 1
 }
 
-# Malformed manifest shape, wrong purpose, and image/manifest mismatch are
-# rejected before a disk image is opened or any filesystem mutation starts.
-python3 - "$TEST_DIR/init.manifest" "$TEST_DIR/wrong-purpose.manifest" \
+# Nonzero reserved-field and image/manifest digest mismatch are rejected
+# before a disk image is opened or any filesystem mutation starts.
+python3 - "$TEST_DIR/init.manifest" "$TEST_DIR/reserved-field.manifest" \
   "$TEST_DIR/tampered-digest.manifest" <<'PY'
 import pathlib
 import sys
 
 source = bytearray(pathlib.Path(sys.argv[1]).read_bytes())
-wrong_purpose = bytearray(source)
-wrong_purpose[18:20] = (2).to_bytes(2, "little")
-pathlib.Path(sys.argv[2]).write_bytes(wrong_purpose)
+reserved_field = bytearray(source)
+reserved_field[18:20] = (2).to_bytes(2, "little")
+pathlib.Path(sys.argv[2]).write_bytes(reserved_field)
 tampered = bytearray(source)
 tampered[60] ^= 1
 pathlib.Path(sys.argv[3]).write_bytes(tampered)
 PY
-for manifest in "$TEST_DIR/wrong-purpose.manifest" \
+for manifest in "$TEST_DIR/reserved-field.manifest" \
                 "$TEST_DIR/tampered-digest.manifest"; do
   if "$INSTALLER" "$TEST_DIR/does-not-exist.img" \
        "$TEST_DIR/init.elf" "$manifest" >/dev/null 2>&1; then
-    echo "Installer accepted malformed/mismatched manifest: $manifest" >&2
+    echo "Installer accepted reserved-field/digest-invalid manifest: $manifest" >&2
     exit 1
   fi
 done
