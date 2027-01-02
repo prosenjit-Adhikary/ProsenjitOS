@@ -1356,13 +1356,16 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     /*
      * Preflight every remaining owner before the first irreversible release.
-     * Reaping blocks new process activity; the address-space preflight also
-     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
-     * references the address space.
+     * Reaping blocks new process activity. Pending TLB unmaps are allowed
+     * because address_space_destroy() drains their ACKs; CPU residency, pins
+     * and a still-loaded local CR3 remain hard admission failures. A partial
+     * root/cwd pair is valid only as retry progress after one vnode put
+     * succeeded and the next put failed.
      */
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         process_address_space_reapable(&child->address_space) != 0 ||
-        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
+        ((child->root_vnode || child->cwd_vnode) && !child->root_mount) ||
+        (!child->root_vnode && !child->cwd_vnode && child->root_mount) ||
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||
           child->root_vnode->mount != child->root_mount ||
