@@ -60,37 +60,28 @@ Any failure before publication must leave no externally visible child and no run
 
 Do not call final process unregister while the address-space root exists, a thread is live/current, or object references remain. Do not publish a PID/exit result before the corresponding lifecycle transition succeeds. A rollback error must be surfaced and diagnosed; it must not be hidden by returning a generic success.
 
-## Current WAIT/reap hardening status and remaining transactional gap
+## Current WAIT/reap hardening status
 
-The earlier stack/TSS preflight concern has been partly addressed in the current source and must not be repeated as an outstanding implementation item:
+The WAIT/reap path now has a retryable resource-release commit with explicit ownership invariants:
 
-- `process_wait()` claims exclusive reap ownership, validates the handle table and calls `address_space_can_destroy()` before teardown.
-- It checks root/cwd vnode pairing and basic vnode/mount/refcount invariants before teardown.
-- `thread_process_reapable()` rejects current/live/waiting/queued/active threads.
-- `thread_reap_process()` repeats the checks while holding the thread registry and run-queue locks. Before releasing any stack it validates checked base+size arithmetic, active TSS `RSP0`, current kernel `RSP`, CPU activity/pending transitions, stack-slot ownership, guard mappings, mapped physical pages and physical-page allocation identity.
-- The process cleanup contract now checks that these preflight steps precede thread/resource teardown.
+- `process_wait()` claims exclusive reap ownership, validates the handle table, checks root/cwd vnode pairing and ownership, and calls `process_address_space_reapable()` before teardown.
+- `thread_process_reapable()` rejects current/live/waiting/queued/active threads. `thread_reap_process()` repeats its checks while holding the thread registry and run-queue locks. Before releasing any stack it validates checked base+size arithmetic, active TSS `RSP0`, current kernel `RSP`, CPU activity/pending transitions, stack-slot ownership, guard mappings, mapped physical pages and physical-page allocation identity.
+- `handle_table_close_all()` validates the complete table before detaching entries. Under the process reaping gate, the table cannot gain new process-owned handles; the table-owned object references remain sufficient for each atomic `object_release()`. A validation failure occurs before any entry is detached.
+- `vfs_vnode_put()` either decrements the process-owned reference or returns before changing it. The process pointer is cleared only after a successful put, so a failed put remains retryable.
+- `address_space_destroy()` preserves its root while pending TLB work is awaiting ACK. On success it clears the root and owned/pending lists. `process_address_space_reapable()` accepts a previously destroyed address space on a later WAIT retry only when every ownership/residency/pin field is empty.
+- These owned fields are the teardown progress record: handle-table entries, vnode pointers/mount, and address-space root/list state record which stages have completed. A separate journal would duplicate this authoritative state.
+- If the final registry unlink fails after resources have been released, WAIT restores ZOMBIE state. A subsequent WAIT recognizes the already-destroyed address space and completes without a second vnode put or page-table free.
 
-These checks are source-level verified; the host process-reap test stubs `thread_process_reapable()`, `thread_reap_process()` and `address_space_can_destroy()`, so it does not prove the real page-table/TSS path at runtime.
+The host process-reap regression now injects one failure at each of three destructive boundaries: vnode put, address-space destroy, and final registry unlink after resource release. It checks the child remains retryable ZOMBIE, reference counts and ownership fields reflect only completed stages, and subsequent retries do not double-release resources. The real `thread_reap_process()` still has source-level preflight checks; the host process-reap test stubs the scheduler/thread reaper and therefore does not itself prove the privileged TSS/RSP/page-table stack-release path at runtime.
 
-### Still-open partial-teardown failure paths
+### Remaining process-management acceptance gates
 
-The remaining problem is not the order of the initial preflight; it is making every operation after preflight safely retryable:
+1. Add a privileged/QEMU WAIT/reap acceptance that exercises the real thread-stack/TSS/address-space preflight and teardown path, including a retry after a controlled TLB-ACK or equivalent safe pre-destruction failure. Host stubs are not sufficient for this gate.
+2. Add a real QEMU test invoking public SPAWN from a CPL3 parent, proving the child reaches CPL3 at its ELF entry with the expected argument/environment stack, exits, and is reaped by WAIT. The current CPL3 probe proves only that an unmapped SPAWN request is rejected with EACCES.
+3. Production application-publisher trust remains intentionally unprovisioned. Positive production SPAWN requires an owner-approved application public key and a matching private key kept outside the repository. Do not generate a new production key or reuse the separate `/init` trust anchor.
+4. A production `/init` ELF, owner-signed release-manifest provisioning, and a userspace init/service supervisor remain separate deliverables. The signed installer and kernel startup path do not constitute those userspace artifacts.
 
-- `handle_table_close_all()` validates the table, detaches all entries and advances generations under its lock, then releases object references outside the lock. If an `object_release()` fails, it returns an error after entries have already been cleared. The process-level handle validation does not make those releases atomic with unrelated object reference transitions.
-- `process_release_resources()` then releases the cwd vnode, the root vnode and finally destroys the address space. A vnode-put or address-space-destroy failure can occur after earlier handles or vnode references have already been released.
-- `process_wait()` returns the child to a retryable ZOMBIE state on a resource-release error, but there is no per-resource teardown journal that records which references were successfully released. A later WAIT retry therefore needs explicit proof that it cannot double-release, lose a reference, or expose partially torn-down resources.
-- `thread_reap_process()` releases validated kernel stacks before process resource teardown. Its preflight is complete for the stack fields it owns, but the current host tests replace this implementation with stubs and do not inject failures into the real stack/page-table release path.
-
-Required remaining work:
-
-1. Introduce a per-process teardown stage/progress record, or prove and enforce a non-failing commit after preflight. Each resource release must be idempotent and its completion recorded before the next destructive boundary.
-2. Ensure handle close failures preserve enough ownership information to retry or quarantine safely; do not silently discard detached entries or repeat `object_release()`.
-3. Make cwd/root vnode release and address-space destruction resumable without double-put/double-free. Keep the process PID and exit status quarantined until teardown completes.
-4. Add deterministic fault injection at each resource-release boundary. Assert exact reference counts, handle generations/entries, vnode refs, address-space mappings/root, stack registry, TSS/RSP, ZOMBIE/reaping state and exit code before and after retry.
-5. Add a real-kernel/QEMU or equivalent privileged test for the stack/TSS/address-space preflight. Host stubs alone are not acceptance evidence.
-6. Keep SMP lifecycle concurrency fail-closed until the teardown progress state and its locking protocol are proven across CPUs.
-
-These are source-confirmed failure semantics, not evidence that ordinary successful WAIT currently fails. Do not label process teardown transactional or complete until the retry/fault-injection gates pass.
+These are explicit remaining acceptance/deployment gates; do not label the full Process Management scope complete or release-ready until they are satisfied.
 ## Required lifecycle semantics
 
 - Parent exit policy must be explicit: reject exit while live children exist, or implement reparenting before permitting exit. Do not leave dangling parent pointers.
