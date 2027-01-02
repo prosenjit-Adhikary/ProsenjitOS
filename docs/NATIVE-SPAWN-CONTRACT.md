@@ -105,7 +105,7 @@ Before marking spawn implemented:
 1. Source-level tests for each failure point and rollback ownership.
 2. Tests proving failed spawn leaves no PID-visible child, runnable thread, leaked address space, kernel stack, handle, or VFS reference.
 3. Tests for malformed ELF, invalid user buffers, oversized arguments, permission/admission denial, allocation failure, and PID collision/exhaustion.
-4. A real QEMU test invoking public SPAWN from a CPL3 parent, proving the child reaches CPL3 at its ELF entry with the expected argument/environment stack, exits, and is reaped by WAIT.
+4. A real QEMU test invoking public SPAWN from a CPL3 parent, proving the child reaches CPL3 at its ELF entry with the expected argument/environment stack, exits, and is reaped by WAIT. A test-only CPL3 QEMU probe now covers the negative boundary case (an unmapped request pointer is rejected with EACCES); this is not positive child-launch acceptance.
 5. Exit/wait/reap tests including live-thread refusal, child ownership, failed user copy-out, and repeated cleanup.
 6. Warnings-as-errors build and focused kernel regressions.
 7. QEMU boot/serial evidence for the exact tested commit, plus security checks. Do not count queued or still-running jobs as passes.

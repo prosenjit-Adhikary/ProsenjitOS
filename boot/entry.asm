@@ -349,6 +349,14 @@ user_test_entry:
     mov r14, rdx
     mov byte [rdx], 0x5A
 
+    ; Exercise public PROCESS_SPAWN from CPL3 with an unmapped request.
+    ; The syscall must reject the user range before reading request memory.
+    mov rax, 20                  ; PROSENJIT_SYS_PROCESS_SPAWN
+    mov rdi, 0x00007FFFFFFFFFF0 ; crosses the canonical user boundary
+    int 0x80
+    cmp rax, -13                 ; PROSENJIT_SYSCALL_EACCES
+    jne .user_halt
+
     ; Exercise the shared user/kernel ABI and verify the return value.
     mov rax, 1
     int 0x80

@@ -3161,6 +3161,7 @@ void user_mode_test_complete(void) {
         }
         serial_write("ProsenjitOS: CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed\n");
     }
+    serial_write("ProsenjitOS: CPL3 public PROCESS_SPAWN rejects unmapped request pointer; fail-closed boundary passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -3912,6 +3913,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+#ifdef PROSENJIT_TEST_BOOT
+    /* The embedded CPL3 harness explicitly tests the public SPAWN ABI. */
+    init_process.syscall_policy |=
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);
+#endif
     serial_write("ProsenjitOS: init process VFS baseline; address=");
     serial_hex64((uint64_t)(uintptr_t)&init_process);
     serial_write(" root_mount=");

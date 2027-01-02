@@ -142,4 +142,22 @@ assert not string_valid(bytes(unterminated), HEADER, 4, MAX_STRING, True, HEADER
 assert MAX_ARGS == 64 and MAX_ENVS == 64
 assert MAX_REQUEST >= HEADER and MAX_STRING < MAX_REQUEST
 
+# The embedded CPL3 QEMU fixture invokes the public SPAWN syscall with a
+# canonical-but-unmapped request range. The test process grants only this
+# syscall for the fixture; production process policy remains unchanged.
+boot_entry = Path("boot/entry.asm").read_text(encoding="utf-8")
+kernel_source = Path("kernel/kernel.c").read_text(encoding="utf-8")
+require(boot_entry, "mov rax, 20                  ; PROSENJIT_SYS_PROCESS_SPAWN",
+        "CPL3 public SPAWN runtime fixture")
+require(boot_entry, "mov rdi, 0x00007FFFFFFFFFF0",
+        "unmapped SPAWN request pointer")
+require(boot_entry, "cmp rax, -13                 ; PROSENJIT_SYSCALL_EACCES",
+        "fail-closed SPAWN range rejection")
+require(kernel_source,
+        "init_process.syscall_policy |=\n        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);",
+        "test-only SPAWN syscall admission")
+require(kernel_source,
+        "CPL3 public PROCESS_SPAWN rejects unmapped request pointer; fail-closed boundary passed",
+        "CPL3 SPAWN QEMU acceptance marker")
+
 print("Native process SPAWN ABI boundary contract passed (hostile spans, strings, vectors, header revalidation, and fail-closed outputs).")
