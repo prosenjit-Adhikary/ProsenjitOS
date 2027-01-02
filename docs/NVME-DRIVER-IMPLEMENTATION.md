@@ -8,8 +8,11 @@ protocol parser:
 - PCI class 01/08/02 discovery and live BDF/class/header identity checks.
 - Bus-master disable before controller admission; bounded BAR0 bootstrap
   mapping; CC.EN clear and CSTS.RDY wait before destructive BAR sizing.
-- Full BAR extent validation followed by mapping only the 8-KiB register and
-  first-I/O-queue doorbell window. Larger BAR extents are not mapped wholesale.
+- Full BAR extent validation followed by an initial 8-KiB register/doorbell
+  mapping. The required page-aligned doorbell window is calculated from
+  CAP.DSTRD and the QID 1 completion doorbell; the BAR is remapped only when
+  that validated window exceeds the initial mapping. Larger BAR extents are
+  never mapped wholesale.
 - CAP/VS/CC/CSTS validation, 4-KiB host-page selection, bounded Admin SQ/CQ
   allocation, DMA pinning and synchronization.
 - Identify Controller, active namespace-list pagination, Identify Namespace,
@@ -20,6 +23,9 @@ protocol parser:
 - Read, write and flush command submission; PRP1/PRP2 and chained PRP-list
   construction; completion CID/SQID/phase/status checks.
 - MDTS-aware bounded transfer chunking and block-device registration.
+- DMA release failures are fail-closed: an allocation is never freed after an
+  unpin failure, cleanup retains descriptors that could not be released, and a
+  controller with retained/quarantined resources cannot be restarted in place.
 - A fail-closed timeout path: a command whose completion is uncertain keeps
   its DMA buffers pinned; the driver disables bus mastering, asks the
   controller to stop, and only releases DMA after CSTS.RDY clears. If the
@@ -54,12 +60,14 @@ protocol parser:
    are allocated, pinned and initialized.
 2. Do not free a DMA buffer after a posted command timeout unless the controller
    has been stopped and bus mastering revoked successfully.
-3. Do not register a namespace until its Identify data and block geometry have
+3. If DMA unpin/free cleanup fails, retain the allocation descriptor and mark the
+   controller failed; never overwrite that controller state with a fresh start.
+4. Do not register a namespace until its Identify data and block geometry have
    been validated.
-4. Do not infer boot-device identity from PCI class alone. Root selection
+5. Do not infer boot-device identity from PCI class alone. Root selection
    accepts only a unique valid ProsenjitFS candidate; ambiguous NVMe roots fail
    closed.
-5. Do not format or modify a real disk automatically. The destructive
+6. Do not format or modify a real disk automatically. The destructive
    write/read/flush/restore acceptance routine is compiled only for the
    disposable QEMU test boot and restores the original first logical block.
 
@@ -68,8 +76,9 @@ protocol parser:
 - `make nvme-unit-test`: capability, Identify geometry, command construction,
   PRP list chaining, overflow and doorbell regressions.
 - `make nvme-controller-unit-test`: isolated hardware-path helper test.
-- `scripts/test_xhci_probe_order.sh`: PCI quiesced BAR sizing and NVMe
-  bounded-window/queue-negotiation source contracts.
+- `scripts/test_xhci_probe_order.sh`: PCI quiesced BAR sizing, CAP.DSTRD-derived
+  MMIO window sizing, DMA cleanup/quarantine, controller restart rejection and
+  NVMe queue-negotiation source contracts.
 - Build/Boot QEMU fixture attaches a freshly formatted native ProsenjitFS
   image to an explicit QEMU NVMe controller and requires controller discovery,
   Admin Identify, I/O queue creation, namespace block registration,
