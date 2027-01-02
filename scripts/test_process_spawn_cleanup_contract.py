@@ -61,8 +61,13 @@ ordered(spawn, (
     "spawn_staged, 0u",
     "thread_enqueue(&slot->thread)",
 ), "signed staged child construction/publication")
-require(spawn, "pros_app_authorization_clear(&app_authorization);",
-        "unconsumed application authorization cleanup")
+ordered(spawn, (
+    "cleanup:",
+    "pros_app_authorization_clear(&app_authorization);",
+    "process_spawn_cleanup_slot(slot)",
+    "out:",
+    "pros_app_authorization_clear(&app_authorization);",
+), "authorization release before process teardown and final buffer release")
 if "pros_elf_load_with_args(" in spawn:
     raise SystemExit("spawn must not map the caller-owned mutable image buffer directly")
 
