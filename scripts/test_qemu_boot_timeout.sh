@@ -16,14 +16,19 @@ eight_vcpu_count=0
 if grep -Fq -- '-smp 8' "$workflow_file"; then
   eight_vcpu_count=1
 fi
-expected_boot_count=$((6 + eight_vcpu_count))
-if ! grep -Fq 'Boot-testing a standalone xHCI USB HID keyboard.' "$workflow_file" ||
-   ! grep -Fq 'ProsenjitOS: xHCI boot HID first interrupt-IN report passed' "$workflow_file"; then
-  echo "::error::The standalone USB HID QEMU fixture and its live input acceptance marker must remain enabled."
+# The standalone USB-HID smoke test is an optional sixth standard fixture.
+hid_fixture_count=0
+if grep -Fq -- '-device usb-kbd,bus=usb.0' "$workflow_file"; then
+  hid_fixture_count=1
+fi
+if [[ "$hid_fixture_count" -ne 1 ]] ||
+   ! grep -Fq 'Boot-testing a standalone xHCI USB HID keyboard.' "$workflow_file"; then
+  echo "::error::The standalone USB-HID QEMU fixture must remain enabled."
   exit 1
 fi
+expected_boot_count=$((5 + eight_vcpu_count + hid_fixture_count))
 if [[ "${#timeout_values[@]}" -ne "$expected_boot_count" ]]; then
-  echo "::error::Expected $expected_boot_count QEMU boot-test commands (six standard fixtures plus an optional eight-vCPU UEFI fixture); found ${#timeout_values[@]}"
+  echo "::error::Expected $expected_boot_count QEMU boot-test commands (five standard fixtures, optional USB-HID fixture, and optional eight-vCPU UEFI fixture); found ${#timeout_values[@]}"
   exit 1
 fi
 
@@ -39,10 +44,20 @@ for seconds in "${timeout_values[@]}"; do
   esac
 done
 expected_one_hundred_twenty_second_count="$eight_vcpu_count"
-if [[ "$thirty_second_count" -ne 4 ||
+expected_thirty_second_count=$((3 + hid_fixture_count))
+if [[ "$thirty_second_count" -ne "$expected_thirty_second_count" ||
       "$ninety_second_count" -ne 2 ||
       "$one_hundred_twenty_second_count" -ne "$expected_one_hundred_twenty_second_count" ]]; then
-  echo "::error::Expected four 30-second fixtures, two 90-second OVMF fixtures, and $expected_one_hundred_twenty_second_count 120-second eight-vCPU fixture(s); found 30s=$thirty_second_count, 90s=$ninety_second_count, 120s=$one_hundred_twenty_second_count"
+  echo "::error::Expected $expected_thirty_second_count 30-second fixtures, two 90-second OVMF fixtures, and $expected_one_hundred_twenty_second_count 120-second eight-vCPU fixture(s); found 30s=$thirty_second_count, 90s=$ninety_second_count, 120s=$one_hundred_twenty_second_count"
+  exit 1
+fi
+
+if [[ "$hid_fixture_count" -eq 1 ]] &&
+   { ! grep -Fq 'timeout -k 2s 30s qemu-system-x86_64' "$workflow_file" ||
+     ! grep -Fq -- '-device qemu-xhci,id=usb' "$workflow_file" ||
+     ! grep -Fq -- '-device usb-kbd,bus=usb.0' "$workflow_file" ||
+     ! grep -Fq 'ProsenjitOS: xHCI boot HID first interrupt-IN report passed' "$workflow_file"; }; then
+  echo "::error::The standalone USB-HID fixture must use a bounded QEMU xHCI/keyboard boot and require a decoded first interrupt-IN report."
   exit 1
 fi
 
@@ -71,4 +86,4 @@ if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
   exit 1
 fi
 
-echo "QEMU boot timeout policy test passed (four 30-second base fixtures including USB HID, two 90-second UEFI 2/4-vCPU fixtures, native BIOS, and an optional 120-second eight-vCPU UEFI fixture)."
+echo "QEMU boot timeout policy test passed ($expected_thirty_second_count 30-second fixtures, two 90-second UEFI 2/4-vCPU fixtures, an optional standalone USB-HID fixture, native BIOS, and an optional 120-second eight-vCPU UEFI fixture)."
