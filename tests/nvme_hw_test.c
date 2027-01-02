@@ -29,7 +29,7 @@ int main(void)
     struct pros_dma_buffer buffer;
 
     if (pros_nvme_controller_selftest() != PROS_NVME_OK) {
-        fputs("NVMe doorbell register offset tests failed\\n", stderr);
+        fputs("NVMe doorbell register offset tests failed\n", stderr);
         return 1;
     }
 
@@ -40,7 +40,7 @@ int main(void)
     if (pros_nvme_test_dma_release(&controller, &buffer) != PROS_NVME_EIO ||
         fake_free_calls != 0u || buffer.physical_address != 0x1000u ||
         buffer.pin_count != 1u) {
-        fputs("NVMe DMA unpin-failure quarantine test failed\\n", stderr);
+        fputs("NVMe DMA unpin-failure quarantine test failed\n", stderr);
         return 1;
     }
 
@@ -50,7 +50,7 @@ int main(void)
     fake_free_calls = 0u;
     if (pros_nvme_test_dma_release(&controller, &buffer) != PROS_NVME_OK ||
         fake_free_calls != 1u || buffer.physical_address != 0u) {
-        fputs("NVMe DMA normal-release test failed\\n", stderr);
+        fputs("NVMe DMA normal-release test failed\n", stderr);
         return 1;
     }
 
@@ -61,7 +61,7 @@ int main(void)
     if (pros_nvme_test_dma_release(&controller, &buffer) != PROS_NVME_EIO ||
         fake_free_calls != 1u || buffer.physical_address != 0x3000u ||
         buffer.pin_count != 0u) {
-        fputs("NVMe DMA free-failure retention test failed\\n", stderr);
+        fputs("NVMe DMA free-failure retention test failed\n", stderr);
         return 1;
     }
 
