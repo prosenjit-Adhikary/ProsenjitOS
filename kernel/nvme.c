@@ -31,6 +31,89 @@ int pros_nvme_validate_live_identity(const struct pros_pci_device *device,
   return PROS_NVME_EIO;
  return PROS_NVME_OK;
 }
+
+static uint32_t nvme_mmio_read32(uint64_t base,uint32_t offset)
+{
+ uint32_t value=*(volatile const uint32_t *)(uintptr_t)(base+offset);
+ __asm__ volatile("lfence" : : : "memory");
+ return value;
+}
+static uint64_t nvme_mmio_read64(uint64_t base,uint32_t offset)
+{
+ uint64_t value=*(volatile const uint64_t *)(uintptr_t)(base+offset);
+ __asm__ volatile("lfence" : : : "memory");
+ return value;
+}
+static int nvme_bar_same(const struct pros_pci_bar_assignment*a,
+                         const struct pros_pci_bar_assignment*b)
+{
+ return a&&b&&a->base==b->base&&a->vendor_id==b->vendor_id&&
+  a->device_id==b->device_id&&a->bus==b->bus&&a->slot==b->slot&&
+  a->function==b->function&&a->bar_index==b->bar_index&&
+  a->is_io==b->is_io&&a->is_64bit==b->is_64bit&&
+  a->prefetchable==b->prefetchable;
+}
+int pros_nvme_probe_pci(const struct pros_pci_device *device,
+                        struct pros_nvme_pci_probe *probe)
+{
+ struct pros_pci_bar_assignment bar={0},after={0};
+ struct pros_pci_mmio_bar mapped={0};
+ struct pros_nvme_pci_probe result={0};
+ uint32_t live_id=0u,live_class=0u,live_header=0u;
+ uint32_t after_id=0u,after_class=0u,after_header=0u;
+ uint8_t selected_mps;
+ int rc;
+ if(!device||!probe)return PROS_NVME_EINVAL;
+ *probe=(struct pros_nvme_pci_probe){0};
+ if(!pros_nvme_is_controller(device))return PROS_NVME_ENODEV;
+ if(pci_config_read32(device->bus,device->slot,device->function,0u,&live_id)!=PROS_PCI_OK||
+    pci_config_read32(device->bus,device->slot,device->function,0x08u,&live_class)!=PROS_PCI_OK||
+    pci_config_read32(device->bus,device->slot,device->function,0x0Cu,&live_header)!=PROS_PCI_OK)
+  return PROS_NVME_EIO;
+ if(pros_nvme_validate_live_identity(device,live_id,live_class,live_header)!=PROS_NVME_OK)
+  return PROS_NVME_EIO;
+ if(pci_read_bar_assignment(device,0u,&bar)!=PROS_PCI_OK||
+    bar.bar_index!=0u||bar.is_io||bar.base==0u||
+    (bar.base&0xFFFu)||bar.base>UINT64_MAX-0x1000u||
+    (bar.command&4u))return PROS_NVME_EIO;
+ rc=pci_map_nvme_register_page(device,&bar,&mapped);
+ if(rc!=PROS_PCI_OK)return rc==PROS_PCI_EUNSUPPORTED?PROS_NVME_EUNSUPPORTED:PROS_NVME_EIO;
+ result.capabilities=nvme_mmio_read64(mapped.virtual_address,0x00u);
+ result.version=nvme_mmio_read32(mapped.virtual_address,0x08u);
+ result.controller_config=nvme_mmio_read32(mapped.virtual_address,0x14u);
+ result.controller_status=nvme_mmio_read32(mapped.virtual_address,0x1Cu);
+ rc=pci_read_bar_assignment(device,0u,&after);
+ if(pci_config_read32(device->bus,device->slot,device->function,0u,&after_id)!=PROS_PCI_OK||
+    pci_config_read32(device->bus,device->slot,device->function,0x08u,&after_class)!=PROS_PCI_OK||
+    pci_config_read32(device->bus,device->slot,device->function,0x0Cu,&after_header)!=PROS_PCI_OK)
+  rc=PROS_PCI_EIO;
+ if(rc!=PROS_PCI_OK||!nvme_bar_same(&bar,&after)||
+    pros_nvme_validate_live_identity(device,after_id,after_class,after_header)!=PROS_NVME_OK){
+  pci_unmap_mmio_bar(&mapped);return PROS_NVME_EIO;
+ }
+ pci_unmap_mmio_bar(&mapped);
+ if(result.capabilities==UINT64_MAX||result.version==UINT32_MAX||
+    result.controller_config==UINT32_MAX||result.controller_status==UINT32_MAX)
+  return PROS_NVME_EIO;
+ rc=pros_nvme_decode_capabilities(result.capabilities,&result.caps);
+ if(rc!=PROS_NVME_OK||result.caps.max_queue_entries<1u||
+    ((result.version>>16)&0xFFFFu)==0u)
+  return PROS_NVME_EUNSUPPORTED;
+ result.enabled=(uint8_t)(result.controller_config&1u);
+ result.ready=(uint8_t)(result.controller_status&1u);
+ if(result.controller_status&(1u<<1))return PROS_NVME_EIO;
+ if(result.enabled!=result.ready)return PROS_NVME_ESTATE;
+ if(result.enabled){
+  selected_mps=(uint8_t)((result.controller_config>>7)&15u);
+  if(selected_mps<(uint8_t)(result.caps.min_page_shift-12u)||
+     selected_mps>(uint8_t)(result.caps.max_page_shift-12u)||
+     ((result.controller_config>>16)&15u)!=6u||
+     ((result.controller_config>>20)&15u)!=4u)
+   return PROS_NVME_EUNSUPPORTED;
+ }
+ result.pci=*device;result.bar0_physical=bar.base;*probe=result;
+ return PROS_NVME_OK;
+}
 int pros_nvme_discover(const struct pros_pci_device *inventory,
                        uint32_t inventory_count,
                        struct pros_pci_device *controllers,
