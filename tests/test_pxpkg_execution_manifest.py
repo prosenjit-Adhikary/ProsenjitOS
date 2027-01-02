@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER = ROOT / "scripts" / "pxpkg_build.py"
 MAGIC = b"PROSINIT"
-DOMAIN = b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\\0"
+DOMAIN = b"ProsenjitOS:execution-manifest:v2:NATIVE_APP\0"
 
 
 class PackageExecutionManifestTests(unittest.TestCase):
