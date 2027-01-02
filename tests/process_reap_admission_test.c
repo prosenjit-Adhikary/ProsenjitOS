@@ -191,6 +191,7 @@ int address_space_destroy(struct pros_address_space *space)
     if (atomic_exchange_explicit(&fail_next_address_space_destroy, 0,
                                  memory_order_acq_rel))
         return -1;
+    space->pending_unmaps = 0;
     space->root = 0;
     atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
     return 0;
@@ -198,6 +199,12 @@ int address_space_destroy(struct pros_address_space *space)
 
 int address_space_can_destroy(const struct pros_address_space *space)
 {
+    return (space && space->root && !space->pending_unmaps) ? 0 : -1;
+}
+
+int address_space_can_reap(const struct pros_address_space *space)
+{
+    /* Pending TLB records are drained by address_space_destroy(). */
     return (space && space->root) ? 0 : -1;
 }
 
@@ -682,8 +689,11 @@ int main(void)
             atomic_load_explicit(&destroy_calls, memory_order_acquire);
         if (process_create(&parent_process, &staged_child, 2030u,
                            PROS_SECURITY_LIMITED) != 0 ||
-            process_attach_published_root(&staged_child) != 0 ||
-            process_exit(&staged_child, 130) != 0)
+            process_attach_published_root(&staged_child) != 0)
+            return 1;
+        staged_child.address_space.pending_unmaps =
+            (struct pros_tlb_pending_unmap *)(uintptr_t)0x1234u;
+        if (process_exit(&staged_child, 130) != 0)
             return 1;
 
         atomic_store_explicit(&fail_next_vnode_put, 1, memory_order_release);
@@ -693,6 +703,7 @@ int main(void)
             process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
             !staged_child.root_mount || !staged_child.root_vnode ||
             !staged_child.cwd_vnode || !staged_child.address_space.root ||
+            !staged_child.address_space.pending_unmaps ||
             rootfs_test_root.refcount != 3u)
             return 1;
 
@@ -703,6 +714,7 @@ int main(void)
             process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
             staged_child.root_mount || staged_child.root_vnode ||
             staged_child.cwd_vnode || !staged_child.address_space.root ||
+            !staged_child.address_space.pending_unmaps ||
             rootfs_test_root.refcount != 1u)
             return 1;
 
@@ -711,6 +723,7 @@ int main(void)
             observed != -1 ||
             process_state(&staged_child) != PROS_PROCESS_ZOMBIE ||
             staged_child.address_space.root ||
+            staged_child.address_space.pending_unmaps ||
             rootfs_test_root.refcount != 1u ||
             atomic_load_explicit(&destroy_calls, memory_order_acquire) !=
                 destroyed_before + 1u)
