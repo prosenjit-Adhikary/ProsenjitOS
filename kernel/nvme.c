@@ -207,6 +207,87 @@ int pros_nvme_plan_prps(uint64_t addr,uint64_t bytes,uint32_t page,struct pros_n
  remain=pages;out->first_page_offset=off;out->data_page_count=(uint32_t)pages;
  out->prp_list_entries=remain<=2u?0u:(uint32_t)(remain-1u);out->transfer_bytes=bytes;return PROS_NVME_OK;
 }
+
+int pros_nvme_prp_list_page_count(uint32_t data_pages,uint32_t page,
+                                  uint32_t *list_pages)
+{
+ uint64_t entries,capacity,pages;
+ if(!list_pages||page<4096u||page>PROS_NVME_MAX_PAGE_SIZE||
+    (page&(page-1u)))return PROS_NVME_EINVAL;
+ *list_pages=0u;
+ if(data_pages<=2u)return PROS_NVME_OK;
+ entries=(uint64_t)data_pages-1u;capacity=(uint64_t)page/8u;
+ if(capacity<2u)return PROS_NVME_EINVAL;
+ pages=(entries-1u)/(capacity-1u)+(((entries-1u)%(capacity-1u))!=0u);
+ if(pages>UINT32_MAX)return PROS_NVME_EOVERFLOW;
+ *list_pages=(uint32_t)pages;return PROS_NVME_OK;
+}
+int pros_nvme_build_prp_list(uint64_t data_address,uint32_t data_pages,
+                             uint32_t page,uint64_t list_bus,
+                             uint64_t *entries,uint32_t capacity,
+                             uint32_t *list_pages)
+{
+ uint32_t pages;uint64_t page_entries,required,first_data,last_data;
+ int rc=pros_nvme_prp_list_page_count(data_pages,page,&pages);
+ if(rc!=PROS_NVME_OK||!list_pages)return rc==PROS_NVME_OK?PROS_NVME_EINVAL:rc;
+ *list_pages=pages;
+ if(data_pages<=2u)return PROS_NVME_OK;
+ if(!data_address||!entries||!list_bus||(list_bus&(uint64_t)(page-1u)))
+  return PROS_NVME_EINVAL;
+ page_entries=(uint64_t)page/8u;required=(uint64_t)pages*page_entries;
+ if(required>capacity||required>UINT32_MAX||
+    list_bus>UINT64_MAX-(uint64_t)pages*page)
+  return PROS_NVME_EOVERFLOW;
+ first_data=(data_address&~(uint64_t)(page-1u))+(uint64_t)page;
+ if((uint64_t)(data_pages-2u)>(UINT64_MAX-first_data)/page)
+  return PROS_NVME_EOVERFLOW;
+ last_data=first_data+(uint64_t)(data_pages-2u)*page;
+ (void)last_data;
+ for(uint64_t i=0u;i<required;i++)entries[i]=0u;
+ {
+  uint64_t remaining=(uint64_t)data_pages-1u;
+  uint64_t next_data=first_data;
+  for(uint32_t p=0u;p<pages;p++){
+   uint64_t base=(uint64_t)p*page_entries;
+   uint64_t slots=(p+1u<pages)?page_entries-1u:remaining;
+   if(slots>remaining||slots>page_entries)return PROS_NVME_EOVERFLOW;
+   for(uint64_t j=0u;j<slots;j++){
+    entries[base+j]=next_data;
+    if(next_data>UINT64_MAX-page)return PROS_NVME_EOVERFLOW;
+    next_data+=page;
+   }
+   remaining-=slots;
+   if(p+1u<pages)
+    entries[base+page_entries-1u]=list_bus+(uint64_t)(p+1u)*page;
+  }
+  if(remaining!=0u)return PROS_NVME_EOVERFLOW;
+ }
+ return PROS_NVME_OK;
+}
+int pros_nvme_build_io_command(struct pros_nvme_command *cmd,
+                               uint16_t cid,uint8_t opcode,uint32_t nsid,
+                               uint64_t slba,uint32_t blocks,uint32_t page,
+                               uint64_t prp1,uint64_t prp2)
+{
+ if(!cmd||page<4096u||page>PROS_NVME_MAX_PAGE_SIZE||
+    (page&(page-1u)))return PROS_NVME_EINVAL;
+ if(opcode==0u){
+  if(nsid==0u||blocks!=0u||slba!=0u||prp1!=0u||prp2!=0u)
+   return PROS_NVME_EINVAL;
+ }else if(opcode==1u||opcode==2u){
+  if(nsid==0u||blocks==0u||blocks>65536u||prp1==0u||
+     (prp2&&(prp2&(uint64_t)(page-1u))))return PROS_NVME_EINVAL;
+ }else return PROS_NVME_EUNSUPPORTED;
+ *cmd=(struct pros_nvme_command){0};
+ cmd->command_dword0=(uint32_t)opcode|((uint32_t)cid<<16);
+ cmd->namespace_id=nsid;cmd->data_pointer1=prp1;cmd->data_pointer2=prp2;
+ if(opcode!=0u){
+  cmd->command_dword10=(uint32_t)slba;
+  cmd->command_dword11=(uint32_t)(slba>>32);
+  cmd->command_dword12=(blocks-1u)&0xFFFFu;
+ }
+ return PROS_NVME_OK;
+}
 int pros_nvme_doorbell_offset(uint32_t qid,uint8_t cq,uint8_t shift,uint64_t*out){
  uint64_t index,stride;if(!out||cq>1u||shift>15u)return PROS_NVME_EINVAL;
  index=(uint64_t)qid*2u+(cq?1u:0u);stride=4ULL<<shift;
