@@ -130,6 +130,8 @@ static struct pros_process_exit_job process_exit_queue[
 static uint32_t process_exit_queue_head;
 static uint32_t process_exit_queue_tail;
 static uint32_t process_exit_queue_count;
+/* Reserved overflow slot: the sole worker cannot lose a retry if producers refill the ring. */
+static struct pros_process_exit_job process_exit_retry_job;
 static struct pros_ticket_lock process_exit_queue_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 #ifndef PROSENJIT_HOST_TEST
@@ -395,6 +397,7 @@ int process_manager_init(void)
     process_exit_queue_head = 0u;
     process_exit_queue_tail = 0u;
     process_exit_queue_count = 0u;
+    process_exit_retry_job = (struct pros_process_exit_job){0};
     process_exit_worker_initialized = 0u;
 #ifdef PROSENJIT_HOST_TEST
     host_current_process = 0;
@@ -2295,6 +2298,13 @@ static int process_exit_queue_pop(struct pros_process_exit_job *job)
     if (!job)
         return -1;
     flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+    /* A failed requeue uses a reserved slot and is serviced before the ring. */
+    if (process_exit_retry_job.process) {
+        *job = process_exit_retry_job;
+        process_exit_retry_job = (struct pros_process_exit_job){0};
+        pros_ticket_lock_release(&process_exit_queue_lock, flags);
+        return 1;
+    }
     if (process_exit_queue_count == 0u) {
         pros_ticket_lock_release(&process_exit_queue_lock, flags);
         return 0;
@@ -2339,11 +2349,15 @@ static void process_exit_worker_entry(void)
             pros_ticket_lock_release(&process_registry_lock, flags);
             if (still_registered) {
                 if (process_spawn_queue_exit(job.process, job.exit_code) != 0) {
-                    flags = pros_ticket_lock_acquire(&process_registry_lock);
-                    if (process_is_registered_locked(job.process))
-                        __atomic_store_n(&job.process->exit_work_queued, 0u,
-                                         __ATOMIC_RELEASE);
-                    pros_ticket_lock_release(&process_registry_lock, flags);
+                    /*
+                     * Producers may refill the ring after this worker pops a
+                     * job. Preserve the failed retry in the reserved slot;
+                     * process_exit_queue_pop() prioritizes it next iteration.
+                     * The single-worker invariant guarantees the slot is empty.
+                     */
+                    flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+                    process_exit_retry_job = job;
+                    pros_ticket_lock_release(&process_exit_queue_lock, flags);
                 }
             }
             __asm__ volatile ("sti; hlt; cli" ::: "memory");

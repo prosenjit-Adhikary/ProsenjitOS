@@ -119,6 +119,24 @@ ordered(wait, (
 require(process, "waiter_thread = 0", "waiter detachment on child exit/reap")
 require(thread, "wait_wake_pending", "deferred user-frame wake")
 
+# The single exit worker must preserve a failed requeue even if producers
+# refill the bounded ring; its reserved retry slot is drained first.
+queue_pop_start = process.index("static int process_exit_queue_pop(")
+queue_pop_end = process.index("\n}", queue_pop_start) + 2
+queue_pop = process[queue_pop_start:queue_pop_end]
+ordered(queue_pop, (
+    "if (process_exit_retry_job.process)",
+    "*job = process_exit_retry_job",
+    "process_exit_retry_job = (struct pros_process_exit_job){0}",
+    "if (process_exit_queue_count == 0u)",
+), "reserved process-exit retry slot priority")
+worker_start = process.index("static void process_exit_worker_entry(void)")
+worker_end = process.index("\n#endif", worker_start)
+worker = process[worker_start:worker_end]
+require(worker, "process_exit_retry_job = job", "process-exit retry survives a full queue")
+require(worker, "process_spawn_queue_exit(job.process, job.exit_code) != 0",
+        "bounded exit queue overflow branch")
+
 # A user's own exit parks before the worker can start teardown. The worker is
 # initialized on the production boot path before the signed /init is started.
 exit_start = process.index("int process_request_user_exit(")
