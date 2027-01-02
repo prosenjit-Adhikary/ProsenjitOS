@@ -590,7 +590,7 @@ int main(void)
                 break;
         }
         if (queued != 16u ||
-            process_terminate_child(&parent_process, 2012u, 77) == 0 ||
+            process_terminate_child(&parent_process, 2012u, 77) != -2 ||
             __atomic_load_n(&child_terminate_full.exit_work_queued,
                             __ATOMIC_ACQUIRE) != 0u)
             return 1;
@@ -641,7 +641,7 @@ int main(void)
                 break;
         }
         if (queued != 16u ||
-            process_request_user_exit(&child_user_exit_full, 79) == 0 ||
+            process_request_user_exit(&child_user_exit_full, 79) != -2 ||
             __atomic_load_n(&child_user_exit_full.exit_work_queued,
                             __ATOMIC_ACQUIRE) != 0u ||
             atomic_load_explicit(&failed_exit_thread.state, memory_order_acquire) !=
