@@ -152,24 +152,29 @@ static int process_register_locked(struct pros_process *process,
                                    int allow_create_reservation)
 {
     int owns_reservation = 0;
-    if (!process_is_live(process) || process->pid == 0 ||
-        process_is_registered_locked(process))
+    if (!process)
         return -1;
 
     /*
-     * Public registration cannot consume an in-flight create reservation.
-     * The create path may consume it only when both storage and PID match.
+     * Check storage identity before dereferencing the candidate. Another
+     * creator may currently be inside process_init() and writing this exact
+     * caller-owned object outside the registry lock.
      */
     for (struct pros_process_create_reservation *r =
              process_create_reservations; r; r = r->next) {
-        if (r->pid == process->pid || r->storage == process) {
-            if (!allow_create_reservation || r->pid != process->pid ||
-                r->storage != process)
+        if (r->storage == process) {
+            if (!allow_create_reservation || r->pid != process->pid)
                 return -1;
             owns_reservation = 1;
+        } else if (r->pid == process->pid) {
+            return -1;
         }
     }
     if (allow_create_reservation && !owns_reservation)
+        return -1;
+
+    if (!process_is_live(process) || process->pid == 0 ||
+        process_is_registered_locked(process))
         return -1;
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
