@@ -333,6 +333,7 @@ jobs:
           set -euo pipefail
           make input-unit-test
           make usb-descriptor-test
+          make usb-msc-test
 
       - name: Stress SMP network-device lifecycle
         if: steps.changes.outputs.kernel_build == 'true'
