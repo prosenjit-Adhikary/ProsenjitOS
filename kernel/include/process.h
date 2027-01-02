@@ -64,7 +64,6 @@ struct pros_process {
     /* Atomic one-shot native execution lifecycle; EMPTY is zero-init. */
     _Atomic uint8_t exec_state;
     /* One-shot authority produced only by the signed init-image loader. */
-    uint8_t exec_authorized;
     uint8_t security_reserved[5];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
