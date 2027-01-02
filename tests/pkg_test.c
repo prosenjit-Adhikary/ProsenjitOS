@@ -56,14 +56,16 @@ static int t_read(void *c, const char *p, uint8_t *b, uint64_t cap, uint64_t *le
 }
 static int t_read_open(void *c,const char *p,struct pros_pkg_stream *s) {
  struct node *n=find(p); (void)c; if(!n) return PROS_PKG_FS_NOENT;
- if(n->dir||!s) return PROS_PKG_FS_ERROR; memset(s,0,sizeof(*s));
+ if(n->dir||!s) return PROS_PKG_FS_ERROR;
+ memset(s,0,sizeof(*s));
  s->opaque[0]=(uint64_t)(uintptr_t)n; s->size=n->len; return PROS_PKG_FS_OK;
 }
 static int t_read_next(void *c,struct pros_pkg_stream *s,uint8_t *b,uint32_t cap,uint32_t *got) {
  struct node *n=(struct node *)(uintptr_t)s->opaque[0]; uint64_t left; uint32_t take; (void)c;
  if(!n||!b||!cap||!got||s->position>n->len) return PROS_PKG_FS_ERROR;
  left=n->len-s->position; take=left<cap?(uint32_t)left:cap;
- if(take) memcpy(b,n->data+s->position,take); *got=take; s->position+=take; return PROS_PKG_FS_OK;
+ if(take) memcpy(b,n->data+s->position,take);
+ *got=take; s->position+=take; return PROS_PKG_FS_OK;
 }
 static int t_read_close(void *c,struct pros_pkg_stream *s) { (void)c; if(!s)return PROS_PKG_FS_ERROR; memset(s,0,sizeof(*s)); return PROS_PKG_FS_OK; }
 
