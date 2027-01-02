@@ -5870,12 +5870,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                         int boot_hid_poll_rc = pros_xhci_poll_hid_input(
                             &xhci_attached_controllers[owner_index],
                             resources, 0u, timer_uptime_ms(), 1000000u);
-                        if (boot_hid_poll_rc == PROS_USB_XHCI_OK) {
+                        if (boot_hid_poll_rc == PROS_USB_XHCI_OK &&
+                            resources->device_slot.hid_decoder.initialized != 0u) {
                             serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report passed\n");
-                        } else {
+                        } else if (boot_hid_poll_rc != PROS_USB_XHCI_OK) {
                             serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report failed; DMA remains pinned; rc = ");
                             serial_hex64((uint64_t)(int64_t)boot_hid_poll_rc);
-                            serial_write("\\n");
+                            serial_write("\n");
+                        } else {
+                            serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report was short or not decoded; DMA remains pinned\n");
                         }
                     }
                     if (rc == PROS_USB_XHCI_OK) {

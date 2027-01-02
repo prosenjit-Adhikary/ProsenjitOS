@@ -216,8 +216,11 @@ int pros_usb_hid_decode_boot_mouse(
     buttons = (uint8_t)(report[0] & 0x07u);
     dx = (int8_t)report[1];
     dy = (int8_t)report[2];
-    if (buttons == decoder->previous_buttons && dx == 0 && dy == 0)
+    if (buttons == decoder->previous_buttons && dx == 0 && dy == 0) {
+        /* The first idle report still establishes a valid known key/button state. */
+        decoder->initialized = 1u;
         return PROS_USB_HID_OK;
+    }
 
     rc = pros_input_submit_pointer((int16_t)dx, (int16_t)dy,
                                    buttons, timestamp);
@@ -287,6 +290,13 @@ int pros_usb_hid_selftest(void)
         PROS_USB_HID_EINVAL)
         return -6;
 
+    if (pros_usb_hid_decode_boot_mouse(&mouse,
+            (const uint8_t[]){0x00u, 0u, 0u}, 3u, 29u) !=
+            PROS_USB_HID_OK || !mouse.initialized ||
+            pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                                   &count) != PROS_INPUT_ENOENT)
+        return -15;
+    mouse = (struct pros_usb_hid_decoder){0};
     if (pros_usb_hid_decode_boot_mouse(&mouse,
             (const uint8_t[]){0x01u, 5u, 0xFCu}, 3u, 30u) !=
             PROS_USB_HID_OK ||
