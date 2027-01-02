@@ -6,9 +6,10 @@ PCI="$ROOT/kernel/pci.c"
 PCI_H="$ROOT/kernel/include/pci.h"
 XHCI="$ROOT/kernel/usb_xhci.c"
 XHCI_H="$ROOT/kernel/include/usb_xhci.h"
+NVME="$ROOT/kernel/nvme_hw.c"
 KERNEL="$ROOT/kernel/kernel.c"
 
-for source in "$PCI" "$PCI_H" "$XHCI" "$XHCI_H" "$KERNEL"; do
+for source in "$PCI" "$PCI_H" "$XHCI" "$XHCI_H" "$NVME" "$KERNEL"; do
     [[ -s "$source" ]] || {
         echo "missing xHCI probe-order source: $source" >&2
         exit 1
@@ -219,3 +220,58 @@ fi
 
 echo "ProsenjitOS: destructive BAR caller audit passed (post-halt xHCI/NVMe finalization)"
 echo "ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed"
+
+# NVMe follows the same quiesced-BAR safety contract, but maps only the
+# controller register/doorbell window rather than an arbitrarily large BAR.
+nvme_start="$(sed -n '/^int pros_nvme_controller_start(/,/^}/p' "$NVME")"
+[[ -n "$nvme_start" ]] || {
+    echo "pros_nvme_controller_start() not found" >&2
+    exit 1
+}
+for invariant in \
+    'pci_disable_bus_master(device)' \
+    'pci_map_nvme_register_page(device, &assignment, &bootstrap)' \
+    'pci_get_bar_quiesced(device, 0u, &proof, &bar)' \
+    'pci_map_mmio_bar_range(device, 0u, &bar, 0u, 0x2000u, &mapped)' \
+    'nvme_hw_write32(mmio, NVME_REG_CC, cc & ~NVME_CC_EN)'; do
+    grep -Fq "$invariant" <<<"$nvme_start" || {
+        echo "NVMe controller startup is missing quiesced mapping invariant: $invariant" >&2
+        exit 1
+    }
+done
+nvme_disable="$(grep -nF 'pci_disable_bus_master(device)' <<<"$nvme_start" | head -n1 | cut -d: -f1)"
+nvme_bootstrap="$(grep -nF 'pci_map_nvme_register_page(device, &assignment, &bootstrap)' <<<"$nvme_start" | head -n1 | cut -d: -f1)"
+nvme_unmap="$(grep -nF 'pci_unmap_mmio_bar(&bootstrap)' <<<"$nvme_start" | tail -n1 | cut -d: -f1)"
+nvme_size="$(grep -nF 'pci_get_bar_quiesced(device, 0u, &proof, &bar)' <<<"$nvme_start" | head -n1 | cut -d: -f1)"
+nvme_map="$(grep -nF 'pci_map_mmio_bar_range(device, 0u, &bar, 0u, 0x2000u, &mapped)' <<<"$nvme_start" | head -n1 | cut -d: -f1)"
+[[ -n "$nvme_disable" && -n "$nvme_bootstrap" && -n "$nvme_unmap" && -n "$nvme_size" && -n "$nvme_map" ]] && \
+    (( nvme_disable < nvme_bootstrap && nvme_bootstrap < nvme_unmap && nvme_unmap < nvme_size && nvme_size < nvme_map )) || {
+    echo "NVMe order must be bus-master-off -> 4K bootstrap -> unmap -> halted BAR size -> bounded map" >&2
+    exit 1
+}
+if grep -Fq 'pci_map_mmio_bar_resource(' <<<"$nvme_start"; then
+    echo "NVMe must map only its required register/doorbell window, not the full BAR extent" >&2
+    exit 1
+fi
+nvme_range="$(sed -n '/^int pci_map_mmio_bar_range(/,/^}/p' "$PCI")"
+for invariant in \
+    'offset > bar->size' \
+    'length > bar->size - offset' \
+    'pci_read_bar_assignment(device, bar_index, &current)' \
+    'pci_enable_memory_space(device)' \
+    'pci_read_bar_assignment(device, bar_index, &verify)'; do
+    grep -Fq "$invariant" <<<"$nvme_range" || {
+        echo "PCI BAR subrange mapper lacks validation: $invariant" >&2
+        exit 1
+    }
+done
+nvme_queues="$(sed -n '/^static int nvme_create_io_queues(/,/^}/p' "$NVME")"
+set_features="$(grep -nF 'NVME_ADMIN_SET_FEATURES' <<<"$nvme_queues" | head -n1 | cut -d: -f1)"
+create_cq="$(grep -nF 'NVME_ADMIN_CREATE_IO_CQ' <<<"$nvme_queues" | head -n1 | cut -d: -f1)"
+create_sq="$(grep -nF 'NVME_ADMIN_CREATE_IO_SQ' <<<"$nvme_queues" | head -n1 | cut -d: -f1)"
+[[ -n "$set_features" && -n "$create_cq" && -n "$create_sq" ]] && \
+    (( set_features < create_cq && create_cq < create_sq )) || {
+    echo "NVMe must negotiate Number of Queues before creating CQ then SQ" >&2
+    exit 1
+}
+echo "ProsenjitOS: NVMe quiesced BAR mapping, bounded MMIO window, and queue negotiation contracts passed"
