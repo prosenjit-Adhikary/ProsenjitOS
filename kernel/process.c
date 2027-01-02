@@ -148,18 +148,29 @@ static struct pros_process *process_lookup_locked(uint64_t pid)
     return 0;
 }
 
-static int process_register_locked(struct pros_process *process)
+static int process_register_locked(struct pros_process *process,
+                                   int allow_create_reservation)
 {
+    int owns_reservation = 0;
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
 
-    /* External registration may not steal an in-flight creator's PID/storage. */
+    /*
+     * Public registration cannot consume an in-flight create reservation.
+     * The create path may consume it only when both storage and PID match.
+     */
     for (struct pros_process_create_reservation *r =
              process_create_reservations; r; r = r->next) {
-        if (r->pid == process->pid || r->storage == process)
-            return -1;
+        if (r->pid == process->pid || r->storage == process) {
+            if (!allow_create_reservation || r->pid != process->pid ||
+                r->storage != process)
+                return -1;
+            owns_reservation = 1;
+        }
     }
+    if (allow_create_reservation && !owns_reservation)
+        return -1;
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -385,7 +396,7 @@ int process_register(struct pros_process *process)
     if (!process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    rc = process_register_locked(process);
+    rc = process_register_locked(process, 0);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
 }
@@ -801,7 +812,7 @@ int process_create(struct pros_process *parent,
             }
         }
         if (rc == 0)
-            rc = process_register_locked(child);
+            rc = process_register_locked(child, 1);
     }
     process_create_reservation_remove_locked(&reservation);
     pros_ticket_lock_release(&process_registry_lock, flags);
