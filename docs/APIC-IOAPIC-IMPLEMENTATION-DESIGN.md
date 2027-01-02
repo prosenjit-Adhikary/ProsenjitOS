@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI foundation; Stage H adds a validated UEFI four-vCPU AP-startup/scheduler/TLB path in the staged SMP PR stack.** The current-main IOAPIC integration now probes every MADT IOAPIC on the BSP, validates hardware-reported GSI ownership/ISO coverage, masks every redirection entry with readback, and retains mappings only after complete success. The complete interrupt-delivery stack remains incomplete: route activation, vector/handler/EOI binding, MSI/MSI-X, x2APIC, CPU hot-plug and physical-hardware validation remain separate gates.
+Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI foundation; Stage H adds a validated UEFI four-vCPU AP-startup/scheduler/TLB path in the staged SMP PR stack.** The existing main-branch foundation already provides MADT parsing, topology/GSI validation, IOAPIC MMIO probing, redirection masking/readback, and unmapping primitives. PR #1058 adds the missing early-boot orchestration that composes those existing helpers to probe every MADT IOAPIC on the BSP, validate hardware-reported GSI ownership/ISO coverage, mask every redirection entry, and retain mappings only after complete success. The complete interrupt-delivery stack remains incomplete: route activation, vector/handler/EOI binding, MSI/MSI-X, x2APIC, CPU hot-plug and physical-hardware validation remain separate gates.
 
 ## 1. Existing foundations to reuse
 
@@ -76,7 +76,7 @@ Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI f
 
 ## Current-main masked IOAPIC discovery milestone
 
-After the read-only BSP LAPIC probe succeeds, early boot now performs a
+PR #1058 integrates the existing IOAPIC primitives into early boot. After the read-only BSP LAPIC probe succeeds, boot performs a
 bounded IOAPIC admission pass while local maskable interrupts remain disabled:
 it validates the complete MADT topology against the CPU physical-address
 width, probes each IOAPIC ID/version, obtains each hardware redirection count,
