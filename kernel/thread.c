@@ -730,6 +730,9 @@ static void thread_cancel_ipc_wait(struct pros_thread *thread)
             (struct pros_ipc_channel *)thread->wait_channel, thread);
     }
     thread->wait_channel = 0;
+    __atomic_store_n(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
 }
 
 static void thread_activate_bootstrap_stack_or_halt(void)
@@ -1024,6 +1027,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     atomic_init(&thread->wait_wake_pending, 0u);
+    atomic_init(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -1308,6 +1312,8 @@ int thread_terminate_process(struct pros_process *process) {
             terminated_current = 1;
         thread->state = PROS_THREAD_DEAD;
         thread->blocked_syscall = 0;
+        __atomic_store_n(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                         __ATOMIC_RELEASE);
         __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1914,10 +1920,17 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             thread_capture_interrupt_frame(prev, current_frame, frame_kind);
         __atomic_store_n(&prev->interrupt_frame, saved_frame, __ATOMIC_RELEASE);
         if (!saved_frame) {
-            if (prev->wait_channel ||
-                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+            uint32_t wait_kind = __atomic_load_n(&prev->blocked_wait_kind,
+                                                   __ATOMIC_ACQUIRE);
+            if (wait_kind == PROS_THREAD_WAIT_CHILD)
+                process_cancel_child_wait(prev);
+            else if (wait_kind == PROS_THREAD_WAIT_IPC ||
+                     __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
+            __atomic_store_n(&prev->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&prev->wait_wake_pending, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame_kind,
                              PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
@@ -1931,9 +1944,18 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         /* Retry process WAIT if the child published ZOMBIE before this
          * fresh CPL3 frame became safe to rewind and enqueue. */
         if (frame_kind == PROS_INTERRUPT_FRAME_USER &&
-            __atomic_exchange_n(&prev->wait_wake_pending, 0u,
-                                __ATOMIC_ACQ_REL) != 0u)
-            (void)thread_wake(prev);
+            __atomic_load_n(&prev->wait_wake_pending, __ATOMIC_ACQUIRE) != 0u) {
+            uint32_t wait_kind = __atomic_load_n(&prev->blocked_wait_kind,
+                                                   __ATOMIC_ACQUIRE);
+            if (wait_kind == PROS_THREAD_WAIT_CHILD) {
+                (void)thread_wake(prev);
+            } else if (wait_kind == PROS_THREAD_WAIT_IPC) {
+                (void)ipc_channel_wake_one(
+                    (struct pros_ipc_channel *)prev->wait_channel);
+            } else {
+                __atomic_store_n(&prev->wait_wake_pending, 0u, __ATOMIC_RELEASE);
+            }
+        }
 
         /*
          * A sender may have queued a message while this thread's old frame
@@ -1944,6 +1966,8 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         if (prev->state == PROS_THREAD_BLOCKED &&
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
+            __atomic_load_n(&prev->blocked_wait_kind, __ATOMIC_ACQUIRE) ==
+                PROS_THREAD_WAIT_IPC &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)ipc_channel_wake_one(
                 (struct pros_ipc_channel *)prev->wait_channel);
@@ -2142,6 +2166,9 @@ int thread_block(void *wait_channel) {
         return -1;
     }
     current->wait_channel = wait_channel;
+    atomic_store_explicit(&current->blocked_wait_kind, PROS_THREAD_WAIT_IPC,
+                          memory_order_release);
+    atomic_store_explicit(&current->wait_wake_pending, 0u, memory_order_release);
     current->state = PROS_THREAD_BLOCKED;
     thread_runq_lock_release(flags);
     return 0;
@@ -2159,7 +2186,26 @@ int thread_block_current(void)
         thread_runq_lock_release(flags);
         return -1;
     }
+    atomic_store_explicit(&current->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                          memory_order_release);
     current->state = PROS_THREAD_BLOCKED;
+    thread_runq_lock_release(flags);
+    return 0;
+}
+
+int thread_unblock_current(void)
+{
+    if (!thread_scheduler_cpu_execution_allowed())
+        return -1;
+    uint64_t flags = thread_runq_lock_acquire();
+    struct pros_thread *current = thread_current_local();
+    if (!current || current->state != PROS_THREAD_BLOCKED ||
+        current->wait_channel != 0 ||
+        __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) != 0) {
+        thread_runq_lock_release(flags);
+        return -1;
+    }
+    current->state = PROS_THREAD_RUNNING;
     thread_runq_lock_release(flags);
     return 0;
 }
@@ -2182,7 +2228,8 @@ int thread_wake(struct pros_thread *thread) {
          * Record a deferred wake only for PROCESS_WAIT; IPC retains its own
          * channel-queue retry protocol.
          */
-        if (thread->blocked_syscall == PROSENJIT_SYS_PROCESS_WAIT &&
+        if (__atomic_load_n(&thread->blocked_wait_kind, __ATOMIC_ACQUIRE) ==
+                PROS_THREAD_WAIT_CHILD &&
             thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE) {
             __atomic_store_n(&thread->wait_wake_pending, 1u, __ATOMIC_RELEASE);
             thread_runq_lock_release(flags);
@@ -2210,6 +2257,8 @@ int thread_wake(struct pros_thread *thread) {
     }
     if (blocked_syscall != 0) thread->blocked_syscall = 0;
     __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                     __ATOMIC_RELEASE);
     thread->wait_channel = 0;
     thread_runq_lock_release(flags);
 #ifndef PROSENJIT_HOST_TEST
