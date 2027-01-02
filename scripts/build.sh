@@ -161,8 +161,9 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
 
-# Exercise canonical init manifests, exact image binding, and the kernel-owned keyring.
+# Exercise canonical init and application manifests with an isolated test-only publisher key.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -DPROS_APP_TRUST_KEY_COUNT=1u -DPROSENJIT_APP_MANIFEST_TEST_KEYS \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
     "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
@@ -177,6 +178,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
+python3 "$ROOT/tests/test_create_application_manifest.py"
 python3 "$ROOT/tests/test_init_trust_anchor.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.
