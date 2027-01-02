@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test usb-msc-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test ahci-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test usb-msc-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test rootfs-host-tests security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test application-publisher-trust-test ahci-unit-test
 
 all: iso
 
@@ -112,8 +112,13 @@ process-spawn-abi-contract-test:
 	python3 -m py_compile scripts/test_process_spawn_abi_contract.py
 	python3 scripts/test_process_spawn_abi_contract.py
 
+# Verify the application trust store contains only the owner-supplied publisher key.
+application-publisher-trust-test:
+	python3 -m py_compile tests/test_application_publisher_trust.py
+	python3 tests/test_application_publisher_trust.py
+
 # Focused native-root host regressions; the full build script also runs these suites.
-rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test
+rootfs-host-tests: rootfs-lifecycle-test init-manifest-kernel-test init-manifest-tool-test security-admission-reputation-test process-management-contract-test process-spawn-abi-contract-test application-publisher-trust-test
 	bash scripts/test_rootfs_architecture_contract.sh
  
 # Host-side AHCI HBA register and PCI identity validation.
