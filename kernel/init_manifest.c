@@ -821,17 +821,31 @@ int pros_app_manifest_selftest(void)
     if (pros_app_manifest_parse(legacy_v1, sizeof(legacy_v1), &manifest) !=
             PROS_APP_MANIFEST_ETRUNCATED)
         return -1;
-#if PROS_APP_TRUST_KEY_COUNT == 0u
     if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
             PROS_APP_MANIFEST_OK ||
         manifest.purpose != PROS_APP_MANIFEST_PURPOSE_NATIVE_APP ||
-        manifest.image_bytes != sizeof(image) ||
-        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
-            PROS_APP_MANIFEST_EKEY_UNKNOWN)
+        manifest.image_bytes != sizeof(image))
         return -2;
+#if PROS_APP_TRUST_KEY_COUNT == 0u
+    if (pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+        PROS_APP_MANIFEST_EKEY_UNKNOWN)
+        return -3;
 #else
-    /* Production must not compile with provisioned NATIVE_APP publisher keys. */
-    return -3;
+    /* An unknown publisher remains unknown even in the test-key build. */
+    if (pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+        PROS_APP_MANIFEST_EKEY_UNKNOWN)
+        return -3;
+    static const uint8_t test_key_id[PROS_APP_MANIFEST_KEY_ID_BYTES] = {
+        0x65u,0xb6u,0x06u,0x73u,0xd6u,0xedu,0x88u,0x4bu,
+        0xf0u,0x1cu,0x2cu,0x22u,0x2du,0x82u,0xadu,0xa0u
+    };
+    for (uint32_t i = 0u; i < sizeof(test_key_id); ++i)
+        bytes[44u + i] = test_key_id[i];
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_EKEY_POLICY)
+        return -6;
 #endif
     bytes[18] = 1u; /* INIT_IMAGE purpose must not pass the NATIVE_APP parser. */
     if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
