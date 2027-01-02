@@ -51,7 +51,7 @@ class PackageExecutionManifestTests(unittest.TestCase):
         self.manifest.write_bytes(bytes(prefix) + signature.read_bytes())
         self.output = self.root / "app.pxapp"
 
-    def build(self, manifest=None, extra_file=None):
+    def build(self, manifest=None, extra_file=None, extra_path="meta/application.manifest"):
         args = [sys.executable, str(BUILDER), "build", "--id", "com.test.app",
                 "--name", "Test App", "--publisher", "Test", "--version", "1.0.0",
                 "--binary", str(self.binary), "--key", str(self.pkg_key),
@@ -59,7 +59,7 @@ class PackageExecutionManifestTests(unittest.TestCase):
         if manifest is not None:
             args += ["--application-manifest", str(manifest)]
         if extra_file is not None:
-            args += ["--file", "meta/application.manifest=" + str(extra_file)]
+            args += ["--file", extra_path + "=" + str(extra_file)]
         return subprocess.run(args, text=True, capture_output=True)
 
     def test_manifest_is_inventoried_as_non_executable_payload(self):
@@ -102,6 +102,14 @@ class PackageExecutionManifestTests(unittest.TestCase):
         result = self.build(self.manifest, other)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("duplicate payload path", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_payload_larger_than_kernel_package_file_limit(self):
+        large = self.root / "large.bin"
+        large.write_bytes(b"x" * (1024 * 1024 + 1))
+        result = self.build(extra_file=large, extra_path="assets/large.bin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exceeds 1 MiB package service limit", result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_rejects_truncated_manifest(self):
