@@ -266,6 +266,7 @@ static int nvme_block_flush(struct pros_block_device *block);
 static int nvme_register_namespaces(struct pros_nvme_controller *c)
 {
     uint32_t cursor = 0u;
+    uint32_t scanned = 0u;
     for (uint32_t page = 0u; page < c->identify.namespace_count; ++page) {
         uint32_t last = cursor;
         if (nvme_identify(c, cursor, 2u, &c->identify_list) != PROS_NVME_OK)
@@ -277,7 +278,10 @@ static int nvme_register_namespaces(struct pros_nvme_controller *c)
             struct pros_nvme_namespace geometry;
             struct pros_nvme_namespace_device *slot;
             if (nsid == 0u) break;
-            if (nsid <= cursor) return PROS_NVME_EIO;
+            if (nsid <= last) return PROS_NVME_EIO;
+            if (scanned >= PROS_NVME_MAX_NAMESPACES)
+                return PROS_NVME_EOVERFLOW;
+            ++scanned;
             last = nsid;
             if (c->namespace_count >= PROS_NVME_MAX_NAMESPACES)
                 return PROS_NVME_EOVERFLOW;
