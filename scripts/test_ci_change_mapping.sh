@@ -703,6 +703,27 @@ if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.o
   exit 1
 fi
 
+python3 - "$WORKFLOW" <<'PY'
+from pathlib import Path
+import sys
+
+workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
+steps = (
+    "Supplemental eight-vCPU UEFI runtime validation",
+    "Run SMP v1 50/50 repeated UEFI/OVMF acceptance",
+)
+for name in steps:
+    marker = f"- name: {name}"
+    start = workflow.find(marker)
+    if start < 0:
+        raise SystemExit(f"missing required SMP acceptance step: {name}")
+    next_step = workflow.find("\n      - name:", start + len(marker))
+    block = workflow[start: next_step if next_step >= 0 else len(workflow)]
+    condition = next((line for line in block.splitlines() if line.strip().startswith("if:")), "")
+    if "github.event.pull_request.number == 1068" not in condition:
+        raise SystemExit(f"PR #1068 is not enrolled in mandatory SMP acceptance step: {name}")
+PY
+
 if [[ "$run_case_invocations" -ne "$declared_run_case_count" ]]; then
   echo "::error::Executed $run_case_invocations of $declared_run_case_count declared CI path-mapping cases" >&2
   exit 1
