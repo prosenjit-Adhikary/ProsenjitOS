@@ -12,6 +12,26 @@ int pros_nvme_decode_capabilities(uint64_t cap,struct pros_nvme_caps*out){
  v.command_sets=(uint8_t)((cap>>37)&255u); v.boot_partition_supported=(uint8_t)((cap>>45)&1u);
  v.min_page_shift=(uint8_t)(12u+min); v.max_page_shift=(uint8_t)(12u+max); *out=v; return PROS_NVME_OK;
 }
+int pros_nvme_validate_controller(const uint8_t id[4096],const struct pros_nvme_caps*caps,struct pros_nvme_controller_info*out){
+ struct pros_nvme_controller_info v; uint8_t mdts,sq,cq; uint32_t exponent;
+ if(!id||!caps||!out)return PROS_NVME_EINVAL;
+ v.vendor_id=le16(id);v.subsystem_vendor_id=le16(id+2);v.version=le32(id+80);
+ mdts=id[77];sq=id[512];cq=id[513];
+ if(v.vendor_id==0u||v.vendor_id==0xFFFFu||v.version==0u||
+    (caps->command_sets&1u)==0u)return PROS_NVME_EUNSUPPORTED;
+ v.sq_entry_min=(uint8_t)(sq&15u);v.sq_entry_max=(uint8_t)(sq>>4);
+ v.cq_entry_min=(uint8_t)(cq&15u);v.cq_entry_max=(uint8_t)(cq>>4);
+ if(v.sq_entry_min>6u||v.sq_entry_max<6u||v.cq_entry_min>4u||v.cq_entry_max<4u)
+  return PROS_NVME_EUNSUPPORTED;
+ v.namespace_count=le32(id+516);v.optional_admin_commands=le16(id+256);
+ v.optional_nvm_commands=le16(id+520);v.volatile_write_cache=(uint8_t)(id[525]&1u);
+ v.sgl_support=le32(id+536);v.mdts=mdts;v.maximum_transfer_bytes=0u;
+ if(mdts){exponent=12u+(uint32_t)caps->min_page_shift-12u+(uint32_t)mdts;
+  if(exponent>=64u)return PROS_NVME_EOVERFLOW;
+  v.maximum_transfer_bytes=1ULL<<exponent;
+ }
+ *out=v;return PROS_NVME_OK;
+}
 int pros_nvme_validate_namespace(const uint8_t id[4096],struct pros_nvme_namespace*out){
  struct pros_nvme_namespace v; uint64_t sz,cap,use; uint8_t nlbaf,flbas,index,ds; uint16_t ms; uint32_t off;
  if(!id||!out)return PROS_NVME_EINVAL;
