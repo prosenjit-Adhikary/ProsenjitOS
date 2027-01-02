@@ -4853,6 +4853,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         } else {
             uint32_t discovered_count = 0u;
             struct pros_ata_pio *matched_device = 0;
+            if (!edd3_field_is(boot_edd3_locator->host_bus,
+                              sizeof(boot_edd3_locator->host_bus), "PCI") ||
+                !edd3_field_is(boot_edd3_locator->interface_type,
+                              sizeof(boot_edd3_locator->interface_type), "ATA"))
+                native_storage_fail("EDD3 PCI ATA locator type validation",
+                                    PROS_ATA_ENOTSUP);
             native_rc = pros_ata_pio_discover_pci_with_ops(
                 pci_inventory, pci_count,
                 ata_edd3_pci_read_config32, 0,
@@ -4881,9 +4887,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          */
         native_rc = pros_storage_select_native_root(&native_root_ata->block,
                                                     &native_partition);
-        if (native_rc != PROS_STORAGE_OK)
+        if (native_rc != PROS_STORAGE_OK) {
+            serial_write("ProsenjitOS: native root partition diagnostic; stage = ");
+            serial_hex64(pros_storage_root_last_stage());
+            serial_write("; storage error = ");
+            serial_hex64((uint64_t)(int64_t)pros_storage_root_last_error());
+            serial_write("; ATA BDF = ");
+            serial_hex64(((uint64_t)native_root_ata->transport_bus << 16) |
+                         ((uint64_t)native_root_ata->transport_slot << 8) |
+                         native_root_ata->transport_function);
+            serial_write("; channel/device = ");
+            serial_hex64(((uint64_t)native_root_ata->transport_channel << 8) |
+                         native_root_ata->transport_device);
+            serial_write("; ports = ");
+            serial_hex64(((uint64_t)native_root_ata->io_base << 16) |
+                         native_root_ata->ctrl_base);
+            serial_write("; sectors = ");
+            serial_hex64(native_root_ata->block.sector_count);
+            serial_write("\\n");
             native_storage_fail("unique native ProsenjitFS partition discovery",
                                 native_rc);
+        }
         native_rc = partition_device_init(&native_partition_view,
                                           &native_root_ata->block,
                                           &native_partition);
