@@ -18,6 +18,24 @@
 #define PROS_PCI_USB_EHCI 3u
 #define PROS_PCI_USB_XHCI 4u
 
+#define PROS_PCI_IDE_CLASS 0x01u
+#define PROS_PCI_IDE_SUBCLASS 0x01u
+
+struct pros_pci_ide_interface {
+    uint8_t primary_native_mode;
+    uint8_t primary_switchable;
+    uint8_t secondary_native_mode;
+    uint8_t secondary_switchable;
+    uint8_t bus_master_capable;
+};
+
+struct pros_pci_ide_channel_resources {
+    uint16_t command_port;
+    uint16_t control_port;
+    uint8_t native_mode;
+};
+
+
 struct pros_pci_device {
     uint8_t bus;
     uint8_t slot;
@@ -93,6 +111,16 @@ int pci_get_interrupt_capabilities(
 int pci_read_bar_assignment(const struct pros_pci_device *device,
                             uint8_t bar_index,
                             struct pros_pci_bar_assignment *assignment);
+/* Decode PCI IDE ProgIF capability without changing controller mode. */
+int pci_ide_interface_decode(const struct pros_pci_device *device,
+                             struct pros_pci_ide_interface *interface_info);
+/* Decode compatibility/native channel ports from read-only assigned BARs. */
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar_assignment *command_bar,
+    const struct pros_pci_bar_assignment *control_bar,
+    struct pros_pci_ide_channel_resources *resources);
+
 /* Explicit proof required before the destructive BAR sizing transaction. */
 struct pros_pci_quiesce_proof {
     uint8_t bus;
