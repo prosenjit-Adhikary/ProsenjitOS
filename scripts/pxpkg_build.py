@@ -76,7 +76,10 @@ def build(a):
             a.application_manifest, binary)
     for item in a.file:
         name, source = item.split("=", 1)
-        payload["payload/" + name] = Path(source).read_bytes()
+        payload_path = "payload/" + name
+        if payload_path in payload:
+            raise ValueError("duplicate payload path: " + name)
+        payload[payload_path] = Path(source).read_bytes()
     deps = []
     for item in a.depends:
         package, _, constraint = item.partition(":")
