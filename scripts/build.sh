@@ -133,7 +133,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections
     -o "$BUILD/nvme_core_test"
 "$BUILD/nvme_core_test"
 # Compile the complete hardware path and execute its isolated register/doorbell tests.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections \
+gcc -DPROS_NVME_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections \
     -I"$ROOT/kernel/include" "$ROOT/kernel/nvme.c" "$ROOT/kernel/nvme_hw.c" \
     "$ROOT/tests/nvme_hw_test.c" -Wl,--gc-sections -o "$BUILD/nvme_hw_test"
 "$BUILD/nvme_hw_test"
