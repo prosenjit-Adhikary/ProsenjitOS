@@ -205,13 +205,46 @@ wait_reap = process[wait_reap_start:wait_reap_end]
 ordered(wait_reap, (
     "process_reap_claim(parent, child)",
     "handle_table_validate(&child->handles",
-    "address_space_can_destroy(&child->address_space)",
+    "process_address_space_reapable(&child->address_space)",
     "thread_process_reapable(child)",
     "thread_reap_process(child)",
     "process_release_resources(child)",
     "PROS_PROCESS_DEAD",
     "process_unregister_internal(child, 1)",
 ), "WAIT preflight-before-teardown ordering")
+
+address_reap_start = process.index("static int process_address_space_reapable(")
+address_reap_end = process.index("\nstatic int process_release_resources(", address_reap_start)
+address_reap = process[address_reap_start:address_reap_end]
+ordered(address_reap, (
+    "if (space->root)",
+    "address_space_can_destroy(space)",
+    "space->owned_pages || space->pending_unmaps",
+    "space->active_cpu_mask",
+    "space->destroying",
+    "space->user_range_pins",
+), "already-destroyed address-space retry admission")
+
+release_start = process.index("static int process_release_resources(")
+release_end = process.index("\nint process_init(", release_start)
+release = process[release_start:release_end]
+ordered(release, (
+    "handle_table_close_all(&process->handles)",
+    "vfs_vnode_put(vnode)",
+    "process->cwd_vnode = 0",
+    "process->root_vnode = 0",
+    "process->root_mount = 0",
+    "if (process->address_space.root)",
+    "address_space_destroy(&process->address_space)",
+    "process_address_space_reapable(&process->address_space)",
+), "idempotent staged resource release")
+
+require(process, "void process_test_fail_next_unregister(void)",
+        "post-release unregister fault injection")
+require(test, "fail_next_vnode_put", "vnode-put retry fault injection")
+require(test, "fail_next_address_space_destroy", "address-space retry fault injection")
+require(test, "process_test_fail_next_unregister()", "post-release retry fault injection")
+require(test, "destroyed_before + 1u", "no double address-space destruction on retry")
 
 thread_reap_start = thread.index("int thread_reap_process(")
 thread_reap_end = thread.index("\nint thread_reap_kernel(", thread_reap_start)
