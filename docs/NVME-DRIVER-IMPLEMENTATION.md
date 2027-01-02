@@ -1,56 +1,79 @@
-# Native NVMe driver implementation
+# Native NVMe driver
 
-## Current slice: protocol-core validation
+## Implemented in this branch
 
-This change adds a freestanding, hardware-independent NVMe core module. It
-currently provides:
+The branch now contains a native polled NVMe controller path, not just the
+protocol parser:
 
-- CAP decoding for MQES, CQR, AMS, timeout, doorbell stride, NSSRS, CSS, BPS,
-  MPSMIN and MPSMAX, with rejection of unsupported page-size ranges.
-- Identify Controller validation for NVM command-set support, SQ/CQ entry sizes, namespace count, optional command flags, SGL support and MDTS-derived transfer limits.\n- Namespace Identify geometry validation, including NSZE/NCAP/NUSE ordering,
-  zero-based LBA format selection, and logical-block-size decoding.
-- A checked PRP transfer-page planner for controller page sizes from 4 KiB to
-  128 MiB, including unaligned PRP1 offsets and arithmetic-overflow rejection.
-- Checked SQ/CQ doorbell offset calculation using CAP.DSTRD.
+- PCI class 01/08/02 discovery and live BDF/class/header identity checks.
+- Bus-master disable before controller admission; bounded BAR0 bootstrap
+  mapping; CC.EN clear and CSTS.RDY wait before destructive BAR sizing.
+- Full BAR extent validation followed by mapping only the 8-KiB register and
+  first-I/O-queue doorbell window. Larger BAR extents are not mapped wholesale.
+- CAP/VS/CC/CSTS validation, 4-KiB host-page selection, bounded Admin SQ/CQ
+  allocation, DMA pinning and synchronization.
+- Identify Controller, active namespace-list pagination, Identify Namespace,
+  namespace geometry validation, and rejection of metadata/protection formats
+  whose transfer semantics are not implemented.
+- Set Features / Number of Queues negotiation before Create I/O CQ and Create
+  I/O SQ. The current driver requests one polled I/O queue pair.
+- Read, write and flush command submission; PRP1/PRP2 and chained PRP-list
+  construction; completion CID/SQID/phase/status checks.
+- MDTS-aware bounded transfer chunking and block-device registration.
+- A fail-closed timeout path: a command whose completion is uncertain keeps
+  its DMA buffers pinned; the driver disables bus mastering, asks the
+  controller to stop, and only releases DMA after CSTS.RDY clears. If the
+  controller cannot be proven quiescent, the DMA allocations remain
+  quarantined.
+- Native ProsenjitFS root-candidate selection from active NVMe namespaces
+  when booting through the GRUB/UEFI-style path without a BIOS EDD3 locator.
+  The ATA EDD3 path remains intact and is not used as an NVMe identity shortcut.
 
-The current namespace admission slice deliberately accepts metadata-free LBA
-formats only. Metadata-bearing namespaces must remain unavailable until the
-driver implements metadata transfer semantics rather than silently discarding
-metadata.
+## Explicit current limitations
 
-## Not yet implemented
+- The x86 DMA backend has no IOMMU/IOVA translation. NVMe DMA therefore uses
+  the existing physically contiguous, identity-mapped low-memory aperture and
+  a 32-bit DMA mask. This is a safe backend constraint, not a file or package
+  payload-size limit. A future IOMMU/IOVA backend can remove the address-space
+  restriction without changing the block API.
+- Only metadata-free, protection-information-free namespaces are admitted.
+- The driver currently uses one polled I/O queue pair and does not enable MSI/
+  MSI-X interrupts or multiple hardware queues.
+- Timeout handling is fail-closed teardown/quarantine, not controller reset
+  and automatic reinitialization.
+- Native BIOS EDD3 path matching for PCI NVMe boot devices is not implemented.
+  The current BIOS EDD3 resolver is ATA/IDE-specific. NVMe root selection is
+  available through the non-EDD3 storage discovery path.
+- No physical NVMe controller has yet been validated in this branch. QEMU
+  Admin/Identify, namespace read/write/flush, root mount and SMP acceptance
+  must all pass on the exact PR head before the driver can be called complete.
 
-This is not a hardware NVMe driver and does not claim storage I/O support.
-There is PCI class 01/08/02 inventory discovery only; no full BAR extent admission,
-MMIO ownership, controller reset/enable sequence, Admin queue, Identify
-Controller command, Set Features, I/O queue creation, PRP-list allocation or
-chaining, interrupt/poll completion path, DMA pin/unpin lifecycle, read/write/
-flush command submission, timeout recovery, block-device registration, or
-ProsenjitFS root selection.
+## Safety and lifetime rules
 
-The existing DMA backend currently exposes a physically contiguous identity
-mapped allocation in the bootstrap 1-GiB aperture and has no IOMMU/IOVA. The
-NVMe driver must not enable bus mastering or publish queue addresses until a
-controller-specific DMA policy and quiesce/rollback path safely fit that
-contract or the DMA subsystem is extended. No artificial transfer-size cap is
-introduced by this protocol-core layer.
+1. Never enable PCI bus mastering until all queue and Identify DMA allocations
+   are allocated, pinned and initialized.
+2. Do not free a DMA buffer after a posted command timeout unless the controller
+   has been stopped and bus mastering revoked successfully.
+3. Do not register a namespace until its Identify data and block geometry have
+   been validated.
+4. Do not infer boot-device identity from PCI class alone. Root selection
+   accepts only a unique valid ProsenjitFS candidate; ambiguous NVMe roots fail
+   closed.
+5. Do not format or modify a real disk automatically. The destructive
+   write/read/flush/restore acceptance routine is compiled only for the
+   disposable QEMU test boot and restores the original first logical block.
 
-## Required next stages
+## Validation
 
-1. Add full-length, live-revalidated PCI BAR admission and controller ownership; use the PCI inventory snapshot without re-enumerating config space unnecessarily.
-2. Establish reset, ready, timeout and CAP/CC page-size invariants.
-3. Allocate, pin, initialize and synchronize Admin SQ/CQ; issue Identify
-   Controller and enumerate active namespaces.
-4. Build PRP lists with correct list-page chaining and allocation lifetime.
-5. Create I/O SQ/CQ, submit read/write/flush, validate completions and recover
-   from timeout/controller failure without freeing DMA still visible to device.
-6. Register stable block devices and integrate root selection without
-   bypassing existing rootfs lifetime rules.
-7. Validate QEMU NVMe and physical controller paths, including multi-vCPU
-   stress, teardown, Security Architecture and exact-head Build/Boot.
-
-## Tests
-
-`make nvme-unit-test` and the full `scripts/build.sh` run the pure protocol
-core regression suite. These tests do not emulate MMIO, DMA, controller
-commands, or disk I/O; QEMU storage acceptance remains a required later gate.
+- `make nvme-unit-test`: capability, Identify geometry, command construction,
+  PRP list chaining, overflow and doorbell regressions.
+- `make nvme-controller-unit-test`: isolated hardware-path helper test.
+- `scripts/test_xhci_probe_order.sh`: PCI quiesced BAR sizing and NVMe
+  bounded-window/queue-negotiation source contracts.
+- Build/Boot QEMU fixture attaches a freshly formatted native ProsenjitFS
+  image to an explicit QEMU NVMe controller and requires controller discovery,
+  Admin Identify, I/O queue creation, namespace block registration,
+  write/read/flush/restore and production ProsenjitFS root mount markers.
+- Security Architecture and exact-head Build/Boot, including the required
+  2/4/8-vCPU and repeated SMP suites, remain mandatory. No test may be skipped
+  or weakened to declare this driver complete.
