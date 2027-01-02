@@ -58,6 +58,14 @@ if grep -Eq 'pros_usb_dma_free|pros_dma_free' <<<"$poll"; then
     echo "live HID polling must never free a possibly controller-owned buffer" >&2
     exit 1
 fi
+grep -Fq 'slot->hid_in_ring.outstanding_count == 0u' <<<"$poll" || {
+    echo "HID polling must resume an outstanding interrupt TD instead of posting duplicates" >&2
+    exit 1
+}
+grep -Fq 'next input read resumes waiting for this same completion' <<<"$poll" || {
+    echo "A bounded HID poll timeout must retain a retryable in-flight TD" >&2
+    exit 1
+}
 
 grep -Fq 'pros_xhci_configure_hid_interface' "$KERNEL" || {
     echo "kernel boot does not attempt boot-HID interface selection" >&2

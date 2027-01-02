@@ -4076,15 +4076,8 @@ static int xhci_hid_interrupt_in_unlocked(
         !slot->hid_report_dma.virtual_address ||
         slot->hid_max_packet_in == 0u || completion_polls == 0u)
         return PROS_USB_XHCI_EINVAL;
-    if (slot->hid_in_ring.outstanding_count != 0u)
-        return PROS_USB_XHCI_EBUSY;
-
     controller = slot->controller;
     resources = slot->resources;
-    rc = pros_usb_dma_sync_for_device(&slot->hid_report_dma, 0u,
-        slot->hid_max_packet_in, PROS_DMA_FROM_DEVICE);
-    if (rc != PROS_USB_DMA_OK)
-        return PROS_USB_XHCI_EIO;
 
     doorbell_offset = (uint64_t)controller->capabilities.doorbell_offset +
                       (uint64_t)slot->slot_id * sizeof(uint32_t);
@@ -4105,18 +4098,30 @@ static int xhci_hid_interrupt_in_unlocked(
         return PROS_USB_XHCI_EIO;
     }
 
-    rc = pros_xhci_transfer_ring_enqueue_normal(&slot->hid_in_ring,
-        &slot->hid_report_dma, slot->hid_max_packet_in, &trb_address);
-    if (rc != PROS_XHCI_RING_OK)
-        return PROS_USB_XHCI_EIO;
-    rc = pros_usb_dma_sync_for_device(&slot->hid_in_ring_dma, 0u,
-        slot->hid_in_ring_dma.size, PROS_DMA_TO_DEVICE);
-    if (rc != PROS_USB_DMA_OK) {
+    if (slot->hid_in_ring.outstanding_count > 1u) {
         slot->hid_io_poisoned = 1u;
         return PROS_USB_XHCI_EIO;
     }
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    xhci_write32(bar, (uint32_t)doorbell_offset, slot->hid_in_dci);
+    if (slot->hid_in_ring.outstanding_count == 0u) {
+        /* Post one TD only; later bounded polls resume this same completion. */
+        rc = pros_usb_dma_sync_for_device(&slot->hid_report_dma, 0u,
+            slot->hid_max_packet_in, PROS_DMA_FROM_DEVICE);
+        if (rc != PROS_USB_DMA_OK)
+            return PROS_USB_XHCI_EIO;
+        rc = pros_xhci_transfer_ring_enqueue_normal(&slot->hid_in_ring,
+            &slot->hid_report_dma, slot->hid_max_packet_in, &trb_address);
+        if (rc != PROS_XHCI_RING_OK)
+            return PROS_USB_XHCI_EIO;
+        rc = pros_usb_dma_sync_for_device(&slot->hid_in_ring_dma, 0u,
+            slot->hid_in_ring_dma.size, PROS_DMA_TO_DEVICE);
+        if (rc != PROS_USB_DMA_OK) {
+            slot->hid_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        xhci_write32(bar, (uint32_t)doorbell_offset, slot->hid_in_dci);
+    }
+    }
 
     for (poll = 0u; poll < completion_polls; ++poll) {
         uint64_t event_address;
@@ -4208,8 +4213,11 @@ static int xhci_hid_interrupt_in_unlocked(
                                       PROS_USB_XHCI_EIO;
     }
 
-    /* The controller may still own this interrupt TD and report buffer. */
-    slot->hid_io_poisoned = 1u;
+    /*
+     * The TD remains outstanding and owns the report buffer. Do not submit a
+     * second TD or poison the slot merely because this bounded poll expired;
+     * the next input read resumes waiting for this same completion.
+     */
     return PROS_USB_XHCI_ECOMPLETION;
 }
 

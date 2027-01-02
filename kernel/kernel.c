@@ -5867,9 +5867,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     }
                     ++xhci_attached_count;
                     if (resources->device_slot.hid_endpoint_configured) {
-                        int boot_hid_poll_rc = pros_xhci_poll_hid_input(
-                            &xhci_attached_controllers[owner_index],
-                            resources, 0u, timer_uptime_ms(), 1000000u);
+                        int boot_hid_poll_rc = PROS_USB_XHCI_ECOMPLETION;
+                        for (uint32_t poll_attempt = 0u;
+                             poll_attempt < 16u &&
+                             resources->device_slot.hid_decoder.initialized == 0u;
+                             ++poll_attempt) {
+                            boot_hid_poll_rc = pros_xhci_poll_hid_input(
+                                &xhci_attached_controllers[owner_index],
+                                resources, 0u, timer_uptime_ms(), 1000000u);
+                            if (boot_hid_poll_rc != PROS_USB_XHCI_ECOMPLETION &&
+                                boot_hid_poll_rc != PROS_USB_XHCI_EBUSY)
+                                break;
+                        }
                         if (boot_hid_poll_rc == PROS_USB_XHCI_OK &&
                             resources->device_slot.hid_decoder.initialized != 0u) {
                             serial_write("ProsenjitOS: xHCI boot HID first interrupt-IN report passed\n");
