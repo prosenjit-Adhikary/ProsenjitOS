@@ -128,8 +128,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections
     -o "$BUILD/ahci_probe_test"
 
 # Pure NVMe capability, namespace, PRP geometry and doorbell regression tests.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/nvme.c" "$ROOT/tests/nvme_core_test.c" \
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/nvme.c" "$ROOT/tests/nvme_core_test.c" -Wl,--gc-sections \
     -o "$BUILD/nvme_core_test"
 "$BUILD/nvme_core_test"
 "$BUILD/ahci_probe_test"
