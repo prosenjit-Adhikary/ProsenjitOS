@@ -4,6 +4,7 @@
 #include "rootfs.h"
 #include "vfs.h"
 #include "../user/pkg/pkg.h"
+#include "security_file.h"
 #ifdef PROSENJIT_TEST_BOOT
 #include "pkg_fixtures.h"
 #endif
@@ -131,11 +132,33 @@ static int pkg_read(void *ctx,const char *path,uint8_t *buf,uint64_t cap,uint64_
     return PROS_PKG_FS_OK;
 }
 
+_Static_assert(sizeof(struct pros_vfs_file)<=sizeof(((struct pros_pkg_stream *)0)->opaque),"package stream handle storage");
+static int pkg_read_open(void *ctx,const char *path,struct pros_pkg_stream *st) {
+ struct pkg_service *s=ctx; struct pros_vfs_file *f; int rc;
+ if(!s||!s->initialized||!st||!pkg_path_valid(path)) return PROS_PKG_FS_ERROR;
+ pkg_zero(st,sizeof(*st)); f=(struct pros_vfs_file *)st->opaque;
+ rc=vfs_kernel_file_open(s->snapshot.mount,path,PROS_VFS_O_READ,f);
+ if(rc!=PROS_VFS_OK) return rc==PROS_VFS_ENOENT?PROS_PKG_FS_NOENT:PROS_PKG_FS_ERROR;
+ if(!f->vnode||f->vnode->type!=PROS_VFS_NODE_FILE) { (void)vfs_file_close(f); pkg_zero(st,sizeof(*st)); return PROS_PKG_FS_ERROR; }
+ st->size=f->vnode->size; return PROS_PKG_FS_OK;
+}
+static int pkg_read_next(void *ctx,struct pros_pkg_stream *st,uint8_t *buf,uint32_t cap,uint32_t *got) {
+ struct pkg_service *s=ctx;
+ if(!s||!s->initialized||!st||!buf||!cap||!got) return PROS_PKG_FS_ERROR;
+ *got=0u;
+ return vfs_file_read((struct pros_vfs_file *)st->opaque,buf,cap,got)==PROS_VFS_OK&&*got<=cap?PROS_PKG_FS_OK:PROS_PKG_FS_ERROR;
+}
+static int pkg_read_close(void *ctx,struct pros_pkg_stream *st) {
+ struct pkg_service *s=ctx; int rc;
+ if(!s||!s->initialized||!st) return PROS_PKG_FS_ERROR;
+ rc=vfs_file_close((struct pros_vfs_file *)st->opaque); pkg_zero(st,sizeof(*st));
+ return rc==PROS_VFS_OK?PROS_PKG_FS_OK:PROS_PKG_FS_ERROR;
+}
 static int pkg_write(void *ctx,const char *path,const uint8_t *buf,uint64_t len,int exec) {
     struct pkg_service *s=(struct pkg_service *)ctx; struct pros_vfs_file f;
     uint64_t pos=0u; int rc,close_rc;
     if(!s || !s->initialized || !pkg_path_valid(path) || (!buf && len) ||
-       len>PROS_PKG_SERVICE_FILE_MAX || (exec!=0 && exec!=1)) return PROS_PKG_FS_ERROR;
+       (exec!=0 && exec!=1)) return PROS_PKG_FS_ERROR;
     rc=vfs_kernel_file_open(s->snapshot.mount,path,PROS_VFS_O_WRITE|PROS_VFS_O_CREATE,&f);
     if(rc!=PROS_VFS_OK) return PROS_PKG_FS_ERROR;
     rc=vfs_file_truncate(&f,0u);
@@ -253,12 +276,14 @@ int pros_pkg_service_init(void) {
     rc=pkg_prepare_store(m,&package_service_failure_stage);
     if(rc!=PROS_VFS_OK) goto fail;
     __atomic_store_n(&package_service_failure_stage,30u,__ATOMIC_RELEASE);
-    package_service.scratch=kmalloc(PROS_PKG_SERVICE_FILE_MAX);
+    package_service.scratch=kmalloc(PROS_PKG_SERVICE_IO_CHUNK);
     if(!package_service.scratch) { rc=PROS_PKG_SERVICE_EIO; goto fail; }
     package_workspace.scratch=package_service.scratch;
-    package_workspace.scratch_size=PROS_PKG_SERVICE_FILE_MAX;
+    package_workspace.scratch_size=PROS_PKG_SERVICE_IO_CHUNK;
     package_service.fs.ctx=&package_service;
-    package_service.fs.read=pkg_read; package_service.fs.write=pkg_write;
+    package_service.fs.read=pkg_read; package_service.fs.read_open=pkg_read_open;
+    package_service.fs.read_next=pkg_read_next; package_service.fs.read_close=pkg_read_close;
+    package_service.fs.write=pkg_write;
     package_service.fs.mkdir=pkg_mkdir;
     package_service.fs.remove=pkg_remove; package_service.fs.sync=pkg_sync;
     package_service.fs.lock=pkg_lock; package_service.fs.unlock=pkg_unlock;
@@ -335,7 +360,7 @@ static void pkg_service_api_leave(void) {
 int pros_pkg_service_install_image(const uint8_t *image,uint64_t length) {
     int rc;
     if(!pkg_service_ready()) return PROS_PKG_SERVICE_ESTATE;
-    if(!image || !length || length>PROS_PKG_SERVICE_IMAGE_MAX) return PROS_PKG_EINVAL;
+    if(!image || !length) return PROS_PKG_EINVAL;
     rc=pkg_service_api_enter();
     if(rc!=PROS_PKG_SERVICE_OK) return rc;
     if(!package_service.policy.key_count) rc=PROS_PKG_ETRUST;
@@ -346,7 +371,7 @@ int pros_pkg_service_install_image(const uint8_t *image,uint64_t length) {
 int pros_pkg_service_inspect_image(const uint8_t *image,uint64_t length) {
     int rc;
     if(!pkg_service_ready()) return PROS_PKG_SERVICE_ESTATE;
-    if(!image || !length || length>PROS_PKG_SERVICE_IMAGE_MAX) return PROS_PKG_EINVAL;
+    if(!image || !length) return PROS_PKG_EINVAL;
     rc=pkg_service_api_enter();
     if(rc!=PROS_PKG_SERVICE_OK) return rc;
     if(!package_service.policy.key_count) rc=PROS_PKG_ETRUST;
@@ -384,8 +409,7 @@ int pros_pkg_service_read_native_app(const char *id, uint8_t *image,
         return PROS_PKG_SERVICE_EINVAL;
     *image_length = 0u;
     *manifest_length = 0u;
-    if (image_capacity > PROS_PKG_SERVICE_FILE_MAX ||
-        manifest_capacity < PROS_PKG_NATIVE_APP_MANIFEST_BYTES)
+    if (manifest_capacity < PROS_PKG_NATIVE_APP_MANIFEST_BYTES)
         return PROS_PKG_SERVICE_EINVAL;
     rc = pkg_service_api_enter();
     if (rc != PROS_PKG_SERVICE_OK) return rc;
