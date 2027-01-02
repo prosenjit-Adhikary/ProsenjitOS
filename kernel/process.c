@@ -2828,6 +2828,18 @@ void process_cancel_child_wait(struct pros_thread *thread)
         if (it->waiter_thread == thread)
             it->waiter_thread = 0;
     }
+    /*
+     * A scheduler-side invalid-frame path may retire a blocked WAIT caller.
+     * Remove the process pointer from its generic wait_channel as well; it is
+     * not an IPC channel and must never survive into thread_reap_process().
+     */
+    if (__atomic_load_n(&thread->blocked_wait_kind, __ATOMIC_ACQUIRE) ==
+        PROS_THREAD_WAIT_CHILD) {
+        thread->wait_channel = 0;
+        __atomic_store_n(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&thread->wait_wake_pending, 0u, __ATOMIC_RELEASE);
+    }
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
 
