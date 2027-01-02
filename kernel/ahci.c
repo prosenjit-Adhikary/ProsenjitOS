@@ -1,9 +1,7 @@
 #include "ahci.h"
-#include "paging.h"
 
 #define AHCI_PCI_COMMAND_MEMORY 0x0002u
 #define AHCI_PCI_COMMAND_MASTER 0x0004u
-#define AHCI_ABAR_PROBE_BYTES 0x1000u
 #define AHCI_ABAR_ALIGNMENT 0x400u
 #define AHCI_REG_CAP 0x00u
 #define AHCI_REG_GHC 0x04u
@@ -138,10 +136,9 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
                         struct pros_ahci_hba_info *info)
 {
     struct pros_pci_bar_assignment bar = {0};
-    struct pros_pci_bar_assignment verify = {0};
     struct pros_pci_bar_assignment after = {0};
     struct pros_ahci_hba_info result = {0};
-    uint64_t mapped = 0u;
+    struct pros_pci_mmio_bar mapped = {0};
     uint32_t live_class_word = 0u;
     uint32_t live_header_word = 0u;
     uint32_t after_class_word = 0u;
@@ -174,44 +171,38 @@ int pros_ahci_probe_pci(const struct pros_pci_device *device,
 
     if (!ahci_assignment_matches_device(device, &bar) || bar.is_io ||
         bar.is_64bit || bar.prefetchable || bar.base == 0u ||
-        (bar.base & (AHCI_ABAR_ALIGNMENT - 1u)) != 0u ||
-        bar.base > UINT64_MAX - AHCI_ABAR_PROBE_BYTES)
+        (bar.base & (AHCI_ABAR_ALIGNMENT - 1u)) != 0u)
         return PROS_AHCI_EIO;
 
-    /* Never take over a controller whose DMA may already be active. */
-    if ((bar.command & AHCI_PCI_COMMAND_MEMORY) == 0u ||
-        (bar.command & AHCI_PCI_COMMAND_MASTER) != 0u)
-        return PROS_AHCI_ESTATE;
+    /* Map only the AHCI 1.3 global-register prefix (00h..2Bh). The PCI
+     * helper revalidates BAR5/class identity and requires MEM decode on
+     * with bus mastering already disabled. */
+    rc = pci_map_ahci_global_registers(device, &bar, &mapped);
+    if (rc != PROS_PCI_OK)
+        return rc == PROS_PCI_EUNSUPPORTED ?
+               PROS_AHCI_EUNSUPPORTED : PROS_AHCI_EIO;
 
-    rc = pci_read_bar_assignment(device, PROS_AHCI_ABAR_INDEX, &verify);
-    if (rc != PROS_PCI_OK || !ahci_assignment_matches_device(device, &verify) ||
-        !ahci_assignment_unchanged(&bar, &verify))
-        return PROS_AHCI_EIO;
+    capabilities = ahci_mmio_read32(mapped.virtual_address, AHCI_REG_CAP);
+    ghc = ahci_mmio_read32(mapped.virtual_address, AHCI_REG_GHC);
+    ports = ahci_mmio_read32(mapped.virtual_address, AHCI_REG_PI);
+    version = ahci_mmio_read32(mapped.virtual_address, AHCI_REG_VS);
+    capabilities2 = ahci_mmio_read32(mapped.virtual_address, AHCI_REG_CAP2);
 
-    if (paging_map_mmio_region(bar.base, AHCI_ABAR_PROBE_BYTES, &mapped) != 0)
-        return PROS_AHCI_EIO;
-
-    capabilities = ahci_mmio_read32(mapped, AHCI_REG_CAP);
-    ghc = ahci_mmio_read32(mapped, AHCI_REG_GHC);
-    ports = ahci_mmio_read32(mapped, AHCI_REG_PI);
-    version = ahci_mmio_read32(mapped, AHCI_REG_VS);
-    capabilities2 = ahci_mmio_read32(mapped, AHCI_REG_CAP2);
-
-    /* Recheck PCI resource identity while the read-only MMIO mapping is live.
-     * Always unmap before reporting an unstable or unreadable BAR snapshot. */
+    /* Recheck after the register reads; always unmap on every path. */
     rc = pci_read_bar_assignment(device, PROS_AHCI_ABAR_INDEX, &after);
     if (pci_config_read32(device->bus, device->slot, device->function,
                           0x08u, &after_class_word) != PROS_PCI_OK ||
         pci_config_read32(device->bus, device->slot, device->function,
                           0x0Cu, &after_header_word) != PROS_PCI_OK)
-        rc = PROS_AHCI_EIO;
-    paging_unmap_mmio_region(mapped, AHCI_ABAR_PROBE_BYTES);
-    mapped = 0u;
+        rc = PROS_PCI_EIO;
     if (rc != PROS_PCI_OK || !ahci_assignment_matches_device(device, &after) ||
         !ahci_assignment_unchanged(&bar, &after) ||
         pros_ahci_validate_live_identity(device, after_class_word,
-                                         after_header_word) != PROS_AHCI_OK)
+                                         after_header_word) != PROS_AHCI_OK) {
+        pci_unmap_mmio_bar(&mapped);
         return PROS_AHCI_EIO;
+    }
+    pci_unmap_mmio_bar(&mapped);
 
     rc = pros_ahci_decode_hba(capabilities, ghc, ports, version,
                               capabilities2, &result);

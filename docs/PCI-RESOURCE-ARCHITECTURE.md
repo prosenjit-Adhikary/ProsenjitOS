@@ -40,6 +40,25 @@ A configuration write that reports an error is ambiguous: the device may still h
 
 Only a separately validated `struct pros_pci_bar` snapshot containing both base and extent may be passed to `pci_map_mmio_bar_resource()`. Mapping validates power-of-two size, base alignment and overflow, maps exactly that snapshot, and does not re-size the BAR. The removed unguarded `pci_map_mmio_bar()` compatibility helper must not be reintroduced; callers must supply a validated resource snapshot to `pci_map_mmio_bar_resource()`.
 
+## AHCI global-register bootstrap exception
+
+The AHCI 1.3 memory-register map defines the Generic Host Control registers at
+ABAR offsets `00h..2Bh` (44 bytes). `pci_map_ahci_global_registers()` is the
+only bootstrap exception to the full-extent mapping rule: it accepts only an
+exact PCI AHCI `01/06/01` function and BAR5 assignment, requires the ABAR
+alignment, firmware-enabled memory decoding and bus mastering already clear,
+revalidates the live BDF/class/header/BAR/Command snapshot before and after
+mapping, and exposes only that 44-byte standard register prefix. It does not
+infer the full ABAR size or allow port-register access. Callers must access
+only the standard global offsets inside the returned bounded view and unmap
+it before returning.
+
+Any access at or beyond the port-register region, and all command/DMA
+initialization, still requires a separately validated full BAR extent and a
+controller-specific ownership/quiescence proof. This exception is not a
+generic fixed-window mapping API and must not be reused for NVMe or arbitrary
+PCI devices.
+
 ## Storage-controller boundary
 
 AHCI and NVMe drivers must not infer a BAR extent from its assigned base or use an arbitrary fixed mapping window. A future controller bootstrap path must first establish an independently justified aperture and ownership/quiescence contract. Device DMA remains separately gated by bus-master state and the generic DMA contract.

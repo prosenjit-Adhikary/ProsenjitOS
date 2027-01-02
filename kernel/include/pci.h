@@ -141,6 +141,12 @@ int pci_enable_memory_space(const struct pros_pci_device *device);
 int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
                               const struct pros_pci_bar *bar,
                               struct pros_pci_mmio_bar *mapped);
+/* Map only the AHCI 1.3 Generic Host Control register prefix (00h..2Bh).
+ * This does not establish the full ABAR extent or permit port-register access. */
+int pci_map_ahci_global_registers(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped);
 /* Map only the first xHCI bootstrap page from a read-only assigned BAR snapshot. */
 int pci_map_mmio_bar_bootstrap_page(
     const struct pros_pci_device *device,
