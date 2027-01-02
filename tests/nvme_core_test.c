@@ -19,7 +19,7 @@ int main(void){
  T(pros_nvme_plan_prps(0x1FF0,8192,4096,&p)==0);T(p.first_page_offset==4080&&p.data_page_count==3&&p.prp_list_entries==2);
  T(pros_nvme_plan_prps(0x2000,4096,4096,&p)==0&&p.data_page_count==1);
  T(pros_nvme_plan_prps(0x2000,0,4096,&p)==PROS_NVME_EINVAL);
- T(pros_nvme_plan_prps(0x2000,1,3000,&p)==PROS_NVME_EINVAL);\n T(pros_nvme_plan_prps(0x2000,1ULL<<27,1u<<27,&p)==PROS_NVME_OK&&p.data_page_count==1u);
+ T(pros_nvme_plan_prps(0x2000,1,3000,&p)==PROS_NVME_EINVAL);\n T(pros_nvme_plan_prps(1ULL<<27,1ULL<<27,1u<<27,&p)==PROS_NVME_OK&&p.data_page_count==1u);
  T(pros_nvme_plan_prps(UINT64_MAX-3,8,4096,&p)==PROS_NVME_EINVAL);
  T(pros_nvme_doorbell_offset(0,0,0,&off)==0&&off==0x1000);
  T(pros_nvme_doorbell_offset(1,1,2,&off)==0&&off==0x1030);
