@@ -47,7 +47,7 @@ int pros_ahci_decode_hba(uint32_t capabilities, uint32_t ghc,
 
     if (capabilities == UINT32_MAX || ghc == UINT32_MAX ||
         implemented_ports == UINT32_MAX || version == UINT32_MAX ||
-        capabilities == 0u || (ghc & PROS_AHCI_GHC_AE) == 0u)
+        (ghc & PROS_AHCI_GHC_AE) == 0u)
         return PROS_AHCI_EIO;
 
     port_field = capabilities & 0x1Fu;
