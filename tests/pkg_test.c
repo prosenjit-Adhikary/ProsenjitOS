@@ -14,8 +14,7 @@ static int locked;
 static long checks;
 
 #define CHECK(x) do { ++checks; if (!(x)) { \
-    fprintf(stderr, "FAIL %s:%d: %s
-", __FILE__, __LINE__, #x); exit(1); } } while (0)
+    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 
 static struct node *find(const char *p)
 {
@@ -195,8 +194,7 @@ static void crash_sweep(const char *what, int (*op)(void), const char *old_v,
         }
     copy_nodes(fsn, base);
     CHECK(op() == 0);
-    printf("crash sweep %-8s %ld fault points
-", what, steps);
+    printf("crash sweep %-8s %ld fault points\n", what, steps);
 }
 
 
@@ -318,8 +316,7 @@ int main(int argc, char **argv)
     CHECK(INSTALL(perm, PROS_PKG_ALLOW_NEW_PERMISSIONS) == 0);
     CHECK(pros_pkg_remove(&m, ID) == 0 && pros_pkg_remove(&m, ID) == PROS_PKG_ENOTFOUND);
     CHECK(files_in_store() == 0);
-    printf("lifecycle ok
-");
+    printf("lifecycle ok\n");
 
     /* trust */
     wipe();
@@ -345,8 +342,7 @@ int main(int argc, char **argv)
     keys[0].revoked = 1;
     CHECK(pros_pkg_resolve_entry(&m, ID, entry, sizeof(entry)) == PROS_PKG_ETRUST);
     keys[0].revoked = 0;
-    printf("trust ok
-");
+    printf("trust ok\n");
 
     /* dependencies */
     wipe();
@@ -354,8 +350,7 @@ int main(int argc, char **argv)
     CHECK(INSTALL(lib, 0) == 0 && INSTALL(app_dep, 0) == 0);
     CHECK(pros_pkg_remove(&m, "com.test.lib") == PROS_PKG_EDEP);
     CHECK(pros_pkg_remove(&m, ID) == 0 && pros_pkg_remove(&m, "com.test.lib") == 0);
-    printf("dependencies ok
-");
+    printf("dependencies ok\n");
 
     /* tampering with installed state is detected */
     wipe();
@@ -374,8 +369,7 @@ int main(int argc, char **argv)
     CHECK(INSTALL(v2, 0) == PROS_PKG_ECORRUPT);
     locked = 1;
     CHECK(pros_pkg_recover(&m) == PROS_PKG_EBUSY);
-    printf("tamper ok
-");
+    printf("tamper ok\n");
 
     /* malformed input: every truncation and a bit flip in every byte */
     wipe();
@@ -397,8 +391,7 @@ int main(int argc, char **argv)
         }
         free(copy);
         CHECK(files_in_store() == 0);
-        printf("fuzz ok (%ld of %llu flips rejected; the rest hit unused bytes)
-",
+        printf("fuzz ok (%ld of %llu flips rejected; the rest hit unused bytes)\n",
                rejected, (unsigned long long)v1.n);
     }
 
@@ -418,7 +411,6 @@ int main(int argc, char **argv)
     free(v1.d); free(v2.d); free(v3.d); free(lib.d); free(app_dep.d);
     free(perm.d); free(unsigned_pkg.d); free(other_key.d);
     free(native_pkg.d); free(native_manifest.d); free(native_image.d);
-    printf("ALL PASSED (%ld checks)
-", checks);
+    printf("ALL PASSED (%ld checks)\n", checks);
     return 0;
 }
