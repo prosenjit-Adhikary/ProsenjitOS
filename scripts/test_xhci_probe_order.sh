@@ -348,6 +348,15 @@ grep -Fq 'static int nvme_release_all(' "$NVME" || {
     echo "NVMe cleanup must report release failures" >&2
     exit 1
 }
+# The host controller test injects DMA unpin/free failures and verifies that
+# failed ownership transitions retain the allocation descriptor.
+grep -Fq 'PROS_NVME_HOST_TEST' "$ROOT/Makefile" && \
+grep -Fq 'PROS_NVME_HOST_TEST' "$ROOT/scripts/build.sh" && \
+grep -Fq 'fake_free_calls != 0u' "$ROOT/tests/nvme_hw_test.c" && \
+grep -Fq 'fake_free_result = PROS_DMA_ESTATE' "$ROOT/tests/nvme_hw_test.c" || {
+    echo "NVMe DMA cleanup fault-injection regression is missing" >&2
+    exit 1
+}
 grep -Fq 'c->failed_data = data;' "$NVME" && grep -Fq 'c->failed_prp = prp;' "$NVME" || {
     echo "NVMe failed DMA descriptors are not retained for safe recovery" >&2
     exit 1
