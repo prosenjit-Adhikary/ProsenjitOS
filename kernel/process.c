@@ -2295,7 +2295,6 @@ static int process_spawn_queue_exit(struct pros_process *process,
     return 0;
 }
 
-#ifndef PROSENJIT_HOST_TEST
 static int process_exit_queue_pop(struct pros_process_exit_job *job)
 {
     uint64_t flags;
@@ -2323,6 +2322,33 @@ static int process_exit_queue_pop(struct pros_process_exit_job *job)
     return 1;
 }
 
+#if defined(PROS_PROCESS_TEST_HOOKS)
+void process_test_exit_worker_enable(void)
+{
+    process_exit_worker_initialized = 1u;
+}
+
+int process_test_exit_queue_push(struct pros_process *process, int32_t exit_code)
+{
+    return process_spawn_queue_exit(process, exit_code);
+}
+
+int process_test_exit_queue_pop(struct pros_process **process_out,
+                                int32_t *exit_code_out)
+{
+    struct pros_process_exit_job job = {0};
+    int rc;
+    if (!process_out || !exit_code_out)
+        return -1;
+    *process_out = 0;
+    *exit_code_out = 0;
+    rc = process_exit_queue_pop(&job);
+    if (rc > 0) {
+        *process_out = job.process;
+        *exit_code_out = job.exit_code;
+    }
+    return rc;
+}
 #endif
 
 #ifndef PROSENJIT_HOST_TEST
