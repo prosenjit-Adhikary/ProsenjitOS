@@ -40,7 +40,7 @@ class PackageExecutionManifestTests(unittest.TestCase):
         struct.pack_into("<QIIQ", prefix, 20, self.binary.stat().st_size, 1, 0, 1)
         prefix[44:60] = key_id
         prefix[60:92] = hashlib.sha256(self.binary.read_bytes()).digest()
-        prefix[92:108] = bytes.fromhex("50524f53454e4a49544f534e415001")
+        prefix[92:108] = bytes.fromhex("50524f53454e4a49544f534e41505001")
         message = self.root / "message"
         signature = self.root / "signature"
         message.write_bytes(DOMAIN + prefix)
