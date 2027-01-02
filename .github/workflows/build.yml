@@ -418,6 +418,8 @@ jobs:
           done
           python3 scripts/create_usb_dual_fs_image.py build/usb-msc-test.img
           echo "Dual FAT32 + exFAT USB MSC image ready."
+          truncate -s 64M build/nvme-probe-test.raw
+          echo "Prepared a dedicated 64-MiB QEMU NVMe namespace for read-only controller admission."
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
@@ -439,6 +441,16 @@ jobs:
           set -e
 
           echo "QEMU exit status: $qemu_status"
+          if ! grep -Fq "ProsenjitOS: NVMe PCI controller discovery complete; candidates = 0x0000000000000001" build/qemu-serial.log; then
+            echo "::error::QEMU NVMe fixture was not discovered by the PCI inventory."
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: NVMe read-only controller probes passed; controllers = 0x0000000000000001" build/qemu-serial.log; then
+            echo "::error::QEMU NVMe fixture did not pass live BAR0/CAP/VS/CSTS admission."
+            grep -F "NVMe PCI controller read-only probe rejected" build/qemu-serial.log || true
+            exit 1
+          fi
+          echo "QEMU NVMe PCI/BAR0/CAP/VS/CSTS read-only controller probe passed."
           if (( qemu_status != 0 && qemu_status != 124 )); then
             echo "::error::QEMU exited with unexpected status: $qemu_status"
             exit "$qemu_status"
